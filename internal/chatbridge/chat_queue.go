@@ -416,6 +416,9 @@ type QueueState struct {
 	// CredentialWaits are this chat's saved messages that run automatically
 	// once a model credential is added (B9).
 	CredentialWaits []chatqueue.Wait `json:"credential_waits"`
+	// PlaceWaits are this chat's saved messages that run automatically once
+	// their crew or the server has a free run place.
+	PlaceWaits []chatqueue.Wait `json:"place_waits,omitempty"`
 	// HeldReason says why queued items do not start although nothing runs
 	// in the chat: "model_credential_missing" while a message of the chat
 	// waits for a model credential (the items run after it);
@@ -438,7 +441,14 @@ func (b *Bridge) ChatQueue(ctx context.Context, chatID string) (QueueState, erro
 	if err != nil {
 		return state, err
 	}
-	state.Items, state.CredentialWaits = items, waits
+	state.Items = items
+	for _, w := range waits {
+		if w.Reason == chatqueue.WaitPlace {
+			state.PlaceWaits = append(state.PlaceWaits, w)
+		} else {
+			state.CredentialWaits = append(state.CredentialWaits, w)
+		}
+	}
 	queued := false
 	for _, it := range items {
 		switch it.State {
@@ -448,7 +458,7 @@ func (b *Bridge) ChatQueue(ctx context.Context, chatID string) (QueueState, erro
 			queued = true
 		}
 	}
-	if queued && len(waits) > 0 {
+	if queued && len(state.CredentialWaits) > 0 {
 		state.HeldReason = notRunCredentialCode
 	} else if queued {
 		state.HeldReason = b.capacityWait(chatID)
@@ -1307,6 +1317,7 @@ func (b *Bridge) StartCredentialWaitSweeper(ctx context.Context) {
 		defer ticker.Stop()
 		// Chats that waited for their agent before a restart start now.
 		b.wakeWaitingMailboxes(ctx)
+		b.pokePlaceWaits()
 		for {
 			select {
 			case <-ctx.Done():
@@ -1320,6 +1331,7 @@ func (b *Bridge) StartCredentialWaitSweeper(ctx context.Context) {
 				continue
 			}
 			b.SweepCredentialWaits(ctx)
+			b.pokePlaceWaits()
 			// Answered ask_person questions whose delivery timer was lost
 			// (a restart) or whose queue was full.
 			b.SweepAskFollowups(ctx)
@@ -1382,55 +1394,65 @@ func (b *Bridge) SweepCredentialWaits(ctx context.Context) int {
 	}
 	started := 0
 	for _, w := range waits {
-		if b.runInFlight(w.ChatID) {
-			b.waitChecked(ctx, w)
-			continue
+		if b.startWait(ctx, resolver, w, func(info *ChatInfo) bool {
+			return orchestrator.ModelCredentialReadiness(info.CLIAdapter, info.LLMProvider, info.LLMModel, info.Credentials).State != orchestrator.ModelCredentialMissing &&
+				!orchestrator.ExpiredLoginBlocksRun(info.CLIAdapter, info.LLMProvider, info.LLMModel, info.Credentials, info.ExpiredLogins)
+		}) {
+			started++
 		}
-		if w.Authority == "" {
-			// Kept before waits recorded the sender's authority: nothing
-			// was revoked, there is just nothing to run it on.
-			b.endUnattributedWait(ctx, w)
-			continue
-		}
-		authority := decodeAuthority(w.Authority)
-		if authority == nil || authority.UserID != w.UserID || authority.ChatID != w.ChatID {
-			b.refuseCredentialWait(ctx, w, nil)
-			continue
-		}
-		info, err := resolver.ResolveHumanChat(chataudience.WithReceipt(ctx, authority), w.UserID, w.ChatID)
-		if err != nil {
-			if authorityRefusal(err) {
-				b.refuseCredentialWait(ctx, w, err)
-				continue
-			}
-			b.waitChecked(ctx, w)
-			continue
-		}
-		if orchestrator.ModelCredentialReadiness(info.CLIAdapter, info.LLMProvider, info.LLMModel, info.Credentials).State == orchestrator.ModelCredentialMissing ||
-			orchestrator.ExpiredLoginBlocksRun(info.CLIAdapter, info.LLMProvider, info.LLMModel, info.Credentials, info.ExpiredLogins) {
-			b.waitChecked(ctx, w)
-			continue
-		}
-		runs, err := b.queue.MessageRuns(ctx, w.ChatID, w.MessageID)
-		if err != nil {
-			b.logger.Warn("cannot tell whether a kept message ran before", "chat_id", w.ChatID, "error", err)
-			b.waitChecked(ctx, w)
-			continue
-		}
-		claimed, err := b.queue.ClaimWait(ctx, w.ChatID, w.MessageID)
-		if err != nil || !claimed {
-			continue
-		}
-		if len(runs) > 0 {
-			// The server stopped during its run. What the agent did is not
-			// known, so only a person starts it again.
-			b.endStartedWait(ctx, w)
-			continue
-		}
-		started++
-		go b.runCredentialWait(w)
 	}
 	return started
+}
+
+// startWait starts one waiting message when ready says its agent can run now.
+// A wait that can never run is ended with a note.
+func (b *Bridge) startWait(ctx context.Context, resolver HumanChatResolver, w chatqueue.Wait, ready func(*ChatInfo) bool) bool {
+	if b.runInFlight(w.ChatID) {
+		b.waitChecked(ctx, w)
+		return false
+	}
+	if w.Authority == "" {
+		// Kept before waits recorded the sender's authority: nothing
+		// was revoked, there is just nothing to run it on.
+		b.endUnattributedWait(ctx, w)
+		return false
+	}
+	authority := decodeAuthority(w.Authority)
+	if authority == nil || authority.UserID != w.UserID || authority.ChatID != w.ChatID {
+		b.refuseCredentialWait(ctx, w, nil)
+		return false
+	}
+	info, err := resolver.ResolveHumanChat(chataudience.WithReceipt(ctx, authority), w.UserID, w.ChatID)
+	if err != nil {
+		if authorityRefusal(err) {
+			b.refuseCredentialWait(ctx, w, err)
+			return false
+		}
+		b.waitChecked(ctx, w)
+		return false
+	}
+	if !ready(info) {
+		b.waitChecked(ctx, w)
+		return false
+	}
+	runs, err := b.queue.MessageRuns(ctx, w.ChatID, w.MessageID)
+	if err != nil {
+		b.logger.Warn("cannot tell whether a kept message ran before", "chat_id", w.ChatID, "error", err)
+		b.waitChecked(ctx, w)
+		return false
+	}
+	claimed, err := b.queue.ClaimWait(ctx, w.ChatID, w.MessageID)
+	if err != nil || !claimed {
+		return false
+	}
+	if len(runs) > 0 {
+		// The server stopped during its run. What the agent did is not
+		// known, so only a person starts it again.
+		b.endStartedWait(ctx, w)
+		return false
+	}
+	go b.runCredentialWait(w)
+	return true
 }
 
 // endStartedWait ends a claimed wait whose message started a run before, and
@@ -1451,6 +1473,9 @@ func (b *Bridge) endStartedWait(ctx context.Context, w chatqueue.Wait) {
 
 // waitChecked moves a wait the sweep left waiting behind the others.
 func (b *Bridge) waitChecked(ctx context.Context, w chatqueue.Wait) {
+	if w.Reason == chatqueue.WaitPlace {
+		return // these keep the order they came in
+	}
 	if err := b.queue.MarkWaitChecked(ctx, w.ChatID, w.MessageID); err != nil {
 		b.logger.Warn("cannot mark a credential wait checked", "chat_id", w.ChatID, "error", err)
 	}
@@ -1608,6 +1633,8 @@ func (b *Bridge) settleCredentialWait(ctx context.Context, w chatqueue.Wait, err
 	switch {
 	case errors.Is(err, ErrHumanAuthorityRefused):
 		b.endRefusedWait(ctx, w, err)
+	case errors.Is(err, ws.ErrWaitsForPlace):
+		// Full again: keepWaitingForPlace set the row back to waiting.
 	case errors.As(err, &notRun) && notRun.Code == notRunCredentialCode:
 		// Still missing: keepWaitingForCredential set the row back to
 		// waiting.
@@ -1617,6 +1644,9 @@ func (b *Bridge) settleCredentialWait(ctx context.Context, w chatqueue.Wait, err
 		// again on a later sweep.
 		if rerr := b.queue.ReleaseWait(ctx, w.ChatID, w.MessageID); rerr != nil {
 			b.logger.Warn("cannot release a credential wait", "chat_id", w.ChatID, "message_id", w.MessageID, "error", rerr)
+		}
+		if w.Reason == chatqueue.WaitPlace {
+			time.AfterFunc(placeRetryDelay, b.pokePlaceWaits)
 		}
 	default:
 		// It ran (answered or failed in its run), or it can no longer run

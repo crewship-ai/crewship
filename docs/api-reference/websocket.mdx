@@ -720,6 +720,13 @@ credential waits change, and as the answer to `queue_list`:
   `crew_capacity` and `server_capacity`: the agent is free, but its crew or the
   server has no free place to run it. Treat an
   unknown value as a generic wait for the agent.
+- `place_waits` (only when there are any) lists saved messages that run on their
+  own once the crew or the server has a free run place, in the shape of
+  `credential_waits` without `provider`: the first message of a crew whose
+  environment was being built, or one that lost its place while it was starting.
+  They survive a restart, have no time limit, and the queue runs after them.
+  Their not-run note and `error` event carry `metadata.waiting_for_place: true`,
+  only for a message sent with `queue_if_busy`.
 - The queue survives a server restart. A chat whose messages waited only for
   their agent (it worked elsewhere, or the chat's last run had ended
   successfully and the next message had not started) stays `queued` and

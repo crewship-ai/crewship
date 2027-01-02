@@ -173,6 +173,16 @@ describe("a message the busy agent did not run", () => {
     expect(resendableNotRun(result.current.turns)).toBeUndefined()
   })
 
+  it("offers no Send again for a message that runs by itself once a place is free", () => {
+    const { result } = start()
+    const text = "Your message is saved and runs on its own when a place is free: this crew already runs as many agents as it can at once."
+    act(() => { event("error", text, { message_id: "m1", status: "not_run", not_run_reason: "waiting_for_place", waiting_for_place: true }) })
+    expect(result.current.turns.at(-1)).toMatchObject({ id: "notrun-m1", role: "system", metadata: { waiting_for_place: true } })
+    expect(resendableNotRun(result.current.turns)).toBeUndefined()
+    // Its access ended before a place came free: now the person sends it again.
+    expect(resendableNotRun([...result.current.turns, { id: "credwait-refused-m1", role: "system" }])).toBe("m1")
+  })
+
   it("offers Send again from history only while no agent reply follows the note", () => {
     const at = new Date()
     const user: ChatTurn = { id: "m1", role: "user", parts: [{ id: "p", type: "text", content: "Doplň", timestamp: at }], isStreaming: false, timestamp: at, metadata: { artifact_refs: refs } }

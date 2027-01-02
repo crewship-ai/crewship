@@ -106,9 +106,15 @@ type Wait struct {
 	Provider  string    `json:"provider,omitempty"`
 	State     string    `json:"state"`
 	CreatedAt time.Time `json:"created_at"`
+	// Reason is WaitPlace for a message that waits for a run place, "" for a
+	// model credential.
+	Reason string `json:"-"`
 	// Authority: the sender's receipt (JSON), never sent to clients.
 	Authority string `json:"-"`
 }
+
+// WaitPlace is the Wait.Reason of a message that waits for a free run place.
+const WaitPlace = "place"
 
 // Store is the SQLite-backed queue.
 type Store struct {
@@ -847,30 +853,45 @@ func (s *Store) HasQueued(ctx context.Context, chatID string) (bool, error) {
 	return n > 0, nil
 }
 
-// AddWait records (or refreshes) a credential wait for a saved message.
+// WaitsForPlace reports whether messageID of a chat waits for a run place; an
+// empty messageID asks for any message of the chat.
+func (s *Store) WaitsForPlace(ctx context.Context, chatID, messageID string) (bool, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM chat_credential_waits WHERE chat_id = ? AND reason = 'place' AND (? = '' OR message_id = ?)`, chatID, messageID, messageID).Scan(&n); err != nil {
+		return false, fmt.Errorf("check place waits: %w", err)
+	}
+	return n > 0, nil
+}
+
+// PlaceWaits lists the messages waiting for a run place, oldest first.
+func (s *Store) PlaceWaits(ctx context.Context, limit int) ([]Wait, error) {
+	return s.queryWaits(ctx, `SELECT `+waitColumns+` FROM chat_credential_waits WHERE state = 'waiting' AND reason = 'place' ORDER BY created_at, rowid LIMIT ?`, limit)
+}
+
+// AddWait records (or refreshes) a wait for a saved message.
 func (s *Store) AddWait(ctx context.Context, w Wait) error {
 	if w.ChatID == "" || w.MessageID == "" || w.UserID == "" || w.AgentID == "" {
 		return ErrInvalid
 	}
 	now := formatTime(s.now())
 	_, err := s.db.ExecContext(ctx, `INSERT INTO chat_credential_waits
-		(chat_id, message_id, user_id, agent_id, provider, state, created_at, updated_at, authority)
-		VALUES (?, ?, ?, ?, ?, 'waiting', ?, ?, ?)
-		ON CONFLICT(chat_id, message_id) DO UPDATE SET state = 'waiting', provider = excluded.provider, updated_at = excluded.updated_at,
+		(chat_id, message_id, user_id, agent_id, provider, state, created_at, updated_at, authority, reason)
+		VALUES (?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?)
+		ON CONFLICT(chat_id, message_id) DO UPDATE SET state = 'waiting', reason = excluded.reason, provider = excluded.provider, updated_at = excluded.updated_at,
 		    authority = CASE WHEN excluded.authority <> '' THEN excluded.authority ELSE chat_credential_waits.authority END`,
-		w.ChatID, w.MessageID, w.UserID, w.AgentID, w.Provider, now, now, w.Authority)
+		w.ChatID, w.MessageID, w.UserID, w.AgentID, w.Provider, now, now, w.Authority, w.Reason)
 	if err != nil {
 		return fmt.Errorf("add credential wait: %w", err)
 	}
 	return nil
 }
 
-const waitColumns = `chat_id, message_id, user_id, agent_id, provider, state, created_at, authority`
+const waitColumns = `chat_id, message_id, user_id, agent_id, provider, state, created_at, authority, reason`
 
 func scanWait(row interface{ Scan(...any) error }) (Wait, error) {
 	var w Wait
 	var created string
-	if err := row.Scan(&w.ChatID, &w.MessageID, &w.UserID, &w.AgentID, &w.Provider, &w.State, &created, &w.Authority); err != nil {
+	if err := row.Scan(&w.ChatID, &w.MessageID, &w.UserID, &w.AgentID, &w.Provider, &w.State, &created, &w.Authority, &w.Reason); err != nil {
 		return Wait{}, err
 	}
 	w.CreatedAt = parseTime(created)
@@ -894,7 +915,7 @@ func (s *Store) queryWaits(ctx context.Context, query string, args ...any) ([]Wa
 	return waits, rows.Err()
 }
 
-// WaitingWaits lists waiting rows, least recently checked first (never
+// WaitingWaits lists the messages waiting for a model credential, least recently checked first (never
 // checked before any), then oldest, at most limit. Waits whose agent never
 // gets a credential are marked checked by each sweep and so move behind the
 // rest instead of filling every batch.
@@ -902,7 +923,7 @@ func (s *Store) WaitingWaits(ctx context.Context, limit int) ([]Wait, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	return s.queryWaits(ctx, `SELECT `+waitColumns+` FROM chat_credential_waits WHERE state = 'waiting' ORDER BY checked_at, created_at, chat_id, message_id LIMIT ?`, limit)
+	return s.queryWaits(ctx, `SELECT `+waitColumns+` FROM chat_credential_waits WHERE state = 'waiting' AND reason = '' ORDER BY checked_at, created_at, chat_id, message_id LIMIT ?`, limit)
 }
 
 // MarkWaitChecked records that a sweep looked at a wait and left it waiting.
@@ -914,15 +935,16 @@ func (s *Store) MarkWaitChecked(ctx context.Context, chatID, messageID string) e
 	return nil
 }
 
-// ExpiredWaits lists waiting rows created before cutoff, oldest first.
+// ExpiredWaits lists credential waits created before cutoff, oldest first. A
+// wait for a run place has no time limit.
 func (s *Store) ExpiredWaits(ctx context.Context, cutoff time.Time, limit int) ([]Wait, error) {
 	if limit <= 0 {
 		limit = 50
 	}
-	return s.queryWaits(ctx, `SELECT `+waitColumns+` FROM chat_credential_waits WHERE state = 'waiting' AND created_at < ? ORDER BY created_at, chat_id, message_id LIMIT ?`, formatTime(cutoff), limit)
+	return s.queryWaits(ctx, `SELECT `+waitColumns+` FROM chat_credential_waits WHERE state = 'waiting' AND reason = '' AND created_at < ? ORDER BY created_at, chat_id, message_id LIMIT ?`, formatTime(cutoff), limit)
 }
 
-// ChatWaits lists the credential waits of one chat.
+// ChatWaits lists the waits of one chat, for a credential or a run place.
 func (s *Store) ChatWaits(ctx context.Context, chatID string) ([]Wait, error) {
 	return s.queryWaits(ctx, `SELECT `+waitColumns+` FROM chat_credential_waits WHERE chat_id = ? ORDER BY created_at, message_id`, chatID)
 }

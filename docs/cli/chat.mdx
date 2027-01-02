@@ -562,11 +562,13 @@ Under the table the command explains what holds the queue:
 - A paused queue: run `chat queue send-now` to continue.
 - Messages saved while the agent had no usable model credential; they run
   once one is added.
+- Messages saved while the crew or the server had no free run place; they run
+  once one is free.
 
 `--format json` prints the snapshot (`chat_id`, `items` with
 `client_message_id` when the sender gave one and `not_run_reason` on an item
 that paused because it could not run as its author, `paused`, `held_reason`
-only while the queue is held, `credential_waits`). A restricted member's chat has no queue. See
+only while the queue is held, `credential_waits`, and `place_waits` when there are any). A restricted member's chat has no queue. See
 [Several people, one agent](/guides/multi-user-chat).
 
 ### `chat queue remove <chat-id> <item-id>`

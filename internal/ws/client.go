@@ -1266,6 +1266,10 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 			// symptoms this branch prevents. A genuine enqueue failure (the
 			// build never started) does NOT wrap this sentinel and still
 			// falls through to the ERROR path below, unchanged.
+			if errors.Is(err, ErrWaitsForPlace) {
+				streamFn(ChatEvent{Type: "done", Content: ""})
+				return
+			}
 			if errors.Is(err, ErrCrewProvisioning) {
 				c.hub.logger.Info("message deferred: crew provisioning in progress",
 					"session_id", payload.ChatID, "user_id", c.userID)

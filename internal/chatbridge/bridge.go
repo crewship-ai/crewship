@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/admission"
@@ -391,6 +392,7 @@ type Bridge struct {
 	keyRetries           map[string]int
 	stagedUploads        StagedUploadDeliverer
 	credentialWake       chan struct{}
+	placeSweeps          atomic.Int64 // pokePlaceWaits calls not answered yet
 
 	// ledger: the work ledger's admission check for chat turns and the
 	// chats waiting for its capacity (ledger_admission.go).
@@ -1256,7 +1258,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 				b.logger.Error("failed to end a kept message", "error", err, "chat_id", chatID)
 			}
 		}
-		if noted {
+		if noted || resend && errors.Is(refusal, ws.ErrAgentBusy) {
 			// Its first note is there already, written by this process or an earlier one.
 		} else if noteMeta == nil {
 			if err := b.recordNotRun(ctx, chatID, triggerMessageID, reason, nil); err != nil {
@@ -1736,7 +1738,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// the agent or a run place, and joins the queue behind them: a place can
 	// come free before the mailbox wakes, and the send would run first.
 	if msgOpt.QueuedItemID == "" && msgOpt.QueueIfBusy && queueable(msgOpt, resend) {
-		mailboxOwed = mailboxOwed || b.ownQueueWaits(ctx, info.AgentID, chatID)
+		mailboxOwed = mailboxOwed || b.ownQueueWaits(ctx, info.AgentID, chatID) || b.placeWaitHolds(ctx, chatID)
 	}
 	admitted, full := !mailboxOwed, ledgerOpen
 	// A release while chats wait in the agent's mailbox is reserved for
@@ -1820,6 +1822,11 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		// (F11): say so, since waiting for the agent would not help. The
 		// refusal still matches ErrAgentBusy for callers that only retry.
 		if full != ledgerOpen {
+			if userTurnSaved || resend {
+				if waits, err := b.keepWaitingForPlace(ctx, info, userID, chatID, triggerMessageID, full, streamFn, msgOpt, resend, stopBeforeStart, nil); waits {
+					return err
+				}
+			}
 			cause, reason := capacityRefusal(full)
 			refusal, _ := keepNotRun(fmt.Errorf("agent %s: %w: %w: %w", info.AgentID, cause, ErrAgentBusyElsewhere, ws.ErrAgentBusy), ws.ServerCapacityCode, reason)
 			return refusal
@@ -2507,6 +2514,11 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			b.waitInMailbox(info.AgentID, chatID)
 			turn.mailboxAgent = info.AgentID
 			if verdict == ledgerServerFull || verdict == ledgerCrewFull {
+				if userTurnSaved || resend {
+					if waits, err := b.keepWaitingForPlace(ctx, info, userID, chatID, triggerMessageID, verdict, streamFn, msgOpt, resend, stopBeforeStart, err); waits {
+						return err
+					}
+				}
 				cause, reason := capacityRefusal(verdict)
 				refusal, kept := keepNotRun(fmt.Errorf("create durable run: %w: %w: %w", err, cause, ws.ErrAgentBusy), ws.ServerCapacityCode, reason)
 				if errors.Is(refusal, ErrArtifactConsentStale) {

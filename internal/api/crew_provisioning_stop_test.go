@@ -361,3 +361,23 @@ func (r refusingResumer) HandleChatMessage(context.Context, string, string, stri
 	r.attempts.Add(1)
 	return r.err
 }
+
+// A message the bridge keeps waiting for a place is no refusal: nothing tells
+// the person to send it again.
+func TestResumedMessageThatWaitsForAPlaceIsNotRefused(t *testing.T) {
+	h, hub, job, _ := resumeStopRig(t)
+	obs := hub.AddObserver("session:"+resumeStopChat, "user-1", 16)
+	defer hub.RemoveObserver("session:"+resumeStopChat, obs)
+	h.resumeSleep = func(context.Context, time.Duration) bool { return true }
+	r := &recordingResumer{fakeChatResumer: newFakeChatResumer()}
+	var attempts atomic.Int32
+	h.chatResumer = refusingResumer{r, &attempts, fmt.Errorf("create durable run: %w: %w: %w", chatbridge.ErrChatCapacityUnavailable, ws.ErrWaitsForPlace, ws.ErrServerCapacity)}
+	job.Status = "completed"
+	msg := deferredMessage("user-1", "first")
+	msg.Opts.UserMessagePersisted, msg.Opts.OriginalTriggerMessageID = true, "m-1"
+	h.AttachPendingMessage(job.CrewID, msg)
+	wantStreamEnd(t, hub, obs)
+	if got := r.reasonList(); attempts.Load() != 1 || len(got) != 0 {
+		t.Fatalf("%d attempts, reasons %q; want one attempt and no refusal", attempts.Load(), got)
+	}
+}

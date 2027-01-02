@@ -297,7 +297,11 @@ func (b *Bridge) pruneLedgerWaits(ctx context.Context) {
 		ctx, cancel := context.WithTimeout(ctx, ledgerProbeTimeout)
 		defer cancel()
 		for _, p := range snap {
-			if waits, err := b.queue.WaitsForAgent(ctx, p.chatID, p.agentID); err == nil && !waits {
+			waits, err := b.queue.WaitsForAgent(ctx, p.chatID, p.agentID)
+			if err == nil && !waits {
+				waits, err = b.queue.WaitsForPlace(ctx, p.chatID, "")
+			}
+			if err == nil && !waits {
 				gone = append(gone, p)
 			}
 		}
@@ -433,6 +437,7 @@ func (w ledgerWaker) WakeAgentMailbox(agentID string) {
 
 func (w ledgerWaker) wake(agentID string) {
 	w.b.pruneLedgerWaits(context.Background())
+	w.b.pokePlaceWaits()
 	agents := append([]string{agentID}, w.b.ledgerWaitingAgents()...)
 	seen := make(map[string]bool, len(agents))
 	for _, a := range agents {
