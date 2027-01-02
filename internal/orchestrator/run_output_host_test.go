@@ -29,9 +29,9 @@ type hostQualificationProvider struct {
 	called    string
 }
 
-func (p *hostQualificationProvider) QualifyHostCapture(_ context.Context, id string) (bool, error) {
+func (p *hostQualificationProvider) QualifyHostCapture(_ context.Context, id string) (provider.HostCapture, error) {
 	p.called = id
-	return p.qualified, p.err
+	return provider.HostCapture{Qualified: p.qualified}, p.err
 }
 
 func TestHostCaptureQualificationFallsBackOnlyWhenUnsupported(t *testing.T) {

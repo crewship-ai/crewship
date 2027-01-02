@@ -182,8 +182,8 @@ func (p *runAgentHostProvider) Exec(ctx context.Context, cfg provider.ExecConfig
 
 func (*runAgentHostProvider) SupportsHostCapture() bool { return true }
 
-func (*runAgentHostProvider) QualifyHostCapture(context.Context, string) (bool, error) {
-	return true, nil
+func (*runAgentHostProvider) QualifyHostCapture(context.Context, string) (provider.HostCapture, error) {
+	return provider.HostCapture{Qualified: true}, nil
 }
 func (p *runAgentHostProvider) PrepareHostCapture(_ context.Context, cfg provider.ExecConfig, _ string, _ []string) (string, json.RawMessage, error) {
 	p.prepared = append(p.prepared, cfg)

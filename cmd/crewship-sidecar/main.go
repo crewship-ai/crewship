@@ -17,6 +17,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/logging"
 	"github.com/crewship-ai/crewship/internal/managedlaunch"
+	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/runoutput"
 	"github.com/crewship-ai/crewship/internal/sidecar"
 )
@@ -71,6 +72,9 @@ func main() {
 	// proxy after flag parsing stops at an unrecognized positional command.
 	if len(os.Args) == 2 && os.Args[1] == "--host-capture-probe-v1" {
 		os.Exit(runStopProcessCommand([]string{"--probe"}, os.Stdout))
+	}
+	if len(os.Args) > 1 && os.Args[1] == provider.StartInSessionFlag {
+		os.Exit(runInSession(os.Args[2:], os.Stderr))
 	}
 	if len(os.Args) == 2 && os.Args[1] == probePeerFlag {
 		_, _ = io.Copy(io.Discard, os.Stdin) // until the probe ends it or lets go

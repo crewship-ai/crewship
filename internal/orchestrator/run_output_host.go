@@ -320,19 +320,20 @@ func (o *Orchestrator) qualifyHostOutput(ctx context.Context, req *AgentRunReque
 		return nil
 	}
 	qualifier, ok := o.container.(interface {
-		QualifyHostCapture(context.Context, string) (bool, error)
+		QualifyHostCapture(context.Context, string) (provider.HostCapture, error)
 	})
 	if !ok {
 		req.HostOutputDir = ""
 		return nil
 	}
-	qualified, err := qualifier.QualifyHostCapture(ctx, req.ContainerID)
+	capture, err := qualifier.QualifyHostCapture(ctx, req.ContainerID)
 	if err != nil {
 		return fmt.Errorf("qualify protected host capture: %w", err)
 	}
-	if !qualified {
+	if !capture.Qualified {
 		req.HostOutputDir = ""
 	}
+	req.hostStartSession = capture.StartSession
 	return nil
 }
 

@@ -124,7 +124,7 @@ func TestHostCaptureDockerServiceStopRecordsTerminal(t *testing.T) {
 	if _, err = cli.ContainerStart(ctx, created.ID, client.ContainerStartOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if qualified, err := p.QualifyHostCapture(ctx, created.ID); err != nil || !qualified {
+	if qualified, err := p.QualifyHostCapture(ctx, created.ID); err != nil || !qualified.Qualified {
 		t.Fatalf("stop helper not qualified: %v %v", qualified, err)
 	}
 	// The run directory's parent is the capacity root; keep it run-only.

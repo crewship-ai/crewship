@@ -2,6 +2,12 @@
 
 package docker
 
-import "context"
+import (
+	"context"
 
-func (*Provider) QualifyHostCapture(context.Context, string) (bool, error) { return false, nil }
+	"github.com/crewship-ai/crewship/internal/provider"
+)
+
+func (*Provider) QualifyHostCapture(context.Context, string) (provider.HostCapture, error) {
+	return provider.HostCapture{}, nil
+}

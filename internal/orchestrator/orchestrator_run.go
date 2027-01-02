@@ -2789,7 +2789,12 @@ func (o *Orchestrator) buildExecCommand(ctx context.Context, req AgentRunRequest
 		if req.managedLaunch != nil {
 			return managedExecConfig(req, cmd, env, workDir)
 		}
-		cfg := provider.ExecConfig{ContainerID: req.ContainerID, Cmd: cmd, Env: env, WorkingDir: workDir, User: "1001:1001"}
+		// A stop confirms the end of a captured agent by its session.
+		start := cmd
+		if req.hostStartSession {
+			start = append([]string{provider.SidecarPath, provider.StartInSessionFlag}, cmd...)
+		}
+		cfg := provider.ExecConfig{ContainerID: req.ContainerID, Cmd: start, Env: env, WorkingDir: workDir, User: "1001:1001"}
 		if getAdapter(req.CLIAdapter).PromptViaStdin(req) {
 			cfg.Stdin = bytes.NewReader(promptStdin(req))
 		} else if tooLarge, _ := firstOversizedArg(cmd); tooLarge {

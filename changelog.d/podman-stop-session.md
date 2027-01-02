@@ -1,0 +1,1 @@
+- **Stop is confirmed on Podman with an older crun.** crun before 1.20 does not give an agent a session of its own. Where the server keeps the agent's output through a restart, Stop then ended only the agent itself, could not confirm the end and left the agent held. The agent now starts its own session there. Nothing changes with Docker and newer crun.

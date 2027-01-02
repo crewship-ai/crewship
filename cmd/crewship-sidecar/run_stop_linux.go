@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/crewship-ai/crewship/internal/provider"
 )
 
 // stopConfirmedExit is the helper's exit status when the leader and every
@@ -69,6 +71,15 @@ func probeExactProcessSupport(output io.Writer) error {
 	if os.Geteuid() != 1001 {
 		return errors.New("qualification requires workload UID1001")
 	}
+	// The agent starts just as this probe did, and a stop needs its session.
+	started, err := ownSession()
+	if err != nil {
+		return err
+	}
+	session := provider.CaptureLeadsSession
+	if started {
+		session = provider.CaptureStartsSession
+	}
 	fd, err := unix.PidfdOpen(os.Getpid(), 0)
 	if err != nil {
 		return err
@@ -95,7 +106,7 @@ func probeExactProcessSupport(output io.Writer) error {
 	if _, err := io.Copy(hash, binary); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(output, "crewship-run-stop-process-v1 %x\n", hash.Sum(nil))
+	_, err = fmt.Fprintf(output, "crewship-run-stop-process-v1 %x %s\n", hash.Sum(nil), session)
 	return err
 }
 

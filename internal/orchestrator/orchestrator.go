@@ -137,10 +137,12 @@ type AgentRunRequest struct {
 	DurableOutputDir string
 	// HostOutputDir selects the protected host capture transport. It is an
 	// internal admission input, never a workload path or public request field.
-	HostOutputDir   string
-	durableDeadline time.Time
-	CLIAdapter      string // CLAUDE_CODE, OPENCODE, CODEX_CLI, GEMINI_CLI, CURSOR_CLI, FACTORY_DROID
-	LLMModel        string // optional model override (e.g. claude-haiku-4-5-20251001)
+	HostOutputDir string
+	// hostStartSession: a captured agent must start its own session here.
+	hostStartSession bool
+	durableDeadline  time.Time
+	CLIAdapter       string // CLAUDE_CODE, OPENCODE, CODEX_CLI, GEMINI_CLI, CURSOR_CLI, FACTORY_DROID
+	LLMModel         string // optional model override (e.g. claude-haiku-4-5-20251001)
 	// LLMProvider is the agent's configured provider (ANTHROPIC, OPENAI,
 	// GOOGLE, OLLAMA, …). Used by the OPENCODE adapter to qualify a bare
 	// model name into OpenCode's required "provider/model" form (#1007);
