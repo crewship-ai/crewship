@@ -504,6 +504,21 @@ func (r *IPCResolver) UpdateRunWithCompletion(ctx context.Context, runID, status
 	return err
 }
 
+// UpdateEndedRun records a run's end with the best time known for it: the
+// captured one, which must be kept, else the observed one, else none.
+func UpdateEndedRun(ctx context.Context, resolver ChatResolver, runID, status string, exitCode *int, errorMsg *string, metadata map[string]interface{}, captured, observed string) error {
+	updater, ok := resolver.(CompletionTimeUpdater)
+	switch {
+	case captured != "" && !ok:
+		return errors.New("resolver cannot retain captured completion time")
+	case captured != "":
+		return updater.UpdateRunWithCompletion(ctx, runID, status, exitCode, errorMsg, metadata, captured)
+	case observed != "" && ok:
+		return updater.UpdateRunWithCompletion(ctx, runID, status, exitCode, errorMsg, metadata, observed)
+	}
+	return resolver.UpdateRun(ctx, runID, status, exitCode, errorMsg, metadata)
+}
+
 // RunOutcomeUpdater acknowledges the actual persisted terminal outcome, which
 // may differ from a requested update after idempotency or work settlement.
 type RunOutcomeUpdater interface {
