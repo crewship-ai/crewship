@@ -256,6 +256,11 @@ func (s *Server) recoveredRuntimeAbsent(ctx context.Context, run orchestrator.Ru
 		if err != nil || alive {
 			return false
 		}
+		// The CLI may end with the server while a command it had started works
+		// on in a session of its own. A stop needs only the end of the agent.
+		if !run.StopUnderWay() && !s.orchestrator.RunLeftNothing(ctx, run) {
+			return false
+		}
 	default:
 		return false
 	}

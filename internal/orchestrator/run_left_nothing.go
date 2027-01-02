@@ -111,6 +111,11 @@ done
 	return o.lookFindsNothing(ctx, run.ContainerID, since+LeftProcessProbe(run.ID, "/proc"))
 }
 
+// RunLeftNothing is runLeftNothing for a run that an earlier server had started.
+func (o *Orchestrator) RunLeftNothing(ctx context.Context, run RunState) bool {
+	return o.runLeftNothing(ctx, run)
+}
+
 // lookFindsNothing repeats the look until it finds nothing or ctx ends.
 func (o *Orchestrator) lookFindsNothing(ctx context.Context, containerID, look string) bool {
 	for {
@@ -142,6 +147,7 @@ const ScriptControlEnv = "CREWSHIP_SCRIPT_CONTROL"
 // environment of the run that happened to start it and serves the others too:
 // "server"; a session's first process is a "pane". Without since, what started
 // with the container itself is left out.
+// Podman shows every exec in session 0, so only what descends from the look is its own.
 const leftTableAwk = `$0 == "CUT" { print; next }
 { s = $0; pid = s; sub(/ .*/, "", pid); r = s
  if (s !~ /^[0-9]+ \(/ || !sub(/^.*\) /, "", r) || split(r, f, " ") < 20) { broken = 1; next }
@@ -149,8 +155,10 @@ const leftTableAwk = `$0 == "CUT" { print; next }
  state[pid] = f[1]; parent[pid] = f[2]; sess[pid] = f[4]; start[pid] = f[20] }
 END { if (broken || (real && (!(self in start) || !(1 in start)))) { print "UNREADABLE"; exit }
  if (since == "") since = (1 in start) ? start[1] + 200 : 0
- for (p in start) { if (p == 1 || p == self || state[p] ~ /^[ZX]/ || ((self in start) && sess[p] == sess[self])) continue
-  for (q = p; q != 1 && (parent[q] in start) && ++deep[p] < 1000; ) q = parent[q]
+ for (p in start) { if (p == 1 || p == self || state[p] ~ /^[ZX]/ || ((self in start) && sess[self] > 0 && sess[p] == sess[self])) continue
+  ours = 0
+  for (q = p; q != 1 && (parent[q] in start) && ++deep[p] < 1000; ) { q = parent[q]; if (q == self) ours = 1 }
+  if (ours) continue
   kind = (q != 1 && parent[q] == 0) ? "exec" : "free"
   if (start[p] + 0 < since + 0 && !(execs && kind == "exec")) continue
   if (name[parent[p]] == "tmux: server") kind = "pane"
