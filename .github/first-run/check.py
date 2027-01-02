@@ -258,11 +258,24 @@ def restart_issue():
     rc, out = cli('issue', 'start', n, js=False); again = wait(lambda: sh('sudo true; ' + ENGINE + " exec $(" + ENGINE + " ps -q | head -1) sh -c 'wc -l < /tmp/count-i'") == '2', 60)
     log('issue: who ran the command', repr(inside('cat /tmp/count-i')), 'home', repr(inside('ls -d /home/*/* | head')))
     result('issue: can be started again', rc == 0, 'rc=%s %r, command seen twice after %ss, issue=%s' % (rc, out[-200:], again, status()))
+ROWS = """import sqlite3,glob
+for p in glob.glob('/var/lib/crewship/**/*.db', recursive=True):
+    try: print(*sqlite3.connect('file:%s?mode=ro' % p, uri=True, timeout=3).execute("SELECT COUNT(*),COALESCE(MAX(length(payload)),0) FROM journal_entries WHERE entry_type='exec.output_chunk' AND trace_id LIKE 'msg_%'").fetchone())
+    except Exception as e: print('no', p, e)
+"""
+open('/tmp/rows.py', 'w').write(ROWS)
+def rate(name, c, stop):
+    """Stored lines every 10 s, to tell a slow run from one that slows down."""
+    s0, last = time.time(), 0
+    while not stop.is_set():
+        out = [x for x in sh('sudo python3 /tmp/rows.py').split('\n') if x and x[0].isdigit()]; n = max([int(x.split()[0]) for x in out] or [0]); at = time.time() - s0
+        log('RATE', name, 'at %.0fs rows %d (+%d) writing=%s run=%s spool=%s' % (at, n, n - last, alive(77), last_run(c).get('status'), sh('sudo du -sm /var/lib/crewship/run-output | cut -f1'))); last = n; stop.wait(10)
 def big(name, command, over, limit=140):
     c = new_chat('one'); find = 'p=$$; while [ "$p" -gt 1 ]; do case "$(tr "\\0" " " < /proc/$p/cmdline)" in *opencode*run*) t=$p;; esac; p=$(awk "/^PPid/{print \\$2}" /proc/$p/status); done; '
     s0 = time.time(); t = bg(lambda: send('one', c, 'RUN<<' + find + command + ' | tee /proc/$t/fd/1 > /dev/null; echo WROTE>>', t=limit + 10)); log(name, 'started')
+    stop = threading.Event(); k = bg(rate, name, c, stop) if limit > 200 else None
     time.sleep(5); other = []; o = bg(lambda: (lambda s1: other.append((send('two', new_chat('two'), 'SAY<<BESIDE>>', t=120)[1][-200:], round(time.time() - s1, 1))))(time.time()))
-    at = wait(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None), limit, 2); r = last_run(c); m = [x['content'] for x in turns(c) if x['role'] != 'user']
+    at = wait(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None), limit, 2); stop.set(); r = last_run(c); m = [x['content'] for x in turns(c) if x['role'] != 'user']
     log(name, 'agent processes', agents() or 'none', 'stored', sh('sudo du -sh /var/lib/crewship/run-output'))
     good = any('more output than one run may keep' in x for x in m) and r.get('status') == 'FAILED' if over else r.get('status') == 'COMPLETED'
     result(name + ': ended as it should', bool(at is not None and good), 'over after %ss status=%s messages=%r' % (at, r.get('status'), [(len(x), x[-260:]) for x in m]))
