@@ -1,8 +1,11 @@
 package terminal
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"path/filepath"
 	"slices"
@@ -89,4 +92,36 @@ func TestClosedTerminal_ShellThatExitedIsNotLookedFor(t *testing.T) {
 	h := &Handler{container: c, logger: silentLogger()}
 	h.endShell(t.Context(), "c", "iexec-cov", "m")
 	require.Empty(t, c.execCalls)
+}
+
+// answerBox answers the end of a shell in one way.
+type answerBox struct {
+	*covContainer
+	answer string
+}
+
+func (b answerBox) Exec(context.Context, provider.ExecConfig) (*provider.ExecResult, error) {
+	return &provider.ExecResult{ExecID: "end", Reader: io.NopCloser(strings.NewReader(b.answer))}, nil
+}
+
+func TestClosedTerminal_WarnsOfAShellThatMayStay(t *testing.T) {
+	for name, c := range map[string]struct {
+		answer     string
+		inspectErr error
+		warns      bool
+	}{
+		"ended":                                  {answer: "ended\n"},
+		"refused signal":                         {answer: "left 60\n", warns: true},
+		"replaced shell that still runs":         {answer: "absent\n", warns: true},
+		"no shell, and the runtime cannot tell":  {answer: "absent\n", inspectErr: errors.New("gone")},
+		"refused, and the runtime cannot tell":   {answer: "left 60\n", inspectErr: errors.New("gone"), warns: true},
+		"the runtime ended before it could look": {answer: "", warns: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var log bytes.Buffer
+			h := &Handler{container: answerBox{&covContainer{inspectRunning: true, inspectErr: c.inspectErr}, c.answer}, logger: slog.New(slog.NewTextHandler(&log, nil))}
+			h.endShell(t.Context(), "c", "iexec-cov", "m")
+			require.Equal(t, c.warns, strings.Contains(log.String(), "may have left its shell"), log.String())
+		})
+	}
 }

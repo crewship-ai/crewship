@@ -3,6 +3,7 @@ package terminal
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -38,6 +39,10 @@ n=0; while [ $n -lt 10 ] && left; do kill -KILL $r 2>/dev/null; nap; n=$((n+1));
 if left; then echo "left$r"; exit 1; fi
 echo ended`
 
+// errShellNotFound says that no process carries the marker. The shell has ended,
+// or the person replaced it, as "exec zsh" does, and nothing names it any more.
+var errShellNotFound = errors.New("no process carries the marker of the window")
+
 // newShellMarker names one window among the processes of its container.
 func newShellMarker() string { return "crewship-terminal-" + rand.Text() }
 
@@ -48,14 +53,22 @@ func (h *Handler) endShell(ctx context.Context, containerID, execID, marker stri
 	defer cancel()
 	// Somebody who typed exit has ended the shell, and what they left running
 	// then they left on purpose.
-	if running, _, err := h.container.ExecInspect(ctx, execID); err == nil && !running {
+	running, _, inspectErr := h.container.ExecInspect(ctx, execID)
+	if inspectErr == nil && !running {
 		return
 	}
-	if err := h.runEndShell(ctx, containerID, marker); err != nil {
+	err := h.runEndShell(ctx, containerID, marker)
+	if errors.Is(err, errShellNotFound) && inspectErr != nil {
+		return // nobody says that there is a shell
+	}
+	if err != nil {
 		h.logger.Warn("terminal: a closed window may have left its shell in the container", "container", containerID, "error", err)
 	}
 }
 
+// runEndShell fails when something is left. That is so on a host whose security
+// profile refuses a signal from within the container, as AppArmor does under
+// Podman run by root.
 func (h *Handler) runEndShell(ctx context.Context, containerID, marker string) error {
 	res, err := h.container.Exec(ctx, provider.ExecConfig{
 		ContainerID: containerID,
@@ -75,8 +88,10 @@ func (h *Handler) runEndShell(ctx context.Context, containerID, marker string) e
 		return err
 	}
 	switch answer := strings.TrimSpace(string(out)); answer {
-	case "ended", "absent":
+	case "ended":
 		return nil
+	case "absent":
+		return errShellNotFound
 	default:
 		return fmt.Errorf("unexpected answer %q", answer)
 	}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -20,9 +21,16 @@ import (
 )
 
 // hereContainer runs commands on this host, as a container would its own.
-type hereContainer struct{ *covContainer }
+type hereContainer struct {
+	*covContainer
+	refuseSignals bool
+}
 
-func (hereContainer) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
+func (c hereContainer) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
+	if c.refuseSignals {
+		cfg.Cmd = slices.Clone(cfg.Cmd)
+		cfg.Cmd[2] = "kill() { return 1; }\n" + cfg.Cmd[2]
+	}
 	cmd := exec.CommandContext(ctx, cfg.Cmd[0], cfg.Cmd[1:]...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	out, _ := cmd.CombinedOutput()
@@ -67,7 +75,7 @@ func atWork(pid int) bool {
 }
 
 func TestEndShell_EndsOneWindowAndNothingElse(t *testing.T) {
-	h := &Handler{container: hereContainer{&covContainer{}}, logger: silentLogger()}
+	h := &Handler{container: hereContainer{covContainer: &covContainer{}}, logger: silentLogger()}
 	marker, other := newShellMarker(), newShellMarker()
 	shell, started := openWindow(t, marker,
 		`sleep 300 & echo $! > %s`,
@@ -87,6 +95,27 @@ func TestEndShell_EndsOneWindowAndNothingElse(t *testing.T) {
 	require.True(t, atWork(otherShell), "the other window")
 	require.True(t, atWork(otherStarted[0]), "a command of the other window")
 
-	require.NoError(t, h.runEndShell(t.Context(), "c", marker), "a window that is gone is no failure")
+	require.ErrorIs(t, h.runEndShell(t.Context(), "c", marker), errShellNotFound)
 	require.True(t, atWork(otherShell))
+}
+
+// A security profile may refuse a signal from within the container.
+func TestEndShell_TellsOfARefusedSignal(t *testing.T) {
+	t.Parallel()
+	h := &Handler{container: hereContainer{covContainer: &covContainer{}, refuseSignals: true}, logger: silentLogger()}
+	marker := newShellMarker()
+	shell, _ := openWindow(t, marker)
+	require.ErrorContains(t, h.runEndShell(t.Context(), "c", marker), "left "+strconv.Itoa(shell))
+	require.True(t, atWork(shell))
+}
+
+// "exec zsh" puts another program in the place of the shell, without its marker.
+func TestEndShell_TellsOfAReplacedShell(t *testing.T) {
+	t.Parallel()
+	h := &Handler{container: hereContainer{covContainer: &covContainer{}}, logger: silentLogger()}
+	marker := newShellMarker()
+	shell, started := openWindow(t, marker, `exec sh -c 'echo $$ > %s; exec sleep 300'`)
+	require.Equal(t, shell, started[0])
+	require.ErrorIs(t, h.runEndShell(t.Context(), "c", marker), errShellNotFound)
+	require.True(t, atWork(shell))
 }
