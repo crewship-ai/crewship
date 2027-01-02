@@ -14,8 +14,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { kind: docker, trials: lines20 }
-          - { kind: docker, trials: lines80 }
+          - { kind: podman-rootful, host: ubuntu-24.04, trials: live, expect: legacy }
+          - { kind: podman-rootful, host: ubuntu-24.04, trials: upgrade }
+          - { kind: podman-rootful, host: ubuntu-24.04, trials: orphan, expect: legacy }
+          - { kind: podman-rootful, host: ubuntu-26.04, trials: live, expect: legacy }
+          - { kind: docker, trials: liveold, expect: legacy }
+          - { kind: docker, trials: live }
+          - { kind: docker, trials: issue }
+          - { kind: podman-rootful, host: ubuntu-24.04, trials: issue, expect: legacy }
     env:
       RUNTIME_KIND: ${{ matrix.kind }}
       REAL_MODEL: ""
@@ -30,7 +36,13 @@ jobs:
         with:
           name: packages
           path: pkg
-          run-id: 53222220836 # packages built by the second measuring branch
+          run-id: 53232901094 # packages built by the second measuring branch
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: packages
+          path: old
+          run-id: 53227104328 # packages built by the second measuring branch
           github-token: ${{ github.token }}
       - name: Install the package
         run: |
@@ -40,7 +52,7 @@ jobs:
             sudo rm -f /var/run/docker.sock
             podman --version
           fi
-          sudo apt-get install -y --no-install-recommends ./pkg/crewship_*_linux_amd64.deb
+          sudo apt-get install -y --no-install-recommends ./${{ matrix.trials == 'upgrade' && 'old' || 'pkg' }}/crewship_*_linux_amd64.deb
           id crewship; getent passwd crewship; crewship version
       - name: Models on this host
         run: |
@@ -70,7 +82,7 @@ jobs:
     timeout-minutes: 50
     strategy:
       fail-fast: false
-      matrix: { trials: [lines20] }
+      matrix: { trials: [issue] }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,7 +91,7 @@ jobs:
         with:
           name: packages
           path: pkg
-          run-id: 53222220836 # packages built by the second measuring branch
+          run-id: 53232901094 # packages built by the second measuring branch
           github-token: ${{ github.token }}
       - name: Fedora with systemd
         run: |
