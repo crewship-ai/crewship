@@ -121,6 +121,26 @@ it("gives Word as a file, says what it lacks, and says when the server refuses",
   expect(saved).toHaveLength(1)
 })
 
+it.each([["wordcraft", "Download as Word file", /^Preparing the \.docx/], ["gridcraft", "Download as Excel file", /^Preparing the \.xlsx/]])("takes a press on the %s download the moment its button is there", async (application, name, preparing) => {
+  const never = () => new Promise<never>(() => {})
+  m.client.mockReturnValue({ open: never, exportXlsx: never, close: vi.fn() })
+  m.fetch.mockImplementation((url: string) => url.includes("/craft/sessions") ? never() : Promise.resolve(new Response(JSON.stringify({ enabled: true, preview_enabled: true, applications: { wordcraft: "open", gridcraft: "open" }, can_edit: true, application }))))
+  // Right after the button is drawn, before anything else gets to run.
+  const pressed = vi.fn()
+  const watch = new MutationObserver(() => {
+    const button = screen.queryByRole("button", { name })
+    if (!button || pressed.mock.calls.length) return
+    pressed()
+    button.click()
+  })
+  watch.observe(document.body, { childList: true, subtree: true })
+  try {
+    render(<ArtifactNativeEditor workspaceId="w" pageId="p" fallback={null} />)
+    await waitFor(() => expect(pressed).toHaveBeenCalledOnce())
+    expect(await screen.findByText(preparing)).toBeTruthy()
+  } finally { watch.disconnect() }
+})
+
 it("leaves a PDF to its own host", async () => {
   answer({ can_edit: true, application: "pdfcraft" })
   render(<ArtifactNativeEditor workspaceId="w" pageId="p" fallback={null} />)
