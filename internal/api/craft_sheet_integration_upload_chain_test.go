@@ -1,6 +1,7 @@
 package api
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,12 +23,47 @@ func (s *sitScenario) sitUpload(page, chat string, body []byte) *httptest.Respon
 	return w
 }
 
-// sitRunEnds stands for the agent's run finishing: one live chat run per agent (SerialAgentLimits),
-// so the next message starts its own run.
+// sitRunEnds finishes the agent's run: the work records its result and the run is closed the way the
+// server closes it, so the agent is no longer working and the next message starts its own run.
 func (s *sitScenario) sitRunEnds() {
 	s.t.Helper()
-	mustExec(s.t, s.f.rig.db, `UPDATE work_items SET state='succeeded' WHERE agent_id=? AND state IN ('queued','starting','running')`, s.f.a.AgentID)
-	mustExec(s.t, s.f.rig.db, `UPDATE work_attempts SET ended_at='2026-11-26T00:00:00Z' WHERE ended_at IS NULL`)
+	db := s.f.rig.db
+	mustExec(s.t, db, `UPDATE work_items SET state='succeeded' WHERE agent_id=? AND state IN ('queued','starting','running')`, s.f.a.AgentID)
+	mustExec(s.t, db, `UPDATE work_attempts SET ended_at='2026-11-26T00:00:00Z',run_status='COMPLETED',run_result_json='{}' WHERE ended_at IS NULL`)
+	endOpenRuns(s.t, db, s.resolver.internal, s.f.a.AgentID)
+}
+
+// endOpenRuns completes every run of the agent that started and has no end, through the handler the
+// server itself reports to.
+func endOpenRuns(t *testing.T, db *sql.DB, h *InternalHandler, agent string) {
+	t.Helper()
+	rows, err := db.Query(`SELECT trace_id FROM journal_entries s WHERE agent_id=? AND entry_type='run.started'
+		AND NOT EXISTS (SELECT 1 FROM journal_entries e WHERE e.trace_id=s.trace_id AND e.entry_type IN ('run.completed','run.failed','run.cancelled','run.timeout'))`, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var open []string
+	for rows.Next() {
+		var run string
+		if err := rows.Scan(&run); err != nil {
+			t.Fatal(err)
+		}
+		open = append(open, run)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	_ = rows.Close()
+	for _, run := range open {
+		req := httptest.NewRequest("PATCH", "/api/v1/internal/runs/"+run, strings.NewReader(`{"status":"COMPLETED"}`))
+		req.SetPathValue("runId", run)
+		w := httptest.NewRecorder()
+		h.UpdateRun(w, req)
+		if w.Code != 200 {
+			t.Fatalf("end run %s: %d %s", run, w.Code, w.Body)
+		}
+	}
 }
 
 func (s *sitScenario) sitReadsTheUpload(call func(string, any) (string, bool, json.RawMessage)) (string, bool) {
