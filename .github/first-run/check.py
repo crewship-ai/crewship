@@ -241,5 +241,28 @@ def restart_issue():
     rc, out = send('one', new_chat('one'), 'SAY<<AFTER-ISSUE>>'); result('issue: agent free', 'AFTER-ISSUE' in out, repr(out[-260:]))
     rc, out = cli('issue', 'start', n, js=False); again = wait(lambda: sh('sudo true; ' + ENGINE + " exec $(" + ENGINE + " ps -q | head -1) sh -c 'wc -l < /tmp/count-i'") == '2', 60)
     result('issue: can be started again', again is not None, 'rc=%s %r, after %ss, issue=%s' % (rc, out[-200:], again, status()))
-GROUPS = {'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output), 'live': (first_reply, restart_live), 'orphan': (first_reply, restart_orphan), 'issue': (first_reply, restart_issue), 'held': (first_reply, restart_in_work, stop_lost_run)}
+def big(name, command, over):
+    c = new_chat('one'); find = 'p=$$; while [ "$p" -gt 1 ]; do case "$(tr "\\0" " " < /proc/$p/cmdline)" in *opencode*run*) t=$p;; esac; p=$(awk "/^PPid/{print \\$2}" /proc/$p/status); done; '
+    s0 = time.time(); t = bg(lambda: send('one', c, 'RUN<<' + find + command + ' | tee /proc/$t/fd/1 > /dev/null; echo WROTE>>', t=150))
+    time.sleep(5); at = wait(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None), 140, 2); r = last_run(c); m = [x['content'] for x in turns(c) if x['role'] != 'user']
+    log(name, 'agent processes', agents() or 'none', 'stored', sh('sudo du -sh /var/lib/crewship/run-output'))
+    good = any('more output than one run may keep' in x for x in m) and r.get('status') == 'FAILED' if over else r.get('status') == 'COMPLETED'
+    result(name + ': ended as it should', bool(at is not None and good), 'over after %ss status=%s messages=%r' % (at, r.get('status'), [(len(x), x[-260:]) for x in m]))
+    if at is None:
+        rc, out = cli('chat', 'stop', c, js=False, t=60); freed = wait(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None), 40, 2)
+        result(name + ': stop frees the chat', freed is not None, 'rc=%s %r after %ss status=%s' % (rc, out[-240:], freed, last_run(c).get('status')))
+    t.join(); rc, out = send('one', c, 'SAY<<AFTER-BIG>>', t=90); result(name + ': next message works', 'AFTER-BIG' in out, repr(out[-240:]))
+def big_long(): big('over the cap, long lines', "head -c 75000000 /dev/zero | tr '\\0' x | fold -w 1000000", True)
+def big_short(): big('under the cap, short lines', "yes \"$(printf %099d 0)\" | head -c 20000000", False)
+def big_restart():
+    c = new_chat('one'); find = 'p=$$; while [ "$p" -gt 1 ]; do case "$(tr "\\0" " " < /proc/$p/cmdline)" in *opencode*run*) t=$p;; esac; p=$(awk "/^PPid/{print \\$2}" /proc/$p/status); done; '
+    t = bg(lambda: send('one', c, 'RUN<<' + find + 'yes "$(printf %099d 0)" | head -n 20000 | tee /proc/$t/fd/1 > /dev/null; sleep 45; echo LONG-DONE>>', t=300))
+    if wait(lambda: alive(45), 90) is None: result('20000 lines and a restart', False, 'work never reached its second half: %s' % last_run(c).get('status')); t.join(); return
+    time.sleep(3); log('stored before the restart', sh('sudo du -sh /var/lib/crewship/run-output')); sh('sudo systemctl restart crewship', 120); log('ready after', ready(), 'work alive', alive(45))
+    other = []; o = bg(lambda: other.append((lambda s0: (send('two', new_chat('two'), 'SAY<<OTHER>>', t=120)[1][-200:], round(time.time() - s0, 1)))(time.time())))
+    at, ended, live = watch(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None), 45, 300); r = last_run(c); m = [x['content'][-260:] for x in turns(c) if x['role'] != 'user']
+    result('20000 lines and a restart: run over', at is not None, 'work ended after %ss, run over after %ss, status=%s messages=%r' % (ended, at, r.get('status'), m))
+    result('20000 lines and a restart: the reply arrived', any('LONG-DONE' in x for x in m), repr(m)); o.join(); result('20000 lines and a restart: neighbour answers', bool(other) and 'OTHER' in other[0][0], repr(other)); t.join()
+    s0 = time.time(); rc, out = send('one', c, 'SAY<<AFTER-LONG>>', t=120); result('20000 lines and a restart: next message works', 'AFTER-LONG' in out, '%.0fs %r' % (time.time() - s0, out[-240:]))
+GROUPS = {'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output), 'biglong': (first_reply, big_long), 'bigrestart': (first_reply, big_restart), 'bigshort': (first_reply, big_short), 'live': (first_reply, restart_live), 'orphan': (first_reply, restart_orphan), 'issue': (first_reply, restart_issue), 'held': (first_reply, restart_in_work, stop_lost_run)}
 for f in GROUPS[os.environ['TRIALS']]: safe(f)
