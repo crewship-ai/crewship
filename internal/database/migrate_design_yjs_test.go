@@ -123,6 +123,10 @@ func TestDesignMigrationPreservesExistingArtifactsAndDashboardData(t *testing.T)
 		"mooring_relevant_crew_member_new":    false,
 		"mooring_relevant_crew_member_delete": true,
 		"mooring_relevant_crew_member_old":    true,
+		// An agent that joins a crew ends nobody's work, one that leaves ends its own: 20270102130800.
+		"access_crew_agent_insert": false,
+		"access_crew_agent_scope":  true,
+		"access_crew_agent_delete": true,
 		// Signing out one device ends only its own work: 20270102120000 replaces these.
 		"mooring_epoch_user_sessions_update_old": true,
 		"mooring_epoch_cli_tokens_update_old":    true,
