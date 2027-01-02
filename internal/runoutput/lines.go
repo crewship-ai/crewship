@@ -159,11 +159,20 @@ func (d *LineDecoder) Push(record Record) (err error) {
 		if err = snapshot.Validate(); err != nil {
 			return err
 		}
+		// The notes stand before the record, so they go first. The lines are
+		// numbered as if nothing was dropped: stdout, then stderr.
+		first, lost := index, map[string]bool{}
 		for _, stream := range []string{"stdout", "stderr"} {
-			if d.skip[stream] {
+			if lost[stream] = d.skip[stream]; lost[stream] {
 				if err = torn(stream); err != nil {
 					return err
 				}
+			}
+		}
+		index = first
+		for _, stream := range []string{"stdout", "stderr"} {
+			if lost[stream] {
+				index++
 			}
 			if len(d.pending[stream]) > 0 {
 				if err = emit(stream, d.pending[stream]); err != nil {

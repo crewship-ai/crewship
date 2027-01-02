@@ -595,3 +595,31 @@ func TestOldLogThatStaysDoesNotEndTheRun(t *testing.T) {
 	h.replay(t, dir, 50)
 	checkTrimLines(t, h.lines, 5999)
 }
+
+// The run ends with an unfinished line of one stream and a torn one of the other.
+// The note comes before the line also when a batch ends between them.
+func TestTornLineAtTheEndKeepsItsNote(t *testing.T) {
+	for torn, whole := range map[string]string{"stderr": "stdout", "stdout": "stderr"} {
+		t.Run(torn, func(t *testing.T) {
+			dir, s := trimTestStore(t)
+			write(t, s, torn, "begins ")
+			cutAll(t, s)
+			write(t, s, torn, "rest")
+			write(t, s, whole, "last words")
+			if err := s.Finish(0, "exited"); err != nil {
+				t.Fatal(err)
+			}
+			h := history{}
+			h.replay(t, dir, 1)
+			h.replay(t, dir, 1)
+			equalLines(t, h.data(), "stderr:"+tornNote, whole+":last words")
+			want := uint32(0)
+			if torn == "stdout" {
+				want = 1 // after the number of the torn line
+			}
+			if got := h.lines[1].Index; got != want {
+				t.Errorf("the last line has index %d, want %d", got, want)
+			}
+		})
+	}
+}
