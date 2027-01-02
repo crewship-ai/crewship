@@ -76,7 +76,7 @@ func TestCancelledWorkSurvivesTheEndOfTheServer(t *testing.T) {
 				name = source + "/records closed"
 			}
 			t.Run(name, func(t *testing.T) {
-				rig := newVerticalRig(t)
+				rig := newParallelVerticalRig(t)
 				p := &restartTestContainer{stoppableContainer: &stoppableContainer{started: make(chan struct{})}}
 				p.db, p.ws, p.agent = rig.db, rig.wsID, rig.agentID
 				records, err := bbolt.New(filepath.Join(t.TempDir(), "state.db"))

@@ -16,6 +16,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/auth/sessions"
 	"github.com/crewship-ai/crewship/internal/database"
+	"github.com/crewship-ai/crewship/internal/testutil"
 )
 
 // armBootstrapForTest reads the same private file a local operator uses.
@@ -471,22 +472,12 @@ func TestAuthBootstrap_SecureCookieOnHTTPS(t *testing.T) {
 	}
 }
 
+// What the migrations of a new server log is checked in internal/database by
+// TestFreshInstallHasNothingToSayAboutAdministrators.
 func TestBootstrapDoesNotWarnAboutMissingAdministrator(t *testing.T) {
 	t.Setenv("CREWSHIP_OWNER_EMAIL", "")
 	path := filepath.Join(t.TempDir(), "fresh.db")
-	db, err := database.Open("file:" + path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	var warnings strings.Builder
-	logger := slog.New(slog.NewTextHandler(&warnings, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	if err := database.Migrate(t.Context(), db.DB, logger); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(warnings.String(), "NO INSTANCE ADMINISTRATOR") || strings.Contains(warnings.String(), database.RestoreAccountCommand) {
-		t.Error("fresh migration advised account recovery")
-	}
+	db := testutil.MigratedDBAt(t, path)
 	check := func(want database.AdministratorSignIn) {
 		t.Helper()
 		got, err := database.AdministratorLeft(t.Context(), db.DB, nil)
@@ -508,7 +499,7 @@ func TestBootstrapDoesNotWarnAboutMissingAdministrator(t *testing.T) {
 		}
 	}
 	check(database.NoAccounts)
-	h := NewAuthHandler(db.DB, logger, newTestJWTValidator(t), sessions.NewDBStore(db.DB), false)
+	h := NewAuthHandler(db.DB, newTestLogger(), newTestJWTValidator(t), sessions.NewDBStore(db.DB), false)
 	code := armBootstrapForTest(t, h)
 	body := strings.NewReader(`{"setup_token":"` + code + `","full_name":"First Admin","email":"first@example.test","password":"longenough"}`)
 	rr := httptest.NewRecorder()

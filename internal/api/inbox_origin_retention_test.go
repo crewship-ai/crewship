@@ -46,8 +46,8 @@ func TestInboxTextOutlivesItsRun(t *testing.T) {
 	}
 	execOrFatal(t, db, `INSERT INTO inbox_items(id,workspace_id,kind,source_id,target_user_id,title,body_md,sender_type,sender_name,state,payload_json) VALUES('told',?,'message','ra-manual:told','ra-guest','MARK title','MARK body','pipeline','MARK name','unread','{"subkind":"routine_update","pipeline_run_id":"ra-manual"}')`, rig.workspace)
 
-	h := NewInboxHandler(db, newTestLogger(), nil)
-	read := func(who, id string) (text bool, body, raw string) {
+	h := NewInboxHandler(readerDB(t, db), newTestLogger(), nil)
+	read := func(t *testing.T, who, id string) (text bool, body, raw string) {
 		t.Helper()
 		user := who
 		if who == "author" {
@@ -69,21 +69,28 @@ func TestInboxTextOutlivesItsRun(t *testing.T) {
 	personal := map[string]bool{"author": true, "ra-participant": true}
 	check := func(when string, inChat map[string]bool, hidden map[string]string) {
 		t.Helper()
-		for run, origin := range runs {
-			for _, kind := range kinds {
-				for who := range roles {
-					want := who != "ra-guest" && (origin == "shared" || origin == "private" && inChat[who])
-					text, body, raw := read(who, kind+"/"+run)
-					if text != want || !want && strings.Contains(strings.ReplaceAll(raw, `"id":"`+kind+"/"+run+`"`, ""), "MARK body") {
-						t.Errorf("%s: %s reads the %s of the %s run %s: %v, want %v: %s", when, who, kind, origin, run, text, want, raw)
+		// The readers only read, so they ask at the same time. The group ends
+		// before the next change is made.
+		t.Run(when, func(t *testing.T) {
+			for who := range roles {
+				t.Run(who, func(t *testing.T) {
+					t.Parallel()
+					for run, origin := range runs {
+						for _, kind := range kinds {
+							want := who != "ra-guest" && (origin == "shared" || origin == "private" && inChat[who])
+							text, body, raw := read(t, who, kind+"/"+run)
+							if text != want || !want && strings.Contains(strings.ReplaceAll(raw, `"id":"`+kind+"/"+run+`"`, ""), "MARK body") {
+								t.Errorf("%s: %s reads the %s of the %s run %s: %v, want %v: %s", when, who, kind, origin, run, text, want, raw)
+							}
+							if !want && hidden != nil && body != hidden[origin] {
+								t.Errorf("%s: %s is told %q about the %s of the %s run %s, want %q", when, who, body, kind, origin, run, hidden[origin])
+							}
+						}
 					}
-					if !want && hidden != nil && body != hidden[origin] {
-						t.Errorf("%s: %s is told %q about the %s of the %s run %s, want %q", when, who, body, kind, origin, run, hidden[origin])
-					}
-				}
+				})
 			}
-		}
-		if text, _, raw := read("ra-guest", "told"); !text {
+		})
+		if text, _, raw := read(t, "ra-guest", "told"); !text {
 			t.Errorf("%s: the guest a routine wrote to does not read it: %s", when, raw)
 		}
 	}
@@ -111,7 +118,7 @@ func TestInboxTextOutlivesItsRun(t *testing.T) {
 	execOrFatal(t, db, `UPDATE workspace_members SET access_mode='restricted' WHERE user_id=?`, rig.user)
 	asGuest := func(id string) {
 		t.Helper()
-		if text, _, raw := read("author", id); text {
+		if text, _, raw := read(t, "author", id); text {
 			t.Errorf("the author reads %s as a guest: %s", id, raw)
 		}
 	}
