@@ -34,13 +34,21 @@ func artifactProjectFeedbackIdentity(ctx context.Context, tx *sql.Tx, workspace 
 	return identity, nil
 }
 
+// withWaitedMessageSignIn is for recording a message sent from an App or a
+// Design and for starting its run. The message may have waited for the crew's
+// environment, so its person's session counts there and not the access token it
+// was sent with. Only the host calls those two, with the receipt it recorded.
+func withWaitedMessageSignIn(ctx context.Context, receipt *chataudience.Receipt) context.Context {
+	return withSessionSignIn(ctx, receipt.OriginalCredential(), time.Now().Add(time.Hour))
+}
+
 // The host calls this only after persisting the original human message and
 // before dispatch. It is not exposed as a model-callable route.
 func (h *PageHandler) RecordArtifactProjectIntent(ctx context.Context, receipt *chataudience.Receipt, message string, intent artifacts.ProjectIntent) error {
 	if receipt == nil || intent.Validate() != nil || InternalTokenWorkspaceFromContext(ctx) != "" || InternalTokenCrewFromContext(ctx) != "" {
 		return errArtifactProjectAccess
 	}
-	ctx = context.WithValue(ctx, ctxWorkspaceID, receipt.WorkspaceID)
+	ctx = withWaitedMessageSignIn(context.WithValue(ctx, ctxWorkspaceID, receipt.WorkspaceID), receipt)
 	tx, err := h.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -151,7 +159,7 @@ func (h *InternalHandler) admitArtifactProjectStart(r *http.Request, entry journ
 	}
 	defer tx.Rollback()
 	ctx := context.WithValue(r.Context(), pageAuthReaderKey{}, tx)
-	ctx = context.WithValue(ctx, ctxWorkspaceID, receipt.WorkspaceID)
+	ctx = withWaitedMessageSignIn(context.WithValue(ctx, ctxWorkspaceID, receipt.WorkspaceID), receipt)
 	if _, err = tx.ExecContext(ctx, `UPDATE workspace_members SET role=role WHERE workspace_id=? AND user_id=?`, receipt.WorkspaceID, receipt.UserID); err != nil {
 		return 500, err
 	}
@@ -179,7 +187,7 @@ func (h *InternalHandler) admitArtifactProjectStart(r *http.Request, entry journ
 			return 500, err
 		}
 	}
-	if err = captureOriginalUserArtifactPrincipalQuery(r, tx, entry.TraceID, entry.WorkspaceID, entry.AgentID, entry.CrewID, receipt.ChatID, message, receipt); err != nil {
+	if err = captureOriginalUserArtifactPrincipalContextQuery(ctx, tx, entry.TraceID, entry.WorkspaceID, entry.AgentID, entry.CrewID, receipt.ChatID, message, receipt); err != nil {
 		return 403, err
 	}
 	a := &artifactRunAuthority{RunID: entry.TraceID, WorkspaceID: entry.WorkspaceID, AgentID: entry.AgentID, CrewID: entry.CrewID, HumanUserID: receipt.UserID, ChatID: receipt.ChatID, MessageID: message}
