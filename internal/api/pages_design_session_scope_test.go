@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,6 +48,10 @@ func designSocketLive(t *testing.T, conn *websocket.Conn) {
 // concerns this person or this Page still closes it.
 func TestDesignSocketSurvivesUnrelatedWorkspaceAuthorityChanges(t *testing.T) {
 	const user = "design-scope-editor"
+	leaveAndReturn := func(t *testing.T, f *designAuthorityFixture) {
+		mustExec(t, f.h.db, `DELETE FROM crew_members WHERE id='design-crew-member'`)
+		mustExec(t, f.h.db, `INSERT INTO crew_members(id,crew_id,user_id) VALUES('design-crew-member','design-crew',?)`, user)
+	}
 	cases := []struct {
 		name   string
 		change func(t *testing.T, f *designAuthorityFixture)
@@ -67,6 +72,8 @@ func TestDesignSocketSurvivesUnrelatedWorkspaceAuthorityChanges(t *testing.T) {
 		{"new workspace member", func(t *testing.T, f *designAuthorityFixture) {
 			f.addUser(t, "design-scope-newcomer")
 		}, true},
+		{"left an unrelated crew and returned", func(t *testing.T, f *designAuthorityFixture) { leaveAndReturn(t, f) }, true},
+		{"left the crew it is shared with and returned", func(t *testing.T, f *designAuthorityFixture) { leaveAndReturn(t, f) }, false},
 		{"own grant revoked", func(t *testing.T, f *designAuthorityFixture) {
 			mustExec(t, f.h.db, `DELETE FROM page_grants WHERE page_id=? AND subject_type='user' AND subject_id=?`, f.page, user)
 		}, false},
@@ -83,6 +90,11 @@ func TestDesignSocketSurvivesUnrelatedWorkspaceAuthorityChanges(t *testing.T) {
 			f.addUser(t, user)
 			if w := f.grant(t, user, "write"); w.Code != 200 {
 				t.Fatalf("grant %d %s", w.Code, w.Body)
+			}
+			mustExec(t, f.h.db, `INSERT INTO crews(id,workspace_id,name,slug) VALUES('design-crew',?,'Design crew','design-crew')`, f.workspace)
+			mustExec(t, f.h.db, `INSERT INTO crew_members(id,crew_id,user_id) VALUES('design-crew-member','design-crew',?)`, user)
+			if strings.Contains(tc.name, "the crew it is shared with") {
+				mustExec(t, f.h.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) VALUES(?,'crew','design-crew','read',?)`, f.page, f.owner)
 			}
 			socket := f.dial(t, user)
 			epoch, revision := f.workspaceEpoch(t), f.revision(t)
