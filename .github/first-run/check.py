@@ -224,7 +224,7 @@ def own_group():
     try:
         C = sh(ENGINE + ' ps -q | head -1').strip(); sock = '/var/run/docker.sock' if 'docker' in ENGINE else '/run/podman/podman.sock'
         api = lambda path, body: sh("sudo curl -sS -m 10 --unix-socket %s -H 'Content-Type: application/json' -d '%s' http://d/v1.41/%s | tr -cd '[:print:]'" % (sock, json.dumps(body), path), 20)
-        e = json.loads(api('containers/%s/exec' % C, {'Cmd': ['cut', '-d ', '-f5', '/proc/self/stat'], 'AttachStdout': True, 'User': '1001:1001'}))['Id']
+        e = json.loads(api('containers/%s/exec' % C, {'Cmd': ['sh', '-c', 'cut -c1-60 /proc/$$/stat'], 'AttachStdout': True, 'AttachStderr': True, 'User': '1001:1001'}))['Id']
         log('own group: command line', repr(sh(ENGINE + ' exec -u 1001:1001 ' + C + " cut '-d ' -f5 /proc/self/stat", 20)), 'API', repr(api('exec/%s/start' % e, {'Detach': False, 'Tty': False})), 'setsid', repr(sh(ENGINE + ' exec -u 1001:1001 ' + C + " setsid --wait cut '-d ' -f5 /proc/self/stat", 20)), sh(ENGINE + ' --version'))
     except Exception as x: log('own group: not measured', repr(x))
 def watch(over, mark, limit):
