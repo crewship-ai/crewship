@@ -1,0 +1,1 @@
+- **Stop on an issue stays stopped.** When a person stops an agent that works on an issue, the lead no longer hands the same work out again. The issue waits for a person, who finds it in the Inbox. Work that failed or finished on its own still goes to the lead for review.

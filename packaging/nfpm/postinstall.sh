@@ -75,6 +75,13 @@ Crewship installed. It is not started automatically.
 
   Docs: https://docs.crewship.ai/guides/upgrades
 EOF
+        if ! getent group docker >/dev/null 2>&1; then
+            cat <<'EOF'
+
+  Docker is not installed yet. After you install it, let the service use it:
+      sudo usermod -aG docker crewship && sudo systemctl restart crewship
+EOF
+        fi
     fi
 fi
 

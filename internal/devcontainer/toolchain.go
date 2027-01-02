@@ -34,6 +34,9 @@ type ToolchainInventory struct {
 	Status        string                  `json:"status" yaml:"status"`
 	ImageID       string                  `json:"image_id,omitempty" yaml:"image_id,omitempty"`
 	Tools         []ToolchainTool         `json:"tools" yaml:"tools"`
+	// Unread is set when the engine gave no answer, unlike an image whose
+	// record is missing or damaged.
+	Unread bool `json:"-" yaml:"-"`
 }
 
 type ToolchainTool struct {

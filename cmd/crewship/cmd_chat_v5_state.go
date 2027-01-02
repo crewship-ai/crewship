@@ -93,9 +93,9 @@ func describeFailedRun(run failedRun) string {
 }
 
 type failedRun struct {
-	ID     string  `json:"id"`
-	Status string  `json:"status"`
-	Error  *string `json:"error_message"`
+	ID     string  `json:"id" yaml:"id"`
+	Status string  `json:"status" yaml:"status"`
+	Error  *string `json:"error_message" yaml:"error_message"`
 }
 
 // describeChatRunState is the human sentence for a run state.
@@ -245,6 +245,8 @@ type chatQueueState struct {
 // chatQueueHeldText explains a queue held_reason.
 var chatQueueHeldText = map[string]string{
 	"model_credential_missing": "they run after the chat's message that waits for a model credential",
+	"crew_capacity":            "the crew already runs as many agents as it can at once; they start when one of them finishes",
+	"server_capacity":          "the server has no free place to run agents; they start when one frees",
 }
 
 // chatQueueNotRunText explains why a paused item did not start

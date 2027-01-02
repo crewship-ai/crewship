@@ -373,6 +373,9 @@ func TestCovNSVStandupPublicHappyWithData(t *testing.T) {
 			t.Fatalf("standup body missing %q in %q", want, body)
 		}
 	}
+	if strings.Contains(body, "untrusted") {
+		t.Fatalf("a person's report carries agent markers: %q", body)
+	}
 }
 
 func TestCovNSVStandupValidSinceClamps(t *testing.T) {

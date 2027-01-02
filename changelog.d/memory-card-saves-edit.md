@@ -1,0 +1,1 @@
+- **"Save to memory" saves the text you see.** Clicking Save while a suggested line was still being edited stored the text from before the edit. An emptied line is no longer saved either.

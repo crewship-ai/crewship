@@ -56,8 +56,9 @@ Each socket gets a **1.5-second ping timeout** (`socketPingTimeout`) to prevent 
 Some Linux distributions ship an AppArmor profile for rootful Podman that
 refuses signals between processes of one container when the container also runs
 with `no-new-privileges`, as every crew does. It was seen on Debian 13 with
-Podman 5.4.2 and on Ubuntu 26.04 with Podman 5.7.0. Docker and rootless Podman
-are not known to be affected.
+Podman 5.4.2, on Ubuntu 24.04 with Podman 4.9.3 and on Ubuntu 26.04 with Podman
+5.7.0. Moving to Podman 5 therefore does not remove the limit. Docker and
+rootless Podman are not known to be affected.
 
 The kernel then stacks the container's profile on the profile of `crun`, so the
 processes carry a label such as `containers-default-0.62.2//&crun`. The rules of
@@ -70,8 +71,8 @@ sudo podman exec <container> cat /proc/self/attr/current
 
 If it contains `//&crun` and the profile lacks a rule for it:
 
-- **Stop** ends a Claude Code, OpenCode or Codex agent through Podman, from outside the
-  container. A command the agent had already started may still finish, with its
+- **Stop** ends a Claude Code, OpenCode or Codex agent through Podman, from outside
+  the container. A command the agent had already started may still finish, with its
   effects, and Stop says so.
 - For an agent with another CLI, or one that runs in a terminal session because
   the crew's image contains `tmux`, Stop reports that it is not verified there.
@@ -85,6 +86,19 @@ If it contains `//&crun` and the profile lacks a rule for it:
 - The time limits of an agent's own commands and of a routine's script steps may
   not end the command either.
 - Stop can say that a command may still finish although it has already ended.
+- A time limit and a cancelled routine do not end a command the agent had started
+  either. The chat or the routine says that it may still finish.
+- The helper on the host that keeps an agent's output through a restart of the
+  server is not used, because it could not stop the agent. When the Crewship
+  service restarts or is upgraded while an agent is at work, the reply is lost,
+  the agent's process goes on, and the agent stays busy. Let agents finish, or
+  stop them, before you restart or upgrade Crewship. If a chat keeps its agent
+  busy afterwards, run `crewship chat stop` with the ID of that chat; the agent is
+  then free, also when the command reports that the run had already ended. This
+  does not help for work that v0.1.0-rc.6 or older started, or for work from an
+  issue: stop and start the crew. See [Free an agent after a restart](#free-an-agent-after-a-restart).
+
+Use Docker on these systems when you can. It is not affected.
 
 Agents still cannot read the credentials Crewship holds in the same container.
 Those belong to another user, which separates them with or without the profile.
@@ -94,6 +108,24 @@ adds the missing rule. It was merged in November 2026 and is not in Podman
 6.2.1 or older.
 
 Crewship never weakens the profile to work around this.
+
+#### Free an agent after a restart
+
+For an administrator, when an agent on Podman stays busy after a restart or an
+upgrade that interrupted its work:
+
+1. Run `crewship doctor`. It names the work that holds the agent, as
+   `crewship work get <id>`.
+2. Check what the work has already done, such as changed files, sent messages or
+   a deployment.
+3. Stop the crew: `crewship crew stop <crew>`. This also ends the other agents of
+   the crew. Go on only when the command succeeds: then no process of the lost
+   work is left.
+4. Start the crew: `crewship crew start <crew>`. The agent is then free.
+
+An issue becomes Failed, with a comment that its agent was interrupted. Crewship
+does not run the interrupted work again by itself: start the issue again when you
+know what is left to do.
 
 <Note>
   **A runtime that takes over `/var/run/docker.sock` is still named correctly.** OrbStack (from its privileged helper), Rancher Desktop (with administrative access on) and Docker Desktop all offer to point `/var/run/docker.sock` at their own socket. That path is priority 2 and matches on the path alone, so the runtime behind it would otherwise be reported as a plain `docker` — the same product landing under two different labels depending only on whether its helper is installed. Detection resolves the symlink and prefers the label of the specific socket it points at. A link to an unrecognised target, or no link at all, keeps `docker`.

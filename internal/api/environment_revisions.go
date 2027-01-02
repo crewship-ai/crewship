@@ -166,7 +166,9 @@ func (h *ProvisioningHandler) recordProvisionResult(ctx context.Context, crewID,
 	if err != nil {
 		return "", err
 	}
-	if mismatch := result.CheckCatalogSelection(plan); mismatch != nil {
+	if mismatch := result.CheckCatalogSelection(plan); errors.Is(mismatch, devcontainer.ErrCLIVersionUnread) {
+		return "", mismatch
+	} else if mismatch != nil {
 		// The selected image and the revision history stay as they were. The
 		// rejection is recorded for these inputs so chat keeps running on the
 		// current revision instead of requesting the same build again.

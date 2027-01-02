@@ -143,6 +143,13 @@ func TestHandleSendMessageServerCapacityNamesItsCode(t *testing.T) {
 	if meta["code"] != ServerCapacityCode || meta["message_id"] != "m1" || meta["status"] != "not_run" || saved["content"] != serverCapacitySavedNotice {
 		t.Fatalf("kept server capacity frame = %#v, want the code, the kept message and the saved notice", saved)
 	}
+	crew := busyFrame(t, fmt.Errorf("agent a1: %w: %w: %w", ErrCrewCapacity, ErrServerCapacity, ErrAgentBusy))
+	if crewMeta, _ := crew["metadata"].(map[string]any); crewMeta["code"] != ServerCapacityCode || crewMeta[CapacityScopeKey] != CapacityScopeCrew || crew["content"] != crewCapacityNotice {
+		t.Fatalf("full crew frame = %#v, want the same code, the crew scope and the crew notice", crew)
+	}
+	if _, has := meta[CapacityScopeKey]; has {
+		t.Fatalf("a full server names a crew: %#v", meta)
+	}
 	busy := busyFrame(t, fmt.Errorf("agent a1: %w", ErrAgentBusy))
 	meta, _ = busy["metadata"].(map[string]any)
 	if _, has := meta["code"]; has || busy["content"] != agentBusyNotice {

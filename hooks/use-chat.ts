@@ -1,5 +1,6 @@
 "use client"
 
+import { dropQueuedEdit, keepQueuedEdit, queuedEdits, type QueuedEdit } from "@/lib/queued-edits"
 import { type ComposerToken, hasOpenComposer, isComposerOpen, onComposerClosed, sendingComposer } from "@/lib/open-composers"
 import { splitAttachmentBlock } from "@/lib/attachment-message"
 import { activitySchema, checkpointSchema, outputSchema, parseChatEvent, safeThinking, terminalTurn, type CanonicalPartFields, type ChatEvent, type TurnCheckpoint, type TurnState } from "@/lib/chat-event-contract"
@@ -888,7 +889,11 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
   // Whether the server at the open connection recognises a repeated send; null until it says.
   const repeatSupportRef = useRef<boolean | null>(null)
   const handOverRef = useRef<(send: UnconfirmedSend) => boolean>(() => false)
-  const queue = useChatQueue(sessionId, sendRef, authorityKey, { handOver: (send) => handOverRef.current(send), userId: currentUserId })
+  const queue = useChatQueue(sessionId, sendRef, authorityKey, {
+    handOver: (send) => handOverRef.current(send), userId: currentUserId,
+    // The server saves a queued message under an id made from its queue item.
+    hasRun: (itemId) => turnsRef.current.some(turn => turn.id === `msg_queued_${itemId}` || turn.originalMessageId === `msg_queued_${itemId}`) || (historyLoadedRef.current ? false : null),
+  })
   const { cancelPendingEdit, adoptId: adoptQueueId } = queue
   adoptIdRef.current = (send) => {
     clientMessageIdsRef.current?.adopt(send.sessionId, sendKey(send.content, send.metadata), send.clientMessageId, send.at)
@@ -3587,8 +3592,13 @@ export interface ChatQueueSurface {
   enqueue: (content: string) => boolean
   /** Remove one of your own queued messages. */
   remove: (itemId: string) => boolean
-  /** Remove one queued message and call onRemoved only after its own successful acknowledgement. */
-  removeForEdit: (itemId: string, onRemoved: () => void) => "sent" | "pending" | "offline"
+  /**
+   * Take one of your own queued messages back for editing. Its words are kept
+   * before the server is asked, and go to this chat's box once the message has
+   * left the queue, also when the answer comes late or in another chat.
+   * onReturned runs when that happens while this chat is open.
+   */
+  removeForEdit: (itemId: string, content: string, onReturned?: () => void) => "sent" | "pending" | "offline"
   editingItemId: string | null
   /** Move one of your own queued (or paused) messages first; it starts at once when the chat is idle. */
   sendNow: (itemId: string) => boolean
@@ -3600,6 +3610,15 @@ export interface ChatQueueSurface {
 const NOT_SENT_OTHER_SESSION = "Your message was not sent, because another sign-in began in this browser. It is back in the message box."
 export const RESTRICTED_STILL_ANSWERING = "The agent is still answering your previous message. Try again when it finishes."
 
+/** How long a message that left the queue has to show up in the conversation. */
+const EDIT_SETTLE_MS = 1500
+
+/** The words go to their own chat's box, below anything typed there since. */
+function returnEdit(edit: QueuedEdit): void {
+  returnToBox(edit.userId, edit.sessionId, edit.content)
+  dropQueuedEdit(edit)
+}
+
 const emptyQueue = (chatId: string): ChatQueueState => ({ chatId, items: [], paused: false, credentialWaits: [] })
 
 /** What the server says of a queued message it did not change. Any other code means it could not tell. */
@@ -3609,16 +3628,21 @@ const QUEUE_REFUSAL: Record<string, string> = {
 }
 
 /** Queue state and verbs for one session. handleFrame consumes queue frames and reports whether it did. */
-export function useChatQueue(sessionId: string, sendRef: { current: ((msg: WSMessage) => boolean | void) | null }, scope = sessionId, unconfirmed?: { handOver: (send: UnconfirmedSend) => boolean; userId?: string }) {
+export function useChatQueue(sessionId: string, sendRef: { current: ((msg: WSMessage) => boolean | void) | null }, scope = sessionId, unconfirmed?: { handOver?: (send: UnconfirmedSend) => boolean; userId?: string; hasRun?: (itemId: string) => boolean | null }) {
   const [state, setState] = useState<ChatQueueState>(() => emptyQueue(sessionId))
   const sessionRef = useRef(sessionId)
   sessionRef.current = sessionId
   const [editingItemId, setEditingItemId] = useState<string | null>(null)
+  // Whether the server has announced this chat's queue since it was opened,
+  // reconnected or left in doubt.
+  const queueKnownRef = useRef(false)
+  const itemIdsRef = useRef<ReadonlySet<string>>(new Set())
+  const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingEdit = useRef<{
     sessionId: string
     itemId: string
     requestId: string
-    onRemoved: () => void
+    onReturned?: () => void
     timer: ReturnType<typeof setTimeout>
   } | null>(null)
   const clearPendingEdit = useCallback(() => {
@@ -3631,12 +3655,19 @@ export function useChatQueue(sessionId: string, sendRef: { current: ((msg: WSMes
   const cancelPendingEdit = useCallback(() => {
     if (!clearPendingEdit()) return
     setEditingItemId(null)
-    toast.warning("The queue change could not be confirmed. Check the conversation before sending again.")
+    // What the queue showed until now no longer says where the message is.
+    queueKnownRef.current = false
+    toast.warning("The queue change is not confirmed yet. Your text is kept and nothing is sent.")
   }, [clearPendingEdit])
   useEffect(() => {
     setState(emptyQueue(sessionId))
     setEditingItemId(null)
-    return () => { clearPendingEdit() }
+    queueKnownRef.current = false
+    return () => {
+      clearPendingEdit()
+      if (settleTimer.current) clearTimeout(settleTimer.current)
+      settleTimer.current = null
+    }
   }, [sessionId, scope, clearPendingEdit])
 
   const sendFrame = useCallback((frame: WSMessage): boolean => {
@@ -3651,6 +3682,28 @@ export function useChatQueue(sessionId: string, sendRef: { current: ((msg: WSMes
   // confirms the send, and until then the same text keeps the same id.
   const unconfirmedRef = useRef(unconfirmed)
   unconfirmedRef.current = unconfirmed
+  // Settles edits whose own answer this page did not get (it left the chat,
+  // was reloaded, or the connection broke), from what the queue and the
+  // conversation now say. A short wait lets a message that just started arrive.
+  const settleEdits = useCallback(() => {
+    const userId = unconfirmedRef.current?.userId ?? ""
+    if (settleTimer.current || queuedEdits(userId, sessionRef.current).length === 0) return
+    settleTimer.current = setTimeout(() => {
+      settleTimer.current = null
+      if (!queueKnownRef.current) return
+      let undecided = false
+      for (const edit of queuedEdits(userId, sessionRef.current)) {
+        if (pendingEdit.current?.requestId === edit.requestId) continue
+        if (itemIdsRef.current.has(edit.itemId)) { dropQueuedEdit(edit); continue } // Never removed: it still waits its turn.
+        const ran = unconfirmedRef.current?.hasRun?.(edit.itemId)
+        if (ran) { dropQueuedEdit(edit); continue }
+        if (ran === null) { undecided = true; continue }
+        returnEdit(edit)
+        toast.warning("Your queued message is back in the message box. Check the conversation before sending it again.")
+      }
+      if (undecided) settleEdits()
+    }, EDIT_SETTLE_MS)
+  }, [])
   const clientMessageIds = useRef<ClientMessageIds | null>(null)
   clientMessageIds.current ??= createClientMessageIds(uuid)
   const enqueue = useCallback((content: string) => {
@@ -3660,7 +3713,7 @@ export function useChatQueue(sessionId: string, sendRef: { current: ((msg: WSMes
     const id = clientMessageIds.current!.idFor(sessionRef.current, content, draft)
     const frame = queuedSendFrame(sessionRef.current, content, id, id)
     const kept = unconfirmedRef.current
-    if (!kept) return sendFrame(frame)
+    if (!kept?.handOver) return sendFrame(frame)
     // Nothing on screen holds it until the queue does, so it is kept until the server says it has it.
     return !!sessionRef.current && kept.handOver({ userId: kept.userId ?? "", sessionId: sessionRef.current, clientMessageId: id, receiptId: id, content, frame, queued: true, at: clientMessageIds.current!.since(id) ?? Date.now() })
   }, [sendFrame])
@@ -3668,26 +3721,36 @@ export function useChatQueue(sessionId: string, sendRef: { current: ((msg: WSMes
   const remove = useCallback((itemId: string) => !!itemId && sendFrame(queueRemoveFrame(sessionRef.current, itemId)), [sendFrame])
   const sendNow = useCallback((itemId: string) => !!itemId && sendFrame(queueSendNowFrame(sessionRef.current, itemId)), [sendFrame])
   const refresh = useCallback(() => sendFrame(queueListFrame(sessionRef.current)), [sendFrame])
-  const removeForEdit = useCallback((itemId: string, onRemoved: () => void) => {
+  const removeForEdit = useCallback((itemId: string, content: string, onReturned?: () => void) => {
     if (pendingEdit.current) return "pending"
     const sessionId = sessionRef.current
     const requestId = uuid()
-    if (!itemId || !sendFrame(queueRemoveFrame(sessionId, itemId, requestId))) return "offline"
+    if (!itemId || !sessionId) return "offline"
+    const edit: QueuedEdit = { userId: unconfirmedRef.current?.userId ?? "", sessionId, itemId, requestId, content }
+    keepQueuedEdit(edit)
+    if (!sendFrame(queueRemoveFrame(sessionId, itemId, requestId))) {
+      dropQueuedEdit(edit)
+      return "offline"
+    }
     const timer = setTimeout(() => {
       cancelPendingEdit()
       refresh()
     }, 10_000)
-    pendingEdit.current = { sessionId, itemId, requestId, onRemoved, timer }
+    pendingEdit.current = { sessionId, itemId, requestId, onReturned, timer }
     setEditingItemId(itemId)
     return "sent"
   }, [sendFrame, cancelPendingEdit, refresh])
-  const itemIdsRef = useRef<ReadonlySet<string>>(new Set())
   itemIdsRef.current = new Set(state.items.map(i => i.id))
 
   const handleFrame = useCallback((msg: { type: string; payload?: unknown }, channelSessionId: string | undefined): boolean => {
     if (msg.type === QUEUE_FRAME.queueUpdated) {
       const next = parseQueueState(msg.payload)
-      if (next && channelSessionId === sessionRef.current && next.chatId === sessionRef.current) setState(next)
+      if (next && channelSessionId === sessionRef.current && next.chatId === sessionRef.current) {
+        setState(next)
+        itemIdsRef.current = new Set(next.items.map(i => i.id))
+        queueKnownRef.current = true
+        settleEdits()
+      }
       return true
     }
     if (msg.type === QUEUE_FRAME.messageAccepted) {
@@ -3706,22 +3769,30 @@ export function useChatQueue(sessionId: string, sendRef: { current: ((msg: WSMes
     }
     if (msg.type === QUEUE_FRAME.actionResult) {
       const result = parseQueueActionResult(msg.payload)
+      // The answer to an edit counts in whatever chat the person is by now.
+      const edit = result?.action === QUEUE_FRAME.remove && result.requestId && channelSessionId === result.sessionId
+        ? queuedEdits(unconfirmedRef.current?.userId ?? "", result.sessionId).find(e => e.itemId === result.itemId && e.requestId === result.requestId) : undefined
+      if (edit && result?.ok) returnEdit(edit)
+      // Never this person's to take back. Any other refusal leaves it in doubt: a message no longer
+      // in the queue may be running, or an earlier Edit whose answer was lost may have removed it.
+      else if (edit && result?.error === "not_author") dropQueuedEdit(edit)
       if (!result || result.sessionId !== sessionRef.current || channelSessionId !== sessionRef.current) return true
       const pending = pendingEdit.current
       if (pending && result.sessionId === pending.sessionId && result.action === QUEUE_FRAME.remove &&
           result.itemId === pending.itemId && result.requestId === pending.requestId) {
         clearPendingEdit()
         setEditingItemId(null)
-        if (result.ok) pending.onRemoved()
+        if (result.ok) pending.onReturned?.()
       }
       if (!result.ok) {
+        queueKnownRef.current = false
         toast.warning(QUEUE_REFUSAL[result.error ?? ""] ?? "The queue could not be read, so nothing was changed. Your message may still be waiting.")
         refresh()
       }
       return true
     }
     return false
-  }, [clearPendingEdit, refresh])
+  }, [clearPendingEdit, refresh, settleEdits])
 
   // It is in the chat now: its place in the queue goes with it.
   const itemStarted = useCallback((itemId: string) => setState(prev => prev.items.some(item => item.id === itemId) ? { ...prev, items: prev.items.filter(item => item.id !== itemId) } : prev), [])

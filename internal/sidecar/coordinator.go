@@ -233,6 +233,18 @@ func (s *Server) proxyToAPIFiltered(
 	method, path string,
 	transform func(json.RawMessage) json.RawMessage,
 ) {
+	s.proxyToAPIWithin(w, r, 15*time.Second, method, path, transform)
+}
+
+// proxyToAPIWithin is proxyToAPIFiltered for a call that may take longer. The
+// client ends every call after 30 s.
+func (s *Server) proxyToAPIWithin(
+	w http.ResponseWriter,
+	r *http.Request,
+	limit time.Duration,
+	method, path string,
+	transform func(json.RawMessage) json.RawMessage,
+) {
 	if refuseSecretResolutionForward(w, path) {
 		return
 	}
@@ -241,7 +253,7 @@ func (s *Server) proxyToAPIFiltered(
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), limit)
 	defer cancel()
 
 	var bodyReader io.Reader

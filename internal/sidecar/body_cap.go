@@ -3,6 +3,7 @@ package sidecar
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 )
@@ -49,6 +50,10 @@ func decodeCappedJSONLimit(w http.ResponseWriter, r *http.Request, dst any, maxB
 		var mbErr *http.MaxBytesError
 		if errors.As(err, &mbErr) {
 			writeJSONResponse(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
+			return false
+		}
+		if errors.Is(err, io.EOF) {
+			writeJSONResponse(w, http.StatusBadRequest, map[string]string{"error": "the request has no body: send the JSON in the same command"})
 			return false
 		}
 		writeJSONResponse(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})

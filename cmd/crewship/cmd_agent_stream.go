@@ -48,6 +48,11 @@ type collectResult struct {
 	// ServerFull marks a Busy refusal whose agent was free but whose server
 	// or crew had no run place left (code server_capacity).
 	ServerFull bool
+	// CrewFull: of those, a refusal where only the crew was full.
+	CrewFull bool
+	// Refused is set when the server refused the send itself (sendRefused):
+	// nothing was saved and nothing ran.
+	Refused error
 }
 
 // collectAgentStream drains chat events from an already-subscribed source
@@ -138,6 +143,11 @@ func collectAgentStreamWithProgress(src chatEventSource, timeout time.Duration, 
 					return res
 				}
 			}
+			if refused, ok := sendRefused(r.msg); ok {
+				// StreamErr too, for the callers that only know that field.
+				res.Refused, res.StreamErr = refused, refused.Error()
+				return res
+			}
 			event, err := cli.ParseChatEvent(r.msg)
 			if err != nil || event == nil {
 				continue
@@ -198,6 +208,7 @@ func collectAgentStreamWithProgress(src chatEventSource, timeout time.Duration, 
 				res.Busy = true
 				res.BusyNotice = sanitizeTerminal(event.Content)
 				res.ServerFull = isServerCapacity(event.Metadata)
+				res.CrewFull = isCrewCapacity(event.Metadata)
 				res.Text = string(fullText)
 				return res
 			default:
