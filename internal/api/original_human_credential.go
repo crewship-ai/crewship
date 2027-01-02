@@ -162,21 +162,16 @@ func withArtifactRunSignIn(ctx context.Context, a *artifactRunAuthority) context
 	return context.WithValue(ctx, artifactRunSignInKey{}, artifactRunSignIn{runID: a.RunID, userID: a.HumanUserID})
 }
 
-// sessionSignIn is the same where no run exists yet: exactly this credential
-// of this person, until the given limit. Only server code that holds the
-// person's recorded credential sets it.
+// sessionSignIn is the same where no run is recorded yet: exactly this
+// credential of this person, for as long as its session lasts. Only server code
+// that holds the person's recorded credential sets it.
 type sessionSignInKey struct{}
 
-type sessionSignIn struct {
-	source auth.OriginalCredential
-	until  time.Time
-}
-
-func withSessionSignIn(ctx context.Context, source auth.OriginalCredential, until time.Time) context.Context {
-	if source.Kind != AuthKindSession || until.IsZero() {
+func withSessionSignIn(ctx context.Context, source auth.OriginalCredential) context.Context {
+	if source.Kind != AuthKindSession {
 		return ctx
 	}
-	return context.WithValue(ctx, sessionSignInKey{}, sessionSignIn{source: source, until: until})
+	return context.WithValue(ctx, sessionSignInKey{}, source)
 }
 
 // artifactRunSignInLimit is how long the session that started the marked run
@@ -185,8 +180,9 @@ func withSessionSignIn(ctx context.Context, source auth.OriginalCredential, unti
 // that run and its person. Everything else about the session (signed out,
 // expired, account changed) is checked by the caller.
 func artifactRunSignInLimit(ctx context.Context, q pageAuthQueryer, original auth.OriginalCredential) (time.Time, bool) {
-	if given, ok := ctx.Value(sessionSignInKey{}).(sessionSignIn); ok {
-		return given.until, original.Kind == AuthKindSession && original == given.source
+	if given, ok := ctx.Value(sessionSignInKey{}).(auth.OriginalCredential); ok {
+		// No limit of its own: the caller still ends it with the session.
+		return time.Time{}, original.Kind == AuthKindSession && original == given
 	}
 	run, ok := ctx.Value(artifactRunSignInKey{}).(artifactRunSignIn)
 	if !ok || original.Kind != AuthKindSession || original.UserID != run.userID {

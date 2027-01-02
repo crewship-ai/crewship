@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"time"
 
@@ -108,6 +109,9 @@ type craftNativeAgentGrant struct {
 	Epochs      [6]string
 	Boot        string
 	Deadline    time.Duration
+	// Task marks a task started from the document itself, not a chat run: it
+	// lasts as long as its person's session instead of one access token.
+	Task        bool
 	Instruction string
 	// Mode and ModeExplicit come from craftNativeAgentMode at admission.
 	Mode         string
@@ -180,6 +184,9 @@ func newCraftNativeAgentManager(h *craftNativeHTTP, d *craftNativeDocumentsHTTP,
 	return m
 }
 
+// craftNativeAgentNoEnd is the deadline of a task without one.
+const craftNativeAgentNoEnd = time.Duration(math.MaxInt64)
+
 // This is deliberately a separate trusted path. craftNativeHuman and bound()
 // remain human-only; an agent never receives or borrows a human admission.
 type craftNativeAgentContextKey struct{}
@@ -213,7 +220,11 @@ func (m *craftNativeAgentManager) checkOriginalGrant(ctx context.Context, tx *sq
 	// moves with every page anybody creates. The rights are derived again here,
 	// and g.Epochs below keeps a right that was taken away and given back from
 	// reviving this grant, as for a person's session.
-	proof, err := m.human.pageAuthority(ctx, tx, g.Source, g.Scope, true)
+	signIn := ctx
+	if g.Task {
+		signIn = withSessionSignIn(ctx, g.Source)
+	}
+	proof, err := m.human.pageAuthority(signIn, tx, g.Source, g.Scope, true)
 	if err != nil || proof.application != g.Application || (g.Application == "wordcraft" && proof.pin != g.Proof.pin) || proof.memberID != g.Proof.memberID || proof.memberRevision != g.Proof.memberRevision {
 		return errCraftNativeAgentDenied
 	}
