@@ -1486,7 +1486,16 @@ func (s *PipelineScheduler) fireOne(ctx context.Context, sched *Schedule) {
 		}
 	case CatchupAll:
 		allDue := append([]time.Time{dueAt}, extra...)
-		for _, occ := range allDue {
+		for i, occ := range allDue {
+			// Somebody may have switched the schedule off, or removed it,
+			// while the run before was at work. Unread means not sure: the
+			// rest waits for the next tick.
+			if i > 0 {
+				if current, err := s.store.GetByID(ctx, sched.ID); err != nil || !current.Enabled {
+					s.logger.Info("pipeline scheduler: catch-up ends, the schedule is off or could not be read", "schedule", sched.ID, "error", err)
+					break
+				}
+			}
 			cursor := cronSched.Next(occ.In(loc))
 			if !s.fireSingleOccurrence(ctx, sched, occ, cursor, 0) {
 				break
