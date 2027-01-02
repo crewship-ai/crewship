@@ -363,6 +363,28 @@ func (b *Bridge) ChatsStarting(agentID string) (serverAgents int, forAgent bool)
 	return b.countLedgerWaits(agentID, true)
 }
 
+// StartingAgents implements work.ChatDemand.
+func (b *Bridge) StartingAgents() []string {
+	b.ledger.mu.Lock()
+	defer b.ledger.mu.Unlock()
+	agents := make([]string, 0, len(b.ledger.starting))
+	for a := range b.ledger.starting {
+		agents = append(agents, a)
+	}
+	for a, chats := range b.ledger.waiting {
+		if b.ledger.starting[a] {
+			continue
+		}
+		for _, w := range chats {
+			if w.starting {
+				agents = append(agents, a)
+				break
+			}
+		}
+	}
+	return agents
+}
+
 func (b *Bridge) countLedgerWaits(agentID string, startingOnly bool) (serverAgents int, forAgent bool) {
 	b.ledger.mu.Lock()
 	defer b.ledger.mu.Unlock()
