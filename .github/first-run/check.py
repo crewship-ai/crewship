@@ -279,6 +279,9 @@ def restart_issue():
     result('issue: run over after restart', at is not None, 'issue=%s runs=%r comments=%r' % (status(), runs(), cli('issue', 'comments', n, js=False)[1][-500:]))
     rc, out = send('one', new_chat('one'), 'SAY<<AFTER-ISSUE>>'); result('issue: agent free', 'AFTER-ISSUE' in out, repr(out[-260:]))
     for line in sh("sudo journalctl -u crewship --no-pager -o cat | grep -F 'close interrupted assignments' | tail -6").splitlines(): log('issue: server log', line[:700])
+    for x in (js('issue', 'runs', n) if isinstance(js('issue', 'runs', n), list) else [js('issue', 'runs', n)]): log('issue: run record', json.dumps(x)[:1500])
+    log('issue: record', json.dumps(js('issue', 'get', n))[:900])
+    for line in sh("sudo journalctl -u crewship --no-pager -o cat | grep -E 'assignment|dispatch|outcome|lead|review|interrupted|attempt' | grep -v ensure | tail -25").splitlines(): log('issue: restart log', line[:600])
     log('issue: command started', inside('wc -l < /tmp/count-i'), 'times before anybody restarted it; agent runs over', at, 's after the restart, work ended', ended, 's after it')
     if at is None:
         for act in ('stop', 'start'): log('issue: crew', act, cli('crew', act, 'first', js=False)[1][-300:])
