@@ -127,6 +127,17 @@ export function activityRows(turn: Pick<ChatTurn, "parts" | "isStreaming">): Act
   return rows
 }
 
+/**
+ * How the server's own words begin for a start that can wait up to half an hour
+ * (capacityHoldSink in internal/chatbridge/bridge.go; the test compares them).
+ * Every other status is internal progress and stays hidden.
+ */
+export const WAIT_STATUSES = [
+  "Waiting for host capacity",
+  "Waiting for existing work before updating the environment.",
+  "Preparing the updated environment.",
+]
+
 /** The one muted sentence under the sail while the agent works (V4). */
 export function liveStatusLabel(turn: Pick<ChatTurn, "parts" | "isStreaming"> | undefined): string {
   if (!turn) return "Working on it…"
@@ -137,6 +148,7 @@ export function liveStatusLabel(turn: Pick<ChatTurn, "parts" | "isStreaming"> | 
   if (current) return current
   const last = turn.parts[turn.parts.length - 1]
   if (last?.type === "thinking" && (last.isStreaming || safeThinking(last.thinking).state === "running")) return "Thinking…"
+  if (last?.type === "status" && WAIT_STATUSES.some((wait) => last.content.startsWith(wait))) return last.content
   return "Working on it…"
 }
 
