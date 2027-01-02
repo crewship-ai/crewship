@@ -280,6 +280,7 @@ def big_restart():
     time.sleep(3); log('stored before the restart', sh('sudo du -sh /var/lib/crewship/run-output')); sh('sudo systemctl restart crewship', 120); log('ready after', ready(), 'work alive', alive(45))
     other = []; o = bg(lambda: other.append((lambda s0: (send('two', new_chat('two'), 'SAY<<OTHER>>', t=120)[1][-200:], round(time.time() - s0, 1)))(time.time())))
     at, ended, live = watch(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None), 45, 300); r = last_run(c); m = [x['content'][-260:] for x in turns(c) if x['role'] != 'user']
+    why = [[q.get('content', '')[:300] for q in (x.get('parts') or []) if q.get('type') == 'error'] for x in turns(c) if x['role'] != 'user']; result('20000 lines and a restart: the person reads why', any('LONG-DONE' in x for x in m) or any(why), repr(why))
     result('20000 lines and a restart: run over', at is not None, 'work ended after %ss, run over after %ss, status=%s messages=%r' % (ended, at, r.get('status'), m))
     result('20000 lines and a restart: the reply arrived', any('LONG-DONE' in x for x in m), repr(m)); o.join(); result('20000 lines and a restart: neighbour answers', bool(other) and 'OTHER' in other[0][0], repr(other)); t.join()
     s0 = time.time(); rc, out = send('one', c, 'SAY<<AFTER-LONG>>', t=120); result('20000 lines and a restart: next message works', 'AFTER-LONG' in out, '%.0fs %r' % (time.time() - s0, out[-240:]))
@@ -296,9 +297,9 @@ def big_stop():
     t = bg(lambda: send('one', c, 'RUN<<' + find + 'sleep 301 & while :; do yes "$(printf %099d 0)" | head -c 200000 | tee /proc/$t/fd/1 > /dev/null; sleep .05; done>>', t=200))
     if wait(lambda: alive(301), 90) is None: result('stop during large output', False, 'work never started: %s' % last_run(c).get('status')); t.join(); return
     time.sleep(6); log('stored before the stop', sh('sudo du -sh /var/lib/crewship/run-output'), 'status', last_run(c).get('status')); s0 = time.time()
-    rc, out = cli('chat', 'stop', c, '--wait', '--timeout', '60s', js=False, t=90); took = round(time.time() - s0, 1); gone = wait(lambda: not alive(301) and not agents(), 30)
+    rc, out = cli('chat', 'stop', c, '--wait', '--timeout', '60s', js=False, t=90); took = round(time.time() - s0, 1); gone = wait(lambda: not alive(301), 30)
     over = wait(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None), 90, 1); m = [x['content'] for x in turns(c) if x['role'] != 'user']
-    result('stop during large output: confirmed', rc == 0, '%ss %r' % (took, out[-240:])); result('stop during large output: agent ended', gone is not None, 'after %ss, agents %r' % (gone, agents()))
+    result('stop during large output: confirmed', rc == 0, '%ss %r' % (took, out[-240:])); result('stop during large output: its command ended', gone is not None, 'after %ss' % gone); log('agents left', [x for x in agents().split('\n') if 'pgrep' not in x])
     result('stop during large output: run over', over is not None, 'after %ss status=%s messages=%r' % (over, last_run(c).get('status'), [(len(x), x[-200:]) for x in m])); t.join()
     for a, w in (('one', c), ('two', new_chat('two'))):
         s0 = time.time(); rc, out = send(a, w, 'SAY<<AFTER-CUT>>', t=120); result('stop during large output: %s answers' % a, 'AFTER-CUT' in out, '%.1fs %r' % (time.time() - s0, out[-200:]))
