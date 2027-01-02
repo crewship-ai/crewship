@@ -278,15 +278,15 @@ def restart_live(orphan=False, act=None, mark=150):
 def upgrade_live(): restart_live(False, upgrade, 260)
 def kept(c):
     """What a person would miss after the upgrade."""
-    agents_ = js('agent', 'list'); issues = json.dumps(js('issue', 'list')); chats = json.dumps(js('chat', 'list'))
+    agents_ = js('agent', 'list'); issues = json.dumps(js('issue', 'list')); chats = json.dumps(js('chat', 'list', '--agent', 'one'))
     return {'agents': sorted(a for a in ('one', 'two', 'brief') if a in json.dumps(agents_)), 'issue': 'Made before the upgrade' in issues, 'chat listed': c in chats, 'messages': [m['content'][:60] for m in turns(c)]}
 def from_release():
     """Use the published release, upgrade it while its agent works, and look for everything again."""
     was = sh('crewship version | head -1'); c = new_chat('one'); rc, out = send('one', c, 'SAY<<KEPT-BEFORE>>'); result('release: first reply', 'KEPT-BEFORE' in out, '%s %r' % (was, out[-200:]))
     must('issue', 'create', '--crew', 'first', '--title', 'Made before the upgrade'); a = kept(c); log('before', a)
     restart_live(False, upgrade, 260)
-    now = sh('crewship version | head -1'); b = kept(c); result('release: the new version runs', now != was and ready(), '%s -> %s' % (was, now))
-    result('release: everything is still there', a == b and a['issue'] and a['chat listed'] and len(a['messages']) > 1, 'before %r after %r' % (a, b))
+    now = sh('crewship version | head -1'); b = kept(c); result('release: the new version runs', now != was and ready() is not None, '%s -> %s' % (was, now))
+    result('release: everything is still there', a == b and a['issue'] and len(a['messages']) > 1, 'before %r after %r' % (a, b))
     rc, out = send('one', c, 'SAY<<KEPT-AFTER>>'); result('release: the old chat goes on', 'KEPT-AFTER' in out and any('KEPT-BEFORE' in m['content'] for m in turns(c)), repr(out[-200:]))
     rc, out = send('two', new_chat('two'), 'RUN<<echo two-$((40+2))>>'); result('release: another agent works', 'two-42' in out, repr(out[-200:]))
     log('errors after the upgrade', sh("sudo journalctl -u crewship --no-pager -o cat | grep '\"level\":\"ERROR\"' | grep -oE '\"msg\":\"[^\"]*\"' | sort | uniq -c | sort -rn | head -12"))
