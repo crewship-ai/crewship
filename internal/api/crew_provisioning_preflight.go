@@ -199,8 +199,12 @@ func buildFailureAdvice(err error) string {
 		return "Send your message again."
 	case setupfail.Unknown:
 		return "Check the devcontainer configuration, and that the server can download images." + again
+	case setupfail.Config, setupfail.Privileged, setupfail.LoaderEnv, setupfail.Feature, setupfail.UnsafePath,
+		setupfail.NotFound, setupfail.Version, setupfail.NoCLI, setupfail.CLICheck, setupfail.CLIPin:
+		return buildConfigAdvice
 	}
-	return buildConfigAdvice
+	// A kind without an advice of its own must not blame the configuration.
+	return "Send your message again. If it fails again, ask an administrator to check the server."
 }
 
 const (
