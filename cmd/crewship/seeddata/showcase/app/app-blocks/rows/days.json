@@ -1,0 +1,55 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "day": "Mon",
+        "done": 17,
+        "stopped": 1
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "day": "Tue",
+        "done": 24,
+        "stopped": 2
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "day": "Wed",
+        "done": 30,
+        "stopped": 1
+      }
+    },
+    {
+      "id": "r04",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "day": "Thu",
+        "done": 21,
+        "stopped": 3
+      }
+    },
+    {
+      "id": "r05",
+      "ifVersion": 0,
+      "value": {
+        "order": 5,
+        "day": "Fri",
+        "done": 32,
+        "stopped": 2
+      }
+    }
+  ]
+}

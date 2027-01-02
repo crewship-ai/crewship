@@ -1,0 +1,441 @@
+---
+title: Apps with live data
+description: "Keep the numbers in an App current without publishing new versions, and see where every value came from."
+stability: stable
+tag: Stable
+---
+
+An App can show live data, as a dashboard does: its layout and its numbers are
+stored separately. The layout is ordinary versioned HTML, like any other App. The
+numbers live in **data collections** next to it. An agent (or you, from the
+CLI) updates the numbers in place, so the App stays current without a new
+version for every change. Every bound value on screen carries its source: who
+last wrote it and when.
+
+Dashboard is not a kind of its own. In the library, the filters, the New menu
+and chat it is an **App**; the App that has data collections also says how old
+its data is and lists its **Sources**. The API, the CLI and the workspace flags
+keep the word `dashboard`, and this page uses it for such an App.
+
+<Note>
+Live data is on by default. Both of these workspace flags must be on, and are
+unless someone turned one off:
+
+| Switch | Kind | What it does |
+|---|---|---|
+| `artifact_projects` | Workspace flag | Project artifacts, the base every App with data is built on. On by default. |
+| `artifact_dashboard_data` | Workspace flag | The data collections, and the templates with live data under **New artifact**. |
+
+A workspace owner or admin turns the data flag back on with
+`crewship feature-flag enable artifact_dashboard_data` (see
+[feature-flag](/cli/feature-flag)). An operator can switch it on for every
+workspace instead with `CREWSHIP_ARTIFACT_DASHBOARD_DATA_ENABLED=true`.
+
+While `artifact_dashboard_data` is off, the server refuses the data and the
+Dashboard shows no numbers.
+</Note>
+
+## How a Dashboard is put together
+
+A Dashboard is a project artifact with one extra file, `dashboard.json`, that
+lists its collections:
+
+```json
+{"schema_version":1,"collections":["sales"]}
+```
+
+A collection holds **documents**. Each document has an ID (for example
+`north`) and a JSON object value (for example
+`{"region":"North","revenue":1250}`). The HTML screens point at the data with
+three attributes instead of scripts:
+
+| Attribute | Meaning |
+|---|---|
+| `data-source="sales"` | Reads from the declared collection `sales`. |
+| `data-row="north"` | Reads the document with ID `north`. `data-row="*"` repeats the element once for every document, sorted by ID. |
+| `data-field="revenue"` | Shows that key of the document's value. On a `<meter>` element the number fills the bar. |
+
+```html
+<section data-source="sales">
+  <table>
+    <tr><th id="artifact-region">Region</th><th id="artifact-revenue">Revenue</th></tr>
+    <tr data-row="*"><td data-field="region"></td><td data-field="revenue"></td></tr>
+  </table>
+</section>
+<p>North total: <span data-source="sales" data-row="north" data-field="revenue"></span></p>
+```
+
+Text, numbers and true/false values appear as written, `null` appears as `—`,
+and a missing key or document shows **Unavailable**. The preview runs in a
+sandbox with no JavaScript from the artifact, and all bindings go through the
+three attributes above.
+
+An agent writes the layout and the data for you, so you rarely edit these files
+yourself. Knowing the structure helps you ask for changes ("add a `costs`
+collection", "show revenue as a meter").
+
+## Describe the datasets
+
+An optional second file, `datasets.json`, states what each collection is. The
+**Sources** drawer and the status chip read it; the data itself is unchanged
+without it.
+
+```json
+{"schema_version":1,"datasets":{
+  "sales":{"title":"Open deals","description":"Pipeline from the CRM, one row per region.","mode":"planned","max_age_seconds":7200},
+  "targets":{"title":"Quarter targets","mode":"fixed","sample":true}
+}}
+```
+
+| Key | Meaning |
+|---|---|
+| `title` | A readable name, up to 120 characters. Sources shows it instead of the collection ID. |
+| `description` | What the rows are, up to 500 characters (line breaks allowed). |
+| `mode` | Required. The author declares `fixed` for a snapshot, `planned` when a producer is expected to refresh it on a schedule, or `live` when it is expected to change while the dashboard is open. This file does not configure a source or schedule. |
+| `sample` | `true` when the values are sample data, not measurements. |
+| `max_age_seconds` | `planned` and `live` only, 60 seconds to 366 days. Data whose last write is older than this shows as **Stale**. |
+
+Every key under `datasets` must be a collection declared in `dashboard.json`;
+a collection may be left out. The file is checked as a whole: an unknown key,
+an undeclared collection or a value out of range rejects all of it, and Sources
+then says *The dataset details in datasets.json are invalid*. Nothing in this
+file is a server record. The last write and who made it always come from the
+server, never from the file.
+
+The status chip follows these details and the producer runs the server
+recorded (see [Record producer runs](#record-producer-runs)), in this order:
+
+| Chip | When |
+|---|---|
+| **Refresh failed** | The newest run of a collection failed. The owner and editors see the reason; readers see only that it failed. The chip says whether the failed run already changed some values. |
+| **Refresh stalled** | A run has been running longer than the server's stalled threshold (30 minutes by default) without finishing. Shown by the browser only; the run stays `running` on the server. Values may be partly updated. |
+| **Refreshing…** | A run is in progress. Values update as the run writes them. |
+| **Stale** | A `planned` or `live` dataset is older than its maximum age. With run records the age counts from the last successful run, otherwise from the last write. |
+| **Sample data** | Any dataset is marked as sample. |
+| **Fixed data** | Every dataset is `fixed`. |
+| **Data connected** | The saved values can be read. |
+
+Invalid dataset details get their own label. Without a `max_age_seconds` nothing is shown as stale. Every state keeps
+the values as last written; a failed or running refresh never blanks a number
+or shows zero. Sources lists each collection's last run and its last success.
+`live` describes how the data is expected to change; it does not run a query as
+the reader.
+
+`dashboard.json` keeps `schema_version` 1. Version 2 is reserved for the
+planned widget profile, which is not available yet.
+
+## Ask an agent for a dashboard
+
+<Steps>
+  <Step title="Start a new artifact">
+    Open **Artifacts** in the sidebar and click **New artifact**. Pick
+    **App** ("A dashboard with live data, a site or a tool"). The templates
+    with live data are listed only when the switches above are on.
+  </Step>
+  <Step title="Describe it or pick a template">
+    Under **Start with**, choose **Describe it** and fill in *What should it
+    contain?*, or choose **From template** and pick *Sales pipeline*,
+    *Support SLA*, *Cash flow* or *Release health*. A **Name** is optional.
+    Click **Continue in chat**.
+
+    *Garden project* needs no agent: give it a name, pick English or Czech and
+    click **Create app**. A page for one customer opens at once, with sample
+    texts, pictures, a 3D model, documents, tasks and a diary to replace.
+  </Step>
+  <Step title="Review the draft and send it">
+    **Chat** opens. Pick an agent in the list on the left. The request is
+    waiting, unsent, in that conversation's composer, for example
+    `Create an app with live data from the Sales pipeline template`. Edit it if needed.
+    In the composer, click **+**, then **New artifact…**, then **App**. That choice is
+    your consent: an agent creates an artifact only for a message sent with it on.
+    It is offered in a direct chat with an agent. Send the message.
+  </Step>
+  <Step title="Open the result">
+    The agent saves version 1 with `dashboard.json`, then fills the collections.
+    Open the new App from the library. Workspace owners and admins can
+    read it even before you share it.
+  </Step>
+</Steps>
+
+## Open a Dashboard and read its numbers
+
+<Steps>
+  <Step title="Find it in the library">
+    Open **Artifacts**. It carries the **App** kind label, like every App.
+    To list only the Apps with data, search for `kind:dashboard`. Click one to
+    see its details under the row, then click **Open** (or press Enter).
+  </Step>
+  <Step title="Read the preview">
+    The header shows the name, the version and how old the data is, for example
+    *Updated 10:32 · HubSpot* or *Stale*. The page below it is filled with the
+    current data. While it says *Loading the app’s data…* the values are being
+    fetched. **Sources** in the drawer lists each collection, its last write
+    and who made it.
+  </Step>
+  <Step title="Watch it update">
+    Leave the tab open. The preview checks for new data every five seconds
+    while the browser tab is visible and updates values in place. You do not
+    need to reload, and the version number does not change.
+  </Step>
+</Steps>
+
+### Your filters are your own
+
+An interactive App with data can opt in by including `viewer-filters.json` with
+the content `{"schema_version":1}`. A filter
+you pick (a crew, say) changes only your
+view; it never changes the shared data or what anyone else sees. The page can
+ask the browser to remember it with `crewship.prefs` (see
+[Interactive artifacts](/guides/artifacts/interactive#the-runtime-window-crewship)),
+so it comes back the next time you open the Dashboard in the same browser.
+The seeded Template Crewship Dashboard does this for its crew filter; picking
+**all crews** again or its reset button forgets it. Nothing is stored on the
+server; it stays in this browser after you sign out, and a private window
+forgets it when it closes. A remembered crew that the data no longer has, because it
+was renamed or removed or you can no longer read its rows, falls back to all
+crews and is forgotten. Keep preferences to filter choices; never store rows,
+totals or anything sensitive in them.
+
+## See where a number came from
+
+This applies to screens that bind values with `data-field`. An interactive
+dashboard (one that draws its own numbers with a script) has no per-value
+citation; its **Sources** drawer says so and lists the declared datasets.
+
+Hover over a value, or move keyboard focus to it, to see where it came from:
+
+```text
+Source: sales/north.revenue · Agent · updated 2026-10-30 08:15 UTC
+```
+
+The line reads as *Source: collection/document.field · who wrote it · updated
+date and time*. The time is the server's time of the last write, in UTC, to
+the minute. Screen readers announce the same line as the value's description.
+Below the screens, the preview also lists these lines, one for each distinct
+line (values from the same document field share one). The list has no visible
+heading; screen readers announce it as *Data sources*.
+
+The source label is deliberately coarse:
+
+| Label | Who last wrote the document |
+|---|---|
+| **You** | You. |
+| **Agent** | An agent run. |
+| **Contributor** | Another person. |
+
+The labels are relative to the viewer: a write you made shows **You** to you
+and **Contributor** to everyone else. Private account, run and chat identifiers
+never reach the browser.
+
+When the writer is not known (for example, their account details were erased),
+the line reads `Source not stated · sales/north.revenue · updated 2026-10-30 08:15 UTC`
+and the value has a dashed instead of a dotted underline, so it does not look
+authoritative. The same happens when the document is not loaded; the line
+then ends with `not loaded`. In the CLI and API output, such a document has
+`source_label` **Former contributor** and `source_kind` `unknown`.
+
+Each document also has its own **version** number, which goes up by one on every
+write. The preview does not show it. Read it with the CLI:
+
+```bash
+crewship page artifact data get <slug> sales --version 1
+```
+
+The output lists each document with `version`, `value`, `updated_at`,
+`source_label` and `source_kind` (`human`, `agent` or `unknown`). The
+`--version` is the artifact's code version, the one whose `dashboard.json`
+declares the collection.
+
+## Find the slug and the latest version
+
+The CLI commands below take the artifact's **slug**. Find it with
+`crewship page list`, in the **SLUG** column next to the Dashboard's name. The
+ID in the browser address (`/artifacts/<id>`) is not the slug; the CLI answers
+it with `artifact project or selected version not found`.
+
+The latest version is the number after **Latest** in the artifact's detail
+header, or `latest_version` in the output of
+`crewship page artifact versions <slug>`.
+
+## Update the data
+
+The Dashboard's owner and anyone with **Edit** access (an Edit share on the
+Dashboard, or write access to its folder) can change its data, either directly
+from the CLI or (for the owner) through an agent run started on the owner's
+behalf. Read and Comment access stay read-only, and a workspace role alone,
+ADMIN included, does not grant writes. A Dashboard with a private audience
+stays closed even to an Edit share. Writes always target
+the latest layout version: a batch whose `base_version` names any other
+version, including the shared one, fails with `409` and nothing is written. Each
+document records who wrote it, so the source line shows **You** to the writer
+and **Contributor** to everyone else. A data change never publishes a new
+version of the layout.
+
+<Steps>
+  <Step title="Read the current versions">
+    Run `crewship page artifact data get <slug> <collection> --version <latest>`
+    and note each document's `version`. Use the artifact's latest version (see
+    [above](#find-the-slug-and-the-latest-version)) as `--version`.
+  </Step>
+  <Step title="Write a batch file">
+    List every document you change with the version you just read as
+    `ifVersion`. Use `ifVersion: 0` for a new document. `base_version` is the
+    artifact's latest code version.
+
+    ```json
+    {"base_version":1,"documents":[
+      {"id":"north","ifVersion":1,"value":{"region":"North","revenue":1400}},
+      {"id":"west","ifVersion":0,"value":{"region":"West","revenue":610}}
+    ]}
+    ```
+  </Step>
+  <Step title="Apply it">
+    ```bash
+    crewship page artifact data batch <slug> sales --file batch.json
+    ```
+
+    The command prints the written documents with their new versions. Open
+    previews pick up the change within five seconds, and the source lines for
+    those documents show the new time.
+  </Step>
+</Steps>
+
+A batch is all or nothing. If any document's `ifVersion` no longer matches,
+nothing is written and the command fails with
+`A document changed. Read its version before retrying; nothing was overwritten.`
+Read the collection again, decide what the value should be, and send a new
+batch. Do not retry the same file. The CLI never retries on its own. Agents get
+the same rule through the `artifact_data_batch` tool. The full command
+reference is in [`crewship page`](/cli/page#dashboard-data-disabled-by-default).
+
+## Record producer runs
+
+A producer that refreshes a dataset on a schedule (a script, routine step or
+job that calls the CLI or REST API with a token) can record each refresh so
+readers see **Refreshing…**, **Refresh failed** and the last success instead
+of an ageing write. Starting and finishing a run needs the same right as
+writing data. The producer recorded is the authenticated caller; it cannot be
+supplied.
+
+**Data updates as it is written.** A run does not stage data or publish it at
+the end: each `data batch` applies immediately, so readers may see new values
+while a refresh is still running, and a failed refresh may leave some of its
+values behind. The chip says so: a failed run during which data changed (by
+it or another writer) is reported as partly applied.
+
+**A success is bound to the data it wrote.** Every batch returns the
+collection's `generation` (the sum of its document versions; it only
+grows during a run, because no document can be deleted then).
+Include the returned `run_id` (the start response's `id`) in every batch file
+for the refresh. Finish with the generation of the last linked batch. The
+server refuses a linked batch or success with `409 artifact_data_run_generation`
+if a write outside the run broke the sequence, and refuses success with `409 artifact_data_run_overlap` while
+another refresh of the collection is still running or after one failed with
+changed data while yours ran. The refusal lists those runs in
+`blocking_runs`, and `runs list` shows every running run to the owner and
+editors (`active_runs`), so a run whose producer died can always be found:
+any writer can finish it as failed. Then start a new run. Two healthy runs
+that overlap cannot both succeed; run one refresh per collection at a time. If the refresh had nothing to change, finish with the run's
+`start_generation` and `--unchanged`. `--unchanged` is your own claim: the
+server only checks that nobody wrote during the run, not the source.
+
+```bash
+crewship page artifact data runs start <slug> sales --base-version 3 --key nightly-2026-11-09
+# Include "run_id": "<run-id>" alongside base_version and documents in batch.json.
+crewship page artifact data batch <slug> sales --file batch.json      # returns "generation": 42
+crewship page artifact data runs finish <slug> sales <run-id> --base-version 3 --state succeeded --data-generation 42
+```
+
+If the refresh fails, finish with `--state failed --reason "<what went wrong>"`
+(`--reason -` reads standard input). The server removes control characters
+and common credential patterns (such as passwords, tokens, API keys, private
+key blocks and URL user info) and keeps at most 500 bytes. This is not a
+guarantee, so do not put secrets in a reason.
+
+- Repeating `start` with the same `--key` and code version returns the same run, so a retried
+  job does not open a second one. To retry after a failure, start a new run
+  with a new key.
+- Finishing the same run again with the same outcome is accepted; a different
+  outcome fails with `409`.
+- Only the producer that started a run can finish it as succeeded. Any writer
+  of the Dashboard can finish a run as failed, for example to abandon a run
+  whose producer died or started on an old code version. The finisher is recorded. Linked batches and a successful finish require the same code version as the start.
+- `crewship page artifact data runs list <slug> --version 3` shows the newest
+  run, last attempt and last success per collection.
+- Agent runs that work through the artifact tools cannot record runs yet; use
+  the CLI with a token.
+
+Limits are configurable server defaults, not part of the API contract (see
+[environment variables](/configuration/environment)): at most 4 runs per
+collection can be running at once (`CREWSHIP_ARTIFACT_DATA_RUNS_ACTIVE`; more
+fail with `409 artifact_data_run_busy`); the newest 20 finished runs and the
+newest success are kept (`CREWSHIP_ARTIFACT_DATA_RUNS_KEPT`), plus at most
+one additional overlapping partial failure. Producer histories can exist
+for up to 32 collection names per Dashboard. A running run
+is never removed, whatever the limit. The key of a finished run stays reserved
+until 24 hours pass (`CREWSHIP_ARTIFACT_DATA_RUN_KEY_TTL`) or the run is
+pruned, whichever comes first; do not rely on replaying a key of a run that
+may have been pruned. **Refresh stalled** is shown by the viewer's browser
+once a run has been running longer than the server's
+`stalled_after_seconds` (`CREWSHIP_ARTIFACT_DATA_RUN_STALLED_AFTER`, 30
+minutes by default); the server keeps such a run `running` until a writer
+finishes it.
+
+## Who sees which data
+
+| Person | Layout version shown | Collections they can read | Can write data |
+|---|---|---|---|
+| Owner | Latest | All declared by that version | Yes |
+| Someone with edit access | Latest, or the shared version when they open it | All declared by that version | Yes, at the latest version only |
+| Everyone else with access (Read or Comment) | Shared version only | Only those declared by the shared version | No (`403`) |
+| Not a member, or the Dashboard is not shared with them | — | None | No (`404`, the Dashboard looks absent) |
+
+Collections belong to the artifact, not to a version, so a value written once
+appears in every version that declares its collection. A collection that a
+newer layout no longer declares stays stored but is not shown. Restoring an
+older layout version does not roll the data back. Until you share a version,
+people other than the owner and editors see no data at all.
+
+To share, use **Share** on the artifact. Sharing a version and granting access
+work the same way as for any other artifact.
+
+## Comments on a Dashboard
+
+Press **Select** in the preview to comment on an element. Values filled from
+data, and elements that contain them, cannot be selected: their content
+changes with every update. Comment on a static title or label next to them
+instead. Agents that build Dashboards give those labels stable `artifact-` IDs
+for this purpose.
+
+## Limits
+
+| Limit | Value |
+|---|---|
+| One document's value | 256 KiB |
+| One batch | 50 documents and 1 MiB |
+| One collection | 4096 documents and 8 MiB of stored JSON |
+| Collections per Dashboard | 32 |
+| `dashboard.json` | 16 KiB |
+| Collection and document IDs | 1–128 letters, digits, `_` or `-`, starting with a letter or digit |
+| Data loaded by one preview | 16 MiB across all collections |
+
+The server rejects a write that exceeds a stored limit as a whole with
+`Dataset limit exceeded. Existing data was retained.` The CLI validates the
+batch before sending: an oversized document or batch can instead report
+`artifact dataset quota exceeded`; more than 50 writes or an invalid batch
+format reports `invalid artifact dataset request` (exit 1). In those cases
+nothing is sent or written. For example, use `ifVersion`, not `if_version`.
+
+## Messages you may see
+
+| Message | Meaning and what to do |
+|---|---|
+| *This app’s data preview is unavailable.* | The manifest is invalid or this data scope is no longer active. HTTP 401/403/404/409 or an authentication change stops refreshing and removes the previous data. Reload to recheck access, flags and the version. Without a Dashboard manifest or its UI flag, the outer viewer uses the plain project preview. |
+| *The app’s data is unavailable. Reload to check access.* | A network/server error or an invalid data response prevented loading. Previous values are hidden. The visible tab continues polling every five seconds; reload if the problem persists. |
+| *The app’s data exceeds the preview limit* | The collections together exceed 16 MiB. Ask the agent to split or trim the data. |
+| *The app’s data is too large to draw here* | Repeated rows would produce too many elements or too much text to render. Ask the agent to show fewer rows. |
+| `A document changed…` (HTTP 409, `artifact_data_conflict`) | A document was written since you read it. Read again and reconcile. |
+| `This project changed…` (HTTP 409, `artifact_version_conflict`) | `base_version` is not the latest layout version. Read the artifact and use its latest version. |
+| `Dataset limit exceeded…` (HTTP 413, `artifact_data_quota`) | A limit from the table above was reached. Nothing was written. |
+| `dashboard data is disabled` (HTTP 404) | `artifact_projects` or `artifact_dashboard_data` is off for this workspace. |
+| `artifact project or selected version not found` (HTTP 404) | The slug or version does not exist, or the collection is not declared in that version's `dashboard.json`. |

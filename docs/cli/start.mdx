@@ -1,0 +1,167 @@
+---
+title: "crewship start"
+description: "Boot the Crewship server — Go binary, embedded Next.js UI, SQLite-by-default, optional Docker provider."
+icon: "play"
+stability: stable
+tag: Stable
+---
+
+# crewship start
+
+Starts the Crewship server. Single Go binary listens on HTTP (default
+`:8080`), serves the embedded Next.js UI, and connects to a container
+provider for agent runs.
+
+```bash
+crewship start [flags]
+```
+
+## What happens on start
+
+1. **Configuration resolution.** Reads `--config` if given, else
+   defaults from env (`CREWSHIP_*`) and built-in defaults.
+2. **Database open.** Opens SQLite at `<data-dir>/crewship.db` (or
+   `--db` / `DATABASE_URL` override). Validates the resolved paths and refuses
+   to abandon existing stores before opening the DB. Enforces WAL mode,
+   0600 file perms, foreign keys.
+3. **Pre-migration snapshot.** If any migrations are pending,
+   the server writes a copy of the DB
+   to `<dbpath>.pre-migrate-vN-to-vM-<UTC>.bak` before any DDL runs. A start
+   that continues an interrupted upgrade keeps the copy from before it.
+   See [Backup &amp; Restore — automatic pre-migration snapshots](/guides/backup#automatic-pre-migration-snapshots).
+4. **Migrations apply.** Runs every pending migration in
+   `internal/database/migrate.go` order. Collision detection fails
+   loudly if the local DB has a different name applied at a given
+   version.
+5. **Local diagnostics.** Every build starts with reporting off unless a
+   customer destination is configured and approved. See [Diagnostics](/guides/telemetry).
+6. **Update check.** Fires a goroutine that queries the GitHub Releases
+   API (cached 24h in `~/.crewship/cache/`). Prints a banner to stderr
+   if a newer release is available. Skip with
+   `CREWSHIP_SKIP_UPDATE_CHECK=1`.
+7. **Providers initialize.** Docker (or whichever container runtime is
+   detected), localfs storage, bbolt state. `--no-docker` skips the
+   container provider — useful for read-only browse mode without
+   running agents.
+8. **HTTP server starts.** Binds `0.0.0.0:8080` by default. WebSocket
+   on the same port at `/ws`. IPC socket at `<data dir>/crewship.sock` —
+   the data dir being `CREWSHIP_DATA_DIR` when set and `$HOME/.crewship`
+   when it is not, so `/tmp/crewship.sock` applies to the packaged
+   `/var/lib/crewship` install and nothing else. If another process is
+   already listening on that socket, start fails with an error naming
+   the path instead of taking the socket over.
+9. **First-run welcome.** If post-migration the `users` table is empty
+   AND stdout is a TTY, prints a one-screen banner pointing at the
+   browser onboarding wizard (PR #441). Suppressed on non-TTY so
+   systemd journal / log scrapes stay clean. Query errors warn-and-
+   continue rather than fail the start — a stale or half-migrated
+   DB is already surfaced via the migration log.
+
+Boot typically takes 1–3 seconds on a warm machine; first-ever start
+(empty DB, full migration sweep) takes 5–10 seconds.
+
+## Flags
+
+| Flag | Default | Effect |
+|------|---------|--------|
+| `--config <path>` | Existing config discovery | Path to YAML config. Explicit environment paths override YAML, then defaults derive from the installation root. |
+| `--data-dir <path>` | `CREWSHIP_HOME`, then `CREWSHIP_DATA_DIR`, then `~/.crewship` | Absolute installation root; the flag overrides both environment aliases. |
+| `--db <url>` | `DATABASE_URL`, then `file:<data-dir>/crewship.db` | Database DSN; selecting a DB does not change other installation paths. Relative SQLite URLs are deprecated. |
+| `--no-docker` | (off) | Skip the Docker provider init. Useful for read-only browse mode or sandboxed CI. |
+| `--verbose`, `-v` | (off) | Switch logger to debug. Default is INFO. (Global root flag, available on every command.) |
+| `--no-color` | (off) | Disable ANSI colors in logs. Auto-detected when stdout is not a TTY. (Global root flag.) |
+
+<Note>
+There are **no** `--port`, `--host`, or `--license` flags on `crewship start`.
+HTTP port and bind address come from config / env only — set `CREWSHIP_PORT`
+(default `8080`) and bind `0.0.0.0` by default (see the env table below).
+Licensing is read from config / env, not a command-line flag; without a
+license, the open-source edition permits unlimited crews, agents and members.
+Resource licensing may change in future releases.
+</Note>
+
+## Environment variables
+
+Beyond the flags above, `crewship start` respects:
+
+| Var | Default | Effect |
+|-----|---------|--------|
+| `CREWSHIP_PORT` | `8080` | HTTP listen port. (There is no `--port` flag — set it here.) |
+| `CREWSHIP_HOME` | `~/.crewship` | Absolute server installation root. `CREWSHIP_DATA_DIR` is the compatibility alias; conflicting roots fail. |
+| `CREWSHIP_SOCKET_PATH` | `<data dir>/crewship.sock` — `/tmp/crewship.sock` for the packaged install | IPC socket for sidecar coordination. Follows the resolved data dir, which is `$HOME/.crewship` when `CREWSHIP_DATA_DIR` is unset. See [Environment](/configuration/environment#ipc) for the derivation. |
+| `CREWSHIP_CONTAINER_NETWORK` | `crewship-agents` | Docker bridge name for agent containers. |
+| `CREWSHIP_CONTAINER_PROVIDER` | `docker` | `docker`, `apple`, or `auto`. |
+| `CREWSHIP_STORAGE_PROVIDER` | `localfs` | Where workspace files live. |
+| `CREWSHIP_STATE_PROVIDER` | `bbolt` | KV store for ephemeral run state. |
+| `CREWSHIP_SKIP_MIGRATION_BACKUP` | (unset) | Skip pre-migration snapshot. Don't use on machines with valuable data. |
+| `CREWSHIP_SKIP_UPDATE_CHECK` | (unset) | Skip the daily GitHub Releases API check. |
+| `CREWSHIP_SENTRY_DSN` | (unset) | Customer HTTPS DSN for [optional server reports](/guides/telemetry). |
+| `NEXTAUTH_SECRET` | Auto-generated on first boot | Auth session signing key. If not in env, generated via `crypto/rand` (32 bytes → 64 hex chars) and persisted to `<dataDir>/secrets.env` (mode `0600`). Set explicitly for clustered deployments. |
+| `ENCRYPTION_KEY` | Auto-generated on first boot | Credential vault AES-256-GCM key. Same auto-gen + persist path as `NEXTAUTH_SECRET`. |
+
+As of PR #446, `crewship start` auto-bootstraps `NEXTAUTH_SECRET`, `ENCRYPTION_KEY`, and `CREWSHIP_INTERNAL_TOKEN` on first boot — `curl install.sh | bash → crewship start` works with **no env files to hand-edit**. Subsequent boots read the persisted file. Explicit env vars always win, so Vault / Kubernetes secret mounts / systemd `EnvironmentFile=` keep working unchanged. Run `crewship doctor` to see where each secret lives ("env-provided" vs "auto-managed in `<path>`"). See [Configuration → Environment](/configuration/environment#authentication) for the full bootstrap pipeline.
+
+## Multi-instance setup
+
+Crewship can run multiple instances on one host by suffixing the
+data directory and port. The `dev.sh` script handles this for
+development; for production, select separate installation roots, ports
+and Docker namespaces:
+
+```bash
+CREWSHIP_HOME=/opt/crewship-1 CREWSHIP_PORT=8081 \
+  CREWSHIP_CONTAINER_PREFIX=crewship-one CREWSHIP_CONTAINER_NETWORK=crewship-one-agents crewship start
+CREWSHIP_HOME=/opt/crewship-2 CREWSHIP_PORT=8082 \
+  CREWSHIP_CONTAINER_PREFIX=crewship-two CREWSHIP_CONTAINER_NETWORK=crewship-two-agents crewship start
+```
+
+Each root derives separate DB, storage, logs, memory, Bolt and IPC paths.
+Server Docker prefixes and networks still need explicit names as shown;
+`dev.sh` derives those names from the installation root automatically.
+
+Giving each instance its own `CREWSHIP_DATA_DIR` already derives a
+distinct IPC socket and bbolt file under that directory, so the explicit
+`CREWSHIP_SOCKET_PATH` / `CREWSHIP_BOLT_PATH` overrides above are only
+needed when you want specific paths.
+
+<Warning>
+Setting only `CREWSHIP_PORT` is **not** enough to separate two instances.
+Both files derive from the data dir, so two instances that leave
+`CREWSHIP_DATA_DIR` unset under the same account resolve the same
+`$HOME/.crewship` and collide on both. Give each one its own
+`CREWSHIP_DATA_DIR` — or, if you want the paths spelled out, its own
+`CREWSHIP_BOLT_PATH` and `CREWSHIP_SOCKET_PATH`.
+</Warning>
+
+Both files are exclusive by nature, and sharing either one fails loudly
+rather than silently:
+
+- **Sharing the bbolt file**: the second instance logs that it is waiting
+  for the lock, naming the file, then gives up after ten seconds with
+  `state database is locked by another process: <path> (waited 10s; find
+  the holder with: lsof <path>)`. It does *not* wait indefinitely — if
+  your start exits after about ten seconds, a shared state file is the
+  first thing to check.
+- **Sharing the socket**: refused at startup, without unlinking the
+  socket the running instance is listening on.
+
+## Graceful shutdown
+
+`crewship start` traps `SIGINT` and `SIGTERM`:
+
+- Stops accepting new HTTP requests
+- Finishes in-flight requests up to 30s
+- Cancels any outstanding customer panic report
+- Closes the database with WAL checkpoint
+- Closes the docker client
+
+Force-kill with `kill -9` if shutdown takes longer than 30s; expect a
+WAL replay on next boot (SQLite handles it automatically, just slower
+than a clean shutdown).
+
+## Related
+
+- [Quickstart](/quickstart) — 5-minute path from empty machine to first agent run.
+- [Install](/guides/install) — three install paths and what each gives you.
+- [Troubleshooting](/guides/troubleshooting) — common boot failures.
+- [`crewship doctor`](/cli/doctor) — pre-flight diagnostic for `start` problems.

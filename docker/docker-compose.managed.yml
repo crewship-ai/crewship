@@ -1,0 +1,52 @@
+# Explicit compatibility overlay for a dedicated Linux Docker host.
+# See docs/guides/install.mdx before creating any directories.
+services:
+  crewship:
+    image: ${CREWSHIP_SERVER_IMAGE:?Set CREWSHIP_SERVER_IMAGE to the release image digest}
+    user: "1003:1003"
+    ports: !override
+      - target: 8080
+        published: "${CREWSHIP_PORT:-8080}"
+        host_ip: "${CREWSHIP_PUBLISH_ADDRESS:-127.0.0.1}"
+        protocol: tcp
+    environment:
+      CREWSHIP_MANAGED_LAUNCH_CREWS: "${CREWSHIP_MANAGED_LAUNCH_CREWS:-}"
+      HOME: /home/managed
+      CREWSHIP_DATA_DIR: /data
+      DATABASE_URL: file:/data/crewship.db
+      CREWSHIP_STORAGE_BASE_PATH: /srv/crewship-managed/storage
+      CREWSHIP_MANAGED_BIND_CHECK: "1"
+    volumes: !override
+      - type: bind
+        source: /srv/crewship-managed/storage
+        target: /srv/crewship-managed/storage
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/crewship-managed/data
+        target: /data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/crewship-managed/logs
+        target: /var/log/crewship
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+    networks: !override
+      crewship-agents:
+        ipv4_address: 172.30.245.2
+      crewship-internal: {}
+      server-egress: {}
+
+networks:
+  crewship-agents:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.245.0/24
+          ip_range: 172.30.245.128/25
+          gateway: 172.30.245.1
+  server-egress: {}

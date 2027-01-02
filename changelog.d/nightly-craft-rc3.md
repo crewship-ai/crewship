@@ -1,0 +1,1 @@
+- **Nightly builds with GridCraft 0.19.1 and WordCraft 0.18.1 used the signed packages from rc.3.** This fixed a mismatch with the rc.2 packages.

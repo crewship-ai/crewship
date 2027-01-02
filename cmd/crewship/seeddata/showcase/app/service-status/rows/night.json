@@ -1,0 +1,17 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "last",
+      "ifVersion": 0,
+      "value": {
+        "backups": 3,
+        "backups_all": 4,
+        "certificates": 2,
+        "certificates_all": 3,
+        "updates": 5,
+        "change": -3
+      }
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "id": "routines",
+  "tests": [
+    {
+      "package": "./cmd/crewship",
+      "name": "TestAcceptance_SyncRoutineRunWithHeldForeachItem"
+    }
+  ]
+}

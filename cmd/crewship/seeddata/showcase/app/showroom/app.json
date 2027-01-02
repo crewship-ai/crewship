@@ -1,0 +1,360 @@
+{
+  "schema_version": 1,
+  "lang": "en",
+  "title": "3D showroom",
+  "logo": {
+    "file": "brand/crewship.png",
+    "alt": "Crewship"
+  },
+  "theme": {
+    "style": "crewship",
+    "accent": "#0F7F90"
+  },
+  "screens": [
+    {
+      "id": "machine",
+      "title": "Machine",
+      "blocks": [
+        {
+          "id": "machine-head",
+          "type": "heading",
+          "level": 1,
+          "text": "Planetary gearbox"
+        },
+        {
+          "id": "machine-text",
+          "type": "text",
+          "content": [
+            {
+              "paragraph": "Turn it with your finger or mouse. The second tab shows every part along the shaft."
+            }
+          ]
+        },
+        {
+          "id": "gear",
+          "type": "tabs",
+          "tabs": [
+            {
+              "id": "whole",
+              "title": "Assembled",
+              "blocks": [
+                {
+                  "id": "gear-whole",
+                  "type": "model",
+                  "title": "Planetary gearbox, assembled",
+                  "file": "models/gearbox.glb",
+                  "image": {
+                    "file": "pictures/gearbox.jpg",
+                    "alt": "The 3D model: Planetary gearbox, assembled"
+                  },
+                  "description": "Ring with 36 teeth, three planet gears and a sun gear."
+                }
+              ]
+            },
+            {
+              "id": "apart",
+              "title": "Taken apart",
+              "blocks": [
+                {
+                  "id": "gear-parts",
+                  "type": "model",
+                  "title": "Planetary gearbox, taken apart",
+                  "file": "models/gearbox-parts.glb",
+                  "image": {
+                    "file": "pictures/gearbox-parts.jpg",
+                    "alt": "The 3D model: Planetary gearbox, taken apart"
+                  },
+                  "description": "The carrier, the ring, the planet gears and the sun gear with its shaft."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "parts",
+          "type": "table",
+          "title": "Parts",
+          "source": {
+            "collection": "parts",
+            "sort": "order"
+          },
+          "columns": [
+            {
+              "field": "part",
+              "label": "Part"
+            },
+            {
+              "field": "pieces",
+              "label": "Pieces",
+              "format": "number",
+              "align": "right"
+            },
+            {
+              "field": "material",
+              "label": "Material"
+            },
+            {
+              "field": "teeth",
+              "label": "Teeth",
+              "format": "number",
+              "align": "right"
+            }
+          ]
+        },
+        {
+          "id": "machine-crew",
+          "type": "section",
+          "title": "What a crew does here",
+          "blocks": [
+            {
+              "id": "machine-crew-text",
+              "type": "text",
+              "content": [
+                {
+                  "paragraph": "Keeps the parts list, versions and drawings together and prepares the quote. Your customer turns the part around without a CAD program."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "house",
+      "title": "House",
+      "blocks": [
+        {
+          "id": "house-head",
+          "type": "heading",
+          "level": 1,
+          "text": "Lakeside house"
+        },
+        {
+          "id": "house-model",
+          "type": "model",
+          "title": "Lakeside house",
+          "file": "models/house.glb",
+          "image": {
+            "file": "pictures/house.jpg",
+            "alt": "The 3D model: Lakeside house"
+          },
+          "description": "Two floors, a terrace and a small pool."
+        },
+        {
+          "id": "house-info",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "house-crew",
+                  "type": "section",
+                  "title": "What a crew does here",
+                  "blocks": [
+                    {
+                      "id": "house-crew-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "Files the site photos, writes the diary and watches the schedule."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "house-client",
+                  "type": "section",
+                  "title": "What the client sees",
+                  "blocks": [
+                    {
+                      "id": "house-client-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "The house from every side, the drawings and the questions that wait for an answer."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "game",
+      "title": "Game world",
+      "blocks": [
+        {
+          "id": "game-head",
+          "type": "heading",
+          "level": 1,
+          "text": "Lighthouse island"
+        },
+        {
+          "id": "game-model",
+          "type": "model",
+          "title": "Lighthouse island",
+          "file": "models/island.glb",
+          "image": {
+            "file": "pictures/island.jpg",
+            "alt": "The 3D model: Lighthouse island"
+          },
+          "description": "A level with a lighthouse, a boat and a chest."
+        },
+        {
+          "id": "game-info",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "game-crew",
+                  "type": "section",
+                  "title": "What a crew does here",
+                  "blocks": [
+                    {
+                      "id": "game-crew-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "Collects feedback from testers, sorts it into issues and writes the release notes."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "game-client",
+                  "type": "section",
+                  "title": "What the publisher sees",
+                  "blocks": [
+                    {
+                      "id": "game-client-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "The new level in the browser, before there is a build to install."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "product",
+      "title": "Product",
+      "blocks": [
+        {
+          "id": "product-head",
+          "type": "heading",
+          "level": 1,
+          "text": "Desk lamp"
+        },
+        {
+          "id": "product-model",
+          "type": "model",
+          "title": "Desk lamp",
+          "file": "models/lamp.glb",
+          "image": {
+            "file": "pictures/lamp.jpg",
+            "alt": "The 3D model: Desk lamp"
+          },
+          "description": "Two joints, a heavy base and a turning shade."
+        },
+        {
+          "id": "product-info",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "product-crew",
+                  "type": "section",
+                  "title": "What a crew does here",
+                  "blocks": [
+                    {
+                      "id": "product-crew-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "Writes the product texts, fills the price list and prepares the catalogue."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "product-client",
+                  "type": "section",
+                  "title": "What a buyer sees",
+                  "blocks": [
+                    {
+                      "id": "product-client-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "The lamp from every side, on a phone as well."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "yours",
+      "title": "Add yours",
+      "blocks": [
+        {
+          "id": "yours-head",
+          "type": "heading",
+          "level": 1,
+          "text": "Show your own model"
+        },
+        {
+          "id": "yours-text",
+          "type": "text",
+          "content": [
+            {
+              "paragraph": "Export it as GLB, attach the file in chat and ask an agent to put it on a page. Models in other formats, such as STEP, have to be converted to GLB first."
+            },
+            {
+              "paragraph": "The four models here were drawn for this demo."
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

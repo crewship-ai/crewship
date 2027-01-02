@@ -1,0 +1,641 @@
+---
+title: "db"
+description: "Local SQLite database maintenance commands."
+icon: "database"
+stability: stable
+tag: Stable
+---
+
+`crewship db` operates on the SQLite database file on **this host** —
+`DATABASE_URL` when set, otherwise `<data dir>/crewship.db`. Nothing here goes
+over HTTP, so nothing here can act on a remote instance.
+
+Stop `crewshipd` before commands that write or replace the database. The
+commands are host-side operations and do not require an API session.
+
+## `crewship db` — local database selection
+
+If `--server`, `--profile` or `CREWSHIP_SERVER` names a server, every `db`
+command **refuses to run** unless you also pass `--local`. Most refusals identify the server and file. Upgrade checks omit both to keep reports safe to share.
+
+```
+crewship db migration-status can only work on the database FILE on this host —
+/home/you/.crewship/crewship.db (the default data directory) — but your CLI
+targets http://localhost:8083 (CREWSHIP_SERVER).
+Those are not the same thing, and this command cannot tell whether that server
+uses that file.
+
+  • to act on the local file, say so:  add --local
+```
+
+A server on `localhost` is **not** an exemption. Earlier versions printed a
+note only for a remote target, on the reasoning that a server on this host
+must be using this host's data directory. That is false whenever `crewshipd`
+runs with its own `DATABASE_URL` — every development clone uses
+`file:./crewship.db` — and it is how `migration-status` came to report a
+completely unrelated schema version under the heading `Database:`
+([#2086](https://github.com/crewship-ai/crewship/issues/2086)).
+
+Upgrade reports omit the path. Other commands print it even when no server was named.
+
+| Flag | Applies to | Description |
+|---|---|---|
+| `--local` | every `db` subcommand (persistent) | Act on the database file on this host, not the server the CLI targets. |
+
+## `crewship db upgrade-check`
+
+Run the new binary on the database host before upgrading from rc.5.
+
+```bash
+crewship db upgrade-check --local
+crewship db upgrade-check --local -f json
+```
+
+The check reads a single SQLite snapshot including committed WAL changes.
+On a large database, concurrent writes can temporarily grow the WAL while
+the check holds its snapshot.
+It does not start the service, migrate, change permissions or request writes
+to the database or WAL. SQLite can update reader coordination in the existing
+`-shm` file. Keep the server running for the duration of a live check.
+A WAL database without both sidecars returns an incomplete check.
+
+For a separate checkpointed backup with no sidecars, use
+`DATABASE_URL=/path/to/backup.db crewship db upgrade-check --local --offline-copy`.
+This mode assumes an immutable file. Never point it at a live database or
+copy just the main file while there are uncheckpointed WAL changes.
+
+The report gives counts and suggested actions. It omits record identifiers,
+email addresses, credentials and raw database errors. Review the existing
+document limits, Craft assignments and disabled flags with an administrator.
+On intermediate builds the check still reports unresolved email collisions
+and unconfirmed automations. It separates newly seeded tool flags from
+disabled settings that would switch on. The journal counts show rows and
+table bytes excluding secondary indexes. A missing removal record cannot
+prove that an agent never had Craft. Review new assignments using
+`crewship skill assign` or `crewship skill unassign`. A changed agent setup
+can require confirmation of an automation.
+
+The report also counts what the upgrade takes away on purpose:
+
+| Finding | What the upgrade does |
+| --- | --- |
+| `open_invitations` | Ends the links and codes of unused invitations. Invite the people again. |
+| `account_setup_links` | Ends unused links for setting up an account. An instance administrator issues new ones. |
+| `private_document_chats`, `removed_chat_participants` | Makes group chats that were used for a private document private again. Only their author stays. |
+| `composio_connections`, `composio_servers`, `composio_defaults` | Switches Composio connections and servers off and clears the default connector, also in a workspace that has only that. A workspace owner or admin sets them up again with the workspace's own key. The number of connections is an estimate, because the check does not read the keys. |
+| `composio_keys` | Suspends stored Composio keys when nobody can tell who entered them. This number is an estimate for the same reason. |
+
+`required_bytes` is the free space that the pre-migration snapshot needs: the
+size of the database and 16 MiB. With less (`snapshot_space`) the upgrade does
+not start. `snapshot_space_restart` means that there is room for one snapshot
+only. If the first start is interrupted right after it, the next one needs room
+for one more temporary copy of the whole database. Rehearse on a copy to measure
+extra WAL and index space. An estimate alone cannot establish a conflict.
+
+`complete` means that every check of this command finished. It does not mean
+that the database is undamaged. The upgrade checks that itself, on its snapshot,
+before the first migration.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | All checks completed. Review any warnings. |
+| 1 | At least one check could not finish. |
+| 5 | A pending migration conflicts with the proposal CHECK or a shared document reference. This takes precedence over incomplete checks. |
+
+Read `blocked`, `complete` and `findings` from JSON on stdout even on a
+nonzero check result. The server repeats the two conflict checks before
+applying pending migrations. Warnings and incomplete checks allow startup
+to proceed to the normal migration checks.
+
+## `crewship db upgrade-report`
+
+After the upgrade, read the results on the database host. Reading the
+report again is safe if a terminal closes or output redirection fails.
+
+```bash
+crewship db upgrade-report --local -f json
+```
+
+The same WAL and `--offline-copy` rules as `upgrade-check` apply. The
+`choices` array covers only migrations with recorded prior state.
+`preserved` counts narrower settings that the upgrade restored before
+starting services. `changed` counts differences remaining after correction.
+An absent entry means there is no evidence for that migration. An installation
+that was already upgraded without this record cannot show the old choices.
+
+For `craft_skill`, `changed` counts new assignments of the bundled skill.
+A missing record cannot establish whether someone removed it. Review
+assignments with the administrator and use `crewship skill assign` or
+`crewship skill unassign` with `crewship-craft` and the agent slug.
+Automation may require fresh confirmation after an assignment.
+
+Restoring an old workspace bundle preserves the limit on newly imported
+policies, including 3. Existing target policies keep their settings.
+To return to the older binary, restore the pre-migration snapshot first,
+even after an interrupted upgrade. Otherwise the database may retain
+temporary records of earlier choices.
+
+The `current` array shows present conditions only. Review schedules and
+webhooks that need confirmation, links to unavailable credentials and
+ambiguous sign-in addresses. Workspaces without a saved policy use the current
+default of 25 documents per chat run. To lower it, review
+`crewship workspace artifact-policy show` and use
+`crewship workspace artifact-policy set` with `--chat-run-create-limit 3`,
+the reviewed base version, enablement and crew selection. Saving a first
+policy also changes which crews may create artifacts.
+
+## `crewship db migration-status`
+
+Reads the migration ledger in the database file on this host and reports the
+applied schema version plus outstanding post-deployment migrations. It is
+read-only and can run while the server is stopped.
+
+It honours `DATABASE_URL`, which it did not before #2086 — pointing it at the
+file a given `crewshipd` actually uses is how you ask about that instance.
+
+```bash
+crewship db migration-status --local
+DATABASE_URL=file:/var/lib/crewship/crewship.db \
+  crewship db migration-status --local
+```
+
+## `crewship db repair-ledger`
+
+Repairs a migration version collision after a migration was renumbered. It
+moves ledger version numbers only; it does not change table data or schema.
+
+```bash
+crewship db repair-ledger --dry-run --local   # inspect the plan
+crewship db repair-ledger --local             # show plan and confirm before writing
+crewship db repair-ledger --yes --local       # skip confirmation
+crewship db repair-ledger --force --local     # override an indeterminate in-use probe
+```
+
+`--dry-run` is read-only and may be used while the server is running. Applying
+the repair refuses to proceed while the database is in use — see
+[When the in-use check cannot answer](#when-the-in-use-check-cannot-answer).
+The command fails closed when the ledger names a migration unknown to the
+current binary; that case requires a newer binary or a snapshot restore.
+
+## `crewship db restore-snapshot`
+
+Restores a pre-migration snapshot created beside the local database. Before an
+actual restore, the current database is copied to a `.before-restore-*` file. Stop the server first.
+
+The restored database gets a new document identity, so open Docs editors
+hold unsaved edits as a draft to recover instead of replaying them onto the
+older content. Copying a
+database file back by hand skips this; use this command or a backup restore.
+
+```bash
+crewship db restore-snapshot --list --local        # list snapshots only
+crewship db restore-snapshot --local               # restore the one from before the last upgrade
+crewship db restore-snapshot snapshot.bak --local  # restore a named snapshot
+crewship db restore-snapshot --yes --local         # skip confirmation
+crewship db restore-snapshot --force --local       # override an indeterminate in-use probe
+```
+
+### Which snapshot is restored
+
+Without a name the command takes the snapshot from before the last upgrade. It
+does so only when the database, the snapshot and its `.json` file agree on that.
+An upgrade that was interrupted and started again keeps the snapshot from before
+its first start.
+
+Otherwise the command stops, changes nothing and lists the snapshots. `--list`
+says about each one:
+
+- **from before the last upgrade** — this one is used without a name.
+- **from before an earlier upgrade** — give its name to restore it.
+- **unknown origin** — nothing proves that it is from before an upgrade. All
+  snapshots made by `v0.1.0-rc.5` and earlier releases are like this. One from the middle of an
+  upgrade does not start under the older version. When you know that it is the
+  right one, give its name and `--unknown-origin`. All the other checks stay.
+- **incomplete** — a copy that a crash or a full disk left unfinished. It cannot
+  be restored.
+
+### Old access does not come back
+
+A snapshot is older than every removal made after it. Before anything is
+changed, the command compares both databases:
+
+- accounts with their email, password and suspension;
+- who administers the instance, including the owners a server names by itself when
+  nobody is named yet;
+- workspace and crew members, their roles, access mode and capabilities;
+- direct, file, page and folder grants, page owners and visibility;
+- chat participants and conversation members;
+- which crews and agents get a credential, in what order, and its restrictions;
+- invitations, password reset and account setup links, CLI pairings;
+- routine, agent and page webhooks, public page and chat links, client links,
+  public artifacts, open ports and standing approvals;
+- stored secrets, the Composio key and accounts linked for sign-in;
+- integrations and their tools, hooks, notification channels, connections and
+  network access of crews, and the settings of crews and agents that limit them;
+- approved versions of routines, schedules and automations;
+- Keeper settings, backup keys and backup destinations.
+
+| The comparison finds | Result |
+|---|---|
+| The same access | Proceeds. Automations keep their unchanged CLI tokens. |
+| Access that exists only in the current database | Lists it and proceeds. It goes away with the restore. |
+| A restriction that exists only in the current database, for example a lower crew role or a credential that replaces a wider one | Stops. Without it somebody would get more. |
+| Access in the snapshot that was removed or changed since | Stops and lists what would return. |
+| A damaged database, also when it is one table or one index that decides about the restore | Stops and says what to keep and how to [recover](/guides/backup#recover-after-damage). |
+| Damage only in records of what happened, such as the journal | Names the tables, warns that work since the snapshot may be lost, and goes on after you agree. Only when SQLite lists every problem and each one belongs to such a table. |
+| A database it could not open or read, for example because of a missing right | Stops and names the cause. This is not damage. |
+| Something it cannot compare: an unknown column, a missing table | Stops and names the reason. |
+
+After a stop the snapshot has not replaced the database. SQLite may still have
+moved confirmed changes from the `-wal` file into the database file, which
+loses nothing. `--yes` and `--force` do not override a stop.
+
+Some cases that surprise people:
+
+- Setup links, invitations and accounts that the upgrade to `v0.1.0-rc.6` ended or
+  suspended do not stop the restore. They stay ended and suspended in the
+  restored database, and those accounts lose their old password. See
+  [Accounts suspended by the upgrade](/guides/upgrades#accounts-suspended-by-the-upgrade).
+- A standing approval with a limit counts its remaining uses. If any were used
+  since the snapshot, the restore stops, because they would be available again.
+- A credential that was revoked or got its secret replaced by hand stops the
+  restore. So does any other change of a stored secret, unless something proves
+  that it is still the same account. For OAuth the proof is an unchanged refresh
+  token. Some services send a new refresh token with every renewal. With those
+  the restore stops after the first renewal, even though nobody changed anything.
+  For a login to a model provider the proof is the record of the renewal.
+- Every change of the Composio key after the upgrade stops the restore, also when
+  it was removed. So does a key that exists only in the current database, because
+  the older server would use `COMPOSIO_API_KEY` from its environment instead. What
+  the upgrade itself switched off does not, see
+  [Composio](#composio-connections-stay-off).
+- Storing the same secret again looks like a change. Encrypted twice, it is not
+  the same data.
+- A credential marked as expired stops the restore too. The server marks it when
+  the provider rejects it or its refresh token cannot be read, not because time
+  passed. Connecting the account again or replacing the key does not help, because
+  that changes the stored secret and also stops the restore. Keep the current
+  database and install a newer release that fixes the problem.
+- A group chat removed by the retention sweep stops the restore, because its
+  participants would be able to read it again.
+
+If nobody would administer the instance after the restore, the command says so
+and prints the `crewship admin instance add-admin <email> --local` command to run
+before you start the older version. That alone does not stop the restore. When
+the server uses `CREWSHIP_OWNER_EMAIL`, set it for this command too: it is part of
+the comparison. Without the variable the command compares both ways, with an
+owner and without one, and stops when the results differ. If the server has no
+such setting, confirm it with an empty value:
+
+```bash
+CREWSHIP_OWNER_EMAIL= crewship db restore-snapshot
+```
+
+An access token that was renewed since the snapshot gets its older value, so the
+account may have to be connected once more. The command says so.
+
+Not everything that comes back stops the restore. Deleted content is there again
+for those who may read its place, a question answered since then waits again,
+and older limits and product switches apply.
+
+### Unfinished work
+
+The snapshot also holds work that was not finished when it was taken. Some of it
+may have finished since, so doing it again would repeat what it did outside. The
+command lists it before it asks, and the older server does not start it by itself:
+
+| In the snapshot | After the restore |
+|---|---|
+| Routine runs, also those waiting for an approval, an event or a time | Interrupted. Their approvals are closed. |
+| Missions and issues in progress or in review by an agent, also those a person holds | Failed, with a comment. They can be started again. |
+| Assignments outside the work queue, replies of agents in conversations, mentions of agents that wait | Failed. They need a new request. |
+| Queued chat messages, messages waiting for a credential or an approved address, answers for the next turn | Wait until their author sends them again. |
+| Private workflows that wait or run | Failed, and the rights they were accepted with are revoked. They need a new request. |
+| Queued work, delayed routine runs and notifications that were cancelled, done, started, tried again, changed or cleaned up since | Failed or cancelled. They do not run again. |
+| Queued work, delayed routine runs and notifications that wait today exactly as in the snapshot | On hold: `queue`. |
+| Backups of the instance that wait or run | Interrupted. They are not repeated. |
+| Schedules and recurring issues | On hold: `routines`. |
+| Inbound webhooks | On hold: `webhooks`. They answer 503. |
+
+Services of crews do not wait for a hold, so the command keeps them stopped
+instead. A service stays stopped when:
+
+- somebody stopped it, now or in the snapshot
+- it or its crew was removed after the snapshot
+- its configuration changed after the snapshot, such as the image, the command
+  or a secret it uses
+- it was asked to run in the snapshot and is not now
+
+An unchanged service goes on as before: a running one runs, and one without a
+requested state starts with the next agent. The command names every stopped
+service and the reason, never its configuration. Check it, then start it:
+
+```bash
+crewship crew service-states my-crew
+crewship crew service-state my-crew postgres running 8
+```
+
+The last number is the version that `service-states` shows.
+
+Service configuration can be encrypted. The command reads the key where the
+server does: `ENCRYPTION_KEY`, or `secrets.env` in the data directory. When the
+configuration of a crew differs and cannot be opened or read, the restore stops
+before it replaces the database and names the crew. Run it again with the key
+of the server.
+
+A backup plan of the instance is switched off when it was switched off or deleted
+after the snapshot, or when its time, its content, its destinations or what it
+keeps changed. The command names each plan and never deletes one. An unchanged plan
+that is on runs as before, also for a time it missed.
+
+A schedule of a routine or an agent, a recurring issue and a backup plan go on from
+their next time today when it is later than in the snapshot. A time that a routine
+already started or queued is skipped, also when the server stopped before the
+schedule moved on. When only the check before a routine had started, the time is
+skipped too, so the run itself may not have happened; the command lists each such
+time before it asks you to confirm.
+
+A schedule of a routine or an agent and a recurring issue is switched off when what
+it does or its times changed after the snapshot: its inputs, prompt or text, the
+version or the content of its routine and of the check before it, its cron
+expression, time zone or how it makes up for missed times. The command names each
+one with what changed. Review it and turn it on again; it then starts at its next
+time. When only the instructions or settings of an agent changed, its schedule stays
+on and the agent is listed.
+
+When the command cannot tell whether a time already ran, it stops
+before it replaces the database.
+
+Switched features and applications that differ are only listed.
+
+Each workspace has times after which routine runs, approvals, the audit log, the
+credential audit, memory versions, page panel data, inbox items, chats and Keeper
+decisions are deleted. Where they differ, the restored database gets the longer
+one of today and of the snapshot. Before it asks, the command lists the workspace,
+the data, the time of today and the time after the restore, and names separately
+what will be kept forever. Going on accepts these times, and so does `--yes`.
+
+This does not mean that nothing is deleted. The restored server deletes what is
+older as soon as it starts, and a hold does not stop it. Old memory versions are
+also removed after 30 days, except the latest few of each file. Change the times
+on the running server:
+
+```bash
+crewship admin instance retention get
+crewship admin instance retention set --ws my-workspace --chats-days 90
+```
+
+When the version of the snapshot cannot keep data as long as today, the command
+stops before it replaces the database.
+
+A hold is set only when there is something to hold. Holds that are set now and
+those in the snapshot are joined, so nothing that was on hold starts. Resume them
+one at a time after you check what would run:
+
+```bash
+crewship admin instance holds list
+crewship admin instance holds resume queue
+```
+
+`resume all` removes every hold at once.
+
+Consents to a single message or run, and the rights of runs, are removed. Whoever
+wants an agent to go on has to ask again. Documents that were created stay.
+
+When some of the work could not be ended or held in the version of the snapshot,
+the command stops before it replaces the database.
+
+An older version may show the reason `unknown` for an undelivered mention. The
+restore is the reason.
+
+### Files that the older server deletes
+
+The older server deletes attachments, files of routines and pages and memory
+versions that its database does not name. Some go as soon as it starts. After a
+restore the database does not name anything that came after the snapshot, so the
+command first copies those files to `<db>.files-before-restore-<id>` beside the
+database. When there are pages with their own project, it copies all files of
+pages, because the older server also shortens their history. It checks the copy
+before it replaces the database. The files of the server stay as they are. The output before the question says what will be
+copied, and `manifest.json` in the copy lists every file with its checksum.
+
+The command reads the paths from the configuration of the server. When the
+server does not use the default data directory, pass the same options as to
+`crewship start`:
+
+```bash
+crewship db restore-snapshot --data-dir /srv/crewship --config /etc/crewship/config.yaml --local
+```
+
+`--data-dir` names the whole installation, with its database. The command stops
+and names both paths when `CREWSHIP_HOME`, `CREWSHIP_DATA_DIR` or `DATABASE_URL`
+name another one.
+
+The restore stops, and the database stays as it is, when:
+
+- none of the files is where the configuration says. Check the paths with
+  [`crewship paths`](/cli/paths). `--skip-missing-files` goes on when they are
+  right and the files are really gone.
+- the disk has no room for the files and for the copies of the database. The
+  message says how much is missing.
+- a file cannot be read.
+
+- the volumes of a crew that the snapshot does not have are not kept, see below.
+
+After an interrupted restore, run the command again. It checks the earlier copy
+and uses it again when neither the database nor the files changed.
+Every attempt that was killed can leave one `*.before-restore-*` copy of the
+database and one `*.reading-*` folder with another copy beside it. A restore that
+stops by itself leaves the database and its `-wal` and `-shm` files as they were.
+
+Pictures of people and logos of workspaces stay as they are today. The restore
+does not bring older ones back.
+
+#### Composio connections stay off
+
+From the version that lets each workspace use only its own Composio key, the
+upgrade switches every connected app off. Going back keeps it so: in the restored
+copy these apps are off, the default connector is cleared, and stored keys that
+may be copies of a shared key are deleted. The older version cannot set a key
+aside, it would show it and use it again. The snapshot itself still has every
+value and never changes. This applies only to the snapshot from before that same
+upgrade. An app or a key that was set up again since stops the restore.
+
+The older version uses `COMPOSIO_API_KEY` or `composio.api_key` for every
+workspace without a key of its own. So every restore to a version from before
+this change needs all of this, also when there was nothing to switch off:
+
+1. The command reads the configuration of the server: its own environment and
+   the file given with `--config`. Pass the same file as to `crewship start`. If
+   the configuration cannot be read, the restore stops. Without `--config` the
+   command says that it did not check a file.
+2. There must be no Composio key in it. If there is one, the restore stops and
+   says where: in the variable or in the file. It never prints the key.
+3. You confirm the rest with `--composio-key-revoked`: the service has no
+   Composio key, and every key it ever had is revoked in Composio, or it never
+   had one. The command cannot check this. It does not see variables that only
+   the service has, for example in a systemd unit or a compose file, and it does
+   not know which keys the service had before. `--yes` is not enough.
+
+Every stop comes before the database is changed. After the restore, save a key
+for each workspace that had none of its own and connect its apps again.
+
+#### Volumes of crews that the snapshot does not have
+
+A crew in Docker or Podman keeps its home folder and its tools in two volumes.
+The older server deletes them when its database does not have the crew, 24 hours
+after it first sees them unused. A crew that the snapshot has as deleted, and
+that was brought back since, can lose them as soon as the older server starts.
+
+So the command lists the volumes of these crews and stops until a container
+outside of Crewship keeps every one. The container never runs. The command
+prints what to run, for example:
+
+```bash
+docker --host 'unix:///var/run/docker.sock' create --name 'keep-crewship-home-ops-<crew>' -v 'crewship-home-ops-<crew>:/keep:ro,nocopy' 'alpine:3' true
+```
+
+Then run the restore again. It names the containers and asks whether you will
+leave them there. In a script, `--yes` is not enough: add `--accept-kept-volumes`.
+
+This is **not a backup**. It only stops the older server from deleting the
+volume. Removing the container, `docker container prune` or
+`docker system prune` ends the protection. Remove the containers after you are
+back on the newer version and the crews are there again:
+
+```bash
+docker rm keep-crewship-home-ops-<crew>
+```
+
+The restore also stops when Docker or Podman does not answer, or when it has
+nothing of this installation. Run the command as the user of the server and with
+the same `DOCKER_HOST`. No option skips this check. When nobody needs the crews,
+start the newer version again, delete them there and repeat the restore. A
+database whose server never used Docker or Podman passes without it.
+
+#### Work since the upgrade
+
+This version has no command that takes a restore back. When you install the
+newer version later, it upgrades the database of the older server again. It does
+not merge the replaced database into it, so the work between the upgrade and the
+restore is not there.
+
+The `*.before-restore-*` database and the copied files stay beside the database,
+but they are **not an instance backup**. Do not put them back by hand: what
+somebody revoked in the older server since, such as an account, a role or a link,
+would work again.
+
+To be able to recover that work, make an instance backup **before** the restore,
+while the newer version still runs:
+
+```bash
+crewship admin instance backups run --scope instance --recipient age1… --wait
+```
+
+Read its report: it lists what the backup does not have. Later
+[recover it](/guides/backup#recover-after-damage) into a new, empty folder,
+start it isolated, incoming and outgoing, and copy out what you need. Do not let
+people in, and do not resume its automations, until an administrator has checked
+what was revoked since.
+
+The backup needs the running server. When the newer version does not start,
+there are two cases:
+
+- **It never ran after the upgrade.** Then there is no work in it, and you need no
+  backup of it. When the record of the upgrade proves that, the command says so.
+- **It ran for some time and does not start any more.** No instance backup can be
+  made. Before the question, the command lists what to copy while the server is
+  stopped: the data folder, folders outside of it, and the volumes of crews by
+  name. Copy all of it, only to keep it. **Do not start that copy**: nothing in it
+  is on hold, so it can send messages and run routines by itself. Write to us and
+  we help you with it.
+
+A database that `crewship recover` made from a backup is different. Its routines,
+webhooks and queue are on hold until an administrator resumes them.
+
+#### Chats used for a private artifact
+
+In releases before `v0.1.0-rc.6`, adding a person to a chat that was used for a
+private artifact closed that chat for everybody. The upgrade opens it again for
+its author and takes the others out. The restored database keeps that: the
+command says how many chats and people it is. It does so only when the record of
+the upgrade fits both databases exactly, and the snapshot is the one from before
+that upgrade. When it does not, for example because somebody was added to such a
+chat or erased since, the restore stops. No option skips this.
+
+It also stops when a chat that the upgrade opened is not there any more, which can
+happen after a whole workspace was restored from a backup. Write to us then.
+
+In the older version, do not add a person to such a chat. It would close it for
+everybody again, also for its author.
+
+When the upgrade changed such chats and was interrupted before its end, start the
+newer version, let it finish, stop it and run the restore again.
+
+### What the restored history does not say
+
+The restored database knows nothing about what happened after the snapshot, and
+nothing about the restore. The command leaves these beside the database. Keep
+them together:
+
+- `*.before-restore-*` is the replaced database with the whole history. When it
+  was damaged, or a `-wal` file of a killed server could not be written into it,
+  that file is beside it under the same name. Keep both.
+- `*.restore-record-*.json` says when and from what the database was restored,
+  and lists the ID of everything the restore stopped.
+- `*.files-before-restore-*` has the files that the older server would delete,
+  when there are any.
+
+Going back is tested with a snapshot of `v0.1.0-rc.5`. A snapshot of an older
+release is compared in the same way, but the restore may stop even when nobody
+changed access: some migrations remove leftover grants themselves.
+
+After a stop, the supported way in place is forward: keep the current database
+and install a newer release that fixes the problem. An instance backup taken
+before the upgrade can be recovered into a new data directory with
+[`crewship recover`](/cli/recover). It is not safe by itself, see
+[what recovery does not invalidate](/security/backup-instance-security).
+
+Browser sign-ins stored in the snapshot are removed. Everybody signs in again.
+
+A CLI token keeps working only when it is active in the snapshot and still
+active in the current database, with the same account, tier, scopes and expiry.
+Every other token in the snapshot is revoked, so a token that was revoked after
+the snapshot does not return. When the tokens of either database cannot be read
+for certain, every token is revoked and the command prints a warning.
+
+Do not copy a snapshot over the database by hand. That skips all of these
+checks.
+
+Restoring is the database half of a downgrade: run the matching older binary
+afterwards. A `--server` target does not change which file this command
+operates on — it makes the command refuse until you say `--local`.
+
+### When the in-use check cannot answer
+
+Both commands ask the database file itself whether anything is holding it
+open, rather than probing a port — a server on a non-standard port used to
+sail straight through. The probe is checked twice: once up front, and again
+immediately before the write, because the confirmation prompt is unbounded
+and a supervised `crewshipd` can come back while you are reading it.
+
+There are three outcomes, and `--force` only lifts one of them:
+
+| Probe says | Result |
+|---|---|
+| Not in use | Proceeds. |
+| **In use** | Refuses. `--force` does **not** override this — a live server holding the database is a knowable answer, and writing anyway tears the file. Stop the server. |
+| **Cannot tell** | Refuses, naming the underlying error. `--force` overrides this one, with warnings. |
+
+"Cannot tell" is mostly one situation: a database corrupt enough that it
+cannot answer the probe — `file is not a database (26)`. `--force` says only
+that no `crewshipd` is running. `restore-snapshot` then still has to compare
+[who can get in](#old-access-does-not-come-back), and a database it cannot read
+stops it when the damage is in anything that decides about the restore, or when
+SQLite cannot list all of it. The way on is then an instance backup, see
+[Recover after damage](/guides/backup#recover-after-damage).
+
+If you suspect damage, first stop the server and everything else that has the
+database open. Then keep the database, its `-wal` file and, if there is one, its
+`-journal` file together in a safe place, before you run any command on them.
+The `-shm` file helps only with diagnosis. Do not put it next to a working copy.

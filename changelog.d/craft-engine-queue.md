@@ -1,0 +1,1 @@
+- **Document editors are made ready in one queue after a start.** Word and Sheet now come first, then Deck, PDF, Fig and CAD. An editor somebody is waiting for goes ahead of the others, and only one is prepared at a time.

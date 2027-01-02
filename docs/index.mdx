@@ -1,0 +1,103 @@
+---
+title: "Crewship Documentation"
+description: "Self-hosted runtime for AI coding agents. Per-crew Linux containers, runs entirely on your hardware, full backup by default — code, data, conversations, cost ledger."
+icon: "house"
+stability: stable
+tag: Stable
+---
+
+# Welcome to Crewship
+
+Crewship is a **self-hosted runtime for AI coding agents**. Every crew gets its own Linux container — a real machine where its agents can install services, run databases, mount volumes, and build a complete working system together. The whole environment runs on **your hardware** and is packaged into portable, encrypted backups, so nothing your agents create ever disappears. Scale your Claude Code, Codex, Gemini, OpenCode, Cursor, or Factory Droid session into a fleet of governed agents with cost budgets, approval gates, and audit logs built in.
+
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="rocket" href="/quickstart">
+    Get the runtime live on your hardware in 60 seconds, then your first crew in 5 minutes.
+  </Card>
+  <Card title="Philosophy" icon="compass" href="/philosophy">
+    Why Crewship exists, and why agents are persistent colleagues — not function calls.
+  </Card>
+  <Card title="Production Checklist" icon="circle-check" href="/production-checklist">
+    The six things a production agent system needs — and how Crewship covers all of them.
+  </Card>
+  <Card title="Architecture" icon="sitemap" href="/architecture">
+    Understand the sidecar model, container isolation, and IPC layer under the hood.
+  </Card>
+  <Card title="CLI Reference" icon="terminal" href="/cli/overview">
+    Full reference for every `crewship` command and flag.
+  </Card>
+  <Card title="API Reference" icon="code" href="/api-reference/overview">
+    REST API, WebSocket, and Webhook endpoints.
+  </Card>
+</CardGroup>
+
+## Core Concepts
+
+<CardGroup cols={3}>
+  <Card title="Crews" icon="users" href="/guides/first-crew">
+    Teams of agents with shared context, integrations, and goals.
+  </Card>
+  <Card title="Agents" icon="robot" href="/guides/first-crew">
+    Individual AI agents with roles, credentials, and a workspace they keep across runs.
+  </Card>
+  <Card title="Credentials" icon="key" href="/guides/credentials">
+    AES-256-GCM encrypted API keys with priority-based failover.
+  </Card>
+  <Card title="Skills" icon="puzzle-piece" href="/guides/skills">
+    Reusable capabilities — local imports today, marketplace coming soon.
+  </Card>
+  <Card title="Inbox" icon="inbox" href="/guides/inbox">
+    Per-user actionable feed — waitpoints, escalations, failed runs, mentions, in one Linear-Triage list.
+  </Card>
+  <Card title="Routines" icon="scroll" href="/guides/routines">
+    Declarative AI workflow recipes — cron + webhook + manual triggers, two-tier execution, HITL gates.
+  </Card>
+  <Card title="Activity" icon="activity" href="/guides/activity">
+    Workspace-wide live trace of agent runs as a single canvas with inline approvals.
+  </Card>
+  <Card title="Artifacts" icon="layer-group" href="/guides/artifacts">
+    Where agent results live: dashboards, documents and versioned projects with shared versions and comments.
+  </Card>
+</CardGroup>
+
+<Note>
+  **Artifacts** in the sidebar opens the Artifacts library. Versioned
+  projects (`artifact_projects`) and Dashboard data (`artifact_dashboard_data`) are on by
+  default, and an admin can turn them off. New Slides decks and Design are experimental and
+  off by default. A workspace flag (for example `crewship feature-flag enable artifact_slides`) or
+  the matching `CREWSHIP_*_ENABLED` server switch turns a kind on; Dashboard data and
+  Slides also need `artifact_projects`, and Design needs `node` on the server. The Design canvas also needs
+  `NEXT_PUBLIC_ARTIFACTS_DESIGN=true` when the web UI is built. Documents need
+  the [private document engine](/configuration/environment#private-document-engine). The
+  [October 29, 2026 changelog](/changelog/overview) lists every flag and switch.
+</Note>
+
+## Key Features
+
+| Feature | Description |
+|---------|-------------|
+| **Persistent agent identity** | Each agent has a role, team, credentials, memory, and work history |
+| **Team-based organization** | Group agents into crews with shared context |
+| **Credential vault** | AES-256-GCM encrypted keys with priority-based failover |
+| **Isolated execution** | Every crew runs in its own Docker container |
+| **Role-based access** | 5-tier RBAC: Owner, Admin, Manager, Member, Viewer (server-side enforcement; UI for tier assignment lands in v0.2) |
+| **Real-time logs** | JSONL streaming via WebSocket |
+| **4-tier memory with FTS5** | Agent, crew, workspace, and session memory with sub-ms SQLite FTS5 search — no embeddings, no vector DB |
+| **Devcontainer provisioning** | `devcontainer.json` + mise-based crew runtimes with shared cache images and 24 h registry-digest checks |
+| **Rate limiting & security headers** | Per-IP limits (10 req/min auth, 120 req/min API), standard response-header hardening, single-use OAuth state with 15 min expiry |
+| **Artifacts** | One library for what agents produce, with immutable versions, a shared version and anchored comments (experimental, off by default) |
+| **Backup & restore** | Portable AGE-encrypted `.tar.zst` bundles, workspace or crew scope, forward-compatible manifest, advisory locking, retention rotation |
+| **Multi-workspace** | Manage multiple organizations from a single instance |
+| **Self-hosted** | Run on your own infrastructure, keep your data |
+| **CLI adapters** | Claude Code, Codex CLI, Gemini CLI, OpenCode, Cursor CLI, Factory Droid |
+
+## Tech Stack
+
+| Layer | Technology |
+|-------|------------|
+| Backend | Go single binary (REST API + WebSocket + embedded UI) |
+| UI | Next.js 16, React 19, Tailwind CSS 4, shadcn/ui |
+| Auth | NextAuth.js v5 (Auth.js) compatible, JWE tokens |
+| Database | SQLite (PostgreSQL on the v0.2 roadmap) |
+| Containers | Docker, Apple Containers (macOS 26+); Kubernetes on the v0.2 roadmap |
+| Agent runtime | CLI adapters in isolated containers with sidecar proxy |

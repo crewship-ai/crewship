@@ -1,0 +1,17 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "now",
+      "ifVersion": 0,
+      "value": {
+        "inquiries": 149,
+        "change": 18,
+        "spent": 5000,
+        "budget": 5200,
+        "each": 33.6,
+        "each_change": -3.1
+      }
+    }
+  ]
+}

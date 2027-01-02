@@ -1,0 +1,730 @@
+name: Security
+
+# CRE-122 supply chain + quality gates.
+#
+# Right-sized per event (2026-07-08 — after two advisory-DB updates in two
+# days turned every open PR red for reasons unrelated to their diffs):
+#
+#   pull_request  — gitleaks always (secrets can leak in any file); the
+#                   dependency/vuln scanners run ONLY when the PR can
+#                   actually change their result (Go code / dependency
+#                   manifests — see the `changes` router job). A docs- or
+#                   CI-only PR pays ~20s, not ~7 runner-minutes.
+#   push to main  — full battery, always. Nothing lands unscanned.
+#   schedule      — full battery daily against main, so a NEW advisory in
+#                   the govulncheck/OSV DBs is caught within a day even
+#                   with zero commits — and files/updates a tracking issue
+#                   (see scheduled-report) instead of reddening unrelated
+#                   PRs one by one.
+#
+# All checks run in parallel.
+
+on:
+  merge_group:
+    types: [checks_requested]
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    # Daily advisory sweep on main. 05:23 UTC = before the EU workday,
+    # off the on-the-hour Actions rush.
+    - cron: '23 5 * * *'
+  # Manual full run for triage.
+  workflow_dispatch: {}
+
+# PR runs supersede each other; `main` runs never do. `github.ref` is the
+# constant `refs/heads/main` on a merge, so one shared group meant each merge
+# cancelled the previous merge's scan (#1998). Keying `main` on the SHA gives
+# every commit its own group — necessary because merely turning cancellation
+# off would queue the newcomer and cancel the previously PENDING run instead.
+# See the long-form note in ci.yml.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+# Least-privilege permissions. Jobs that need more (e.g. grype's SARIF upload
+# to the GitHub Security tab) grant it explicitly at the job level.
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: "1.27.5"
+
+jobs:
+  # ── Router: which scanner inputs can this PR have changed? ──
+  # Consulted only on pull_request; on push/schedule/dispatch every
+  # downstream `if:` short-circuits on the event name and runs the full
+  # battery. dorny/paths-filter reads the PR file list via the API, so no
+  # checkout is needed and the job costs ~5s.
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      gocode: ${{ steps.filter.outputs.gocode }}
+      deps: ${{ steps.filter.outputs.deps }}
+    steps:
+      - id: filter
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: |
+            # govulncheck is call-path based: NEW Go code can newly reach a
+            # vulnerable function even with unchanged deps — so Go sources
+            # count, not just the module files.
+            gocode:
+              - ".github/workflows/security.yml"
+              - ".github/actions/**"
+              - '**/*.go'
+              - 'go.mod'
+              - 'go.sum'
+            deps:
+              - ".github/workflows/security.yml"
+              - ".github/actions/**"
+              - 'go.mod'
+              - 'go.sum'
+              - '**/package.json'
+              - '**/pnpm-lock.yaml'
+              - '**/pnpm-workspace.yaml'
+
+  # ── Secret scan: gitleaks ──
+  # Uses the gitleaks CLI binary directly (free, MIT licensed) instead of
+  # gitleaks/gitleaks-action@v2, which requires a paid license key for
+  # organization accounts. The CLI binary has no such restriction.
+  gitleaks:
+    name: Gitleaks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history so gitleaks can scan commits on push to main.
+          fetch-depth: 0
+
+      # Download the gitleaks release tarball AND the upstream SHA-256
+      # checksums file, then verify the tarball against it before extracting.
+      # This matches the supply-chain hardening applied elsewhere in this
+      # workflow (SHA-pinned actions, cosign keyless signatures on release
+      # artifacts) and protects against a retargeted release asset.
+      - name: Install gitleaks (checksum-verified)
+        run: |
+          set -euo pipefail
+          GITLEAKS_VERSION="8.29.1"
+          BASE_URL="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          # --timeout=30 + --tries=3 = fail fast on a flaking GitHub release
+          # CDN instead of hanging until the 5-minute job timeout. With one
+          # retry per attempt and a 30s connect cap, worst-case wait is ~3min
+          # and a transient blip self-heals on retry.
+          WGET_OPTS=(-q --timeout=30 --tries=3)
+          wget "${WGET_OPTS[@]}" "${BASE_URL}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+            -O /tmp/gitleaks.tar.gz
+          wget "${WGET_OPTS[@]}" "${BASE_URL}/gitleaks_${GITLEAKS_VERSION}_checksums.txt" \
+            -O /tmp/gitleaks_checksums.txt
+          # Extract just the linux_x64 row and feed it to sha256sum -c.
+          grep "gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" /tmp/gitleaks_checksums.txt \
+            | awk '{print $1 "  /tmp/gitleaks.tar.gz"}' \
+            | sha256sum -c -
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp
+          sudo mv /tmp/gitleaks /usr/local/bin/gitleaks
+          gitleaks version
+
+      - name: Verify fixture exceptions cannot hide another credential
+        env:
+          GITLEAKS_REQUIRED: "1"
+        run: >-
+          python3 scripts/ci/test_gitleaks_fingerprints.py
+          GitleaksFingerprintTests.test_exact_exception_preserves_other_values_at_the_same_path_and_line -v
+
+      - name: Run gitleaks detect
+        # Scan this checkout's full ancestry, not every remote ref fetched above.
+        # An unrelated unmerged PR can carry fixtures whose allowlist is not
+        # present here; its commits must be checked by its own workflow.
+        run: gitleaks detect --no-banner --redact --verbose --log-opts=HEAD
+
+  # ── Go vulnerability scan: govulncheck ──
+  #
+  # Known accepted vulnerabilities (as of 2026-08-18): NONE.
+  #
+  # "None" is about THIS allowlist, which is not the same set as
+  # THIRD-PARTY-NOTICES.md §Known accepted vulnerabilities. That section still
+  # documents GO-2026-5932 (x/crypto/openpgp, no upstream fix, never imported).
+  # It needs no entry here because govulncheck reports it as informational —
+  # "modules you require, but your code doesn't appear to call" — which is a
+  # COUNT with no GO-id in the default output, so the `grep -oE` below never
+  # sees it and it cannot reach `unexpected`. Verified against a real exit-3
+  # run: the eight ids parsed did not include it. An id belongs here only once
+  # it is reachable enough for govulncheck to name it.
+  #
+  # The five docker/docker advisories this list used to carry (GO-2026-4887,
+  # -4883, -5746, -5668, -5617) are gone with the module: the container
+  # provider moved to github.com/moby/moby, and `go mod why -m
+  # github.com/docker/docker` now reports it out of the graph entirely. An
+  # allowlist entry for a module we no longer require is not harmless — it
+  # would silently re-accept those IDs if docker/docker ever came back
+  # transitively, so they are removed rather than left to rot.
+  #
+  # We wrap govulncheck in a script that accepts specific CVE IDs and fails
+  # ONLY on new/unknown vulnerabilities. With the list empty, every reported
+  # vulnerability fails the gate — which is the intended resting state. Adding
+  # an entry silences that ID repo-wide and indefinitely, so do it only with a
+  # dated justification in THIRD-PARTY-NOTICES.md §Known accepted
+  # vulnerabilities.
+  govulncheck:
+    name: Go Vuln Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: changes
+    # PR: only when Go code or module files changed — an unchanged dep
+    # graph + unchanged call graph cannot produce a new finding, and the
+    # daily schedule below owns "a new advisory landed in the DB".
+    if: github.event_name != 'pull_request' || needs.changes.outputs.gocode == 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/setup-go-embed
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      # Pin to a specific govulncheck version so CI runs are reproducible.
+      # '@latest' would silently upgrade across breaking changes.
+      #
+      # Like GOLANGCI_VERSION in ci.yml, this pin is coupled to GO_VERSION and
+      # must be re-checked whenever the toolchain moves. govulncheck vendors
+      # golang.org/x/tools, and an x/tools older than the analysed standard
+      # library dies building SSA for constructs it does not know: on the Go
+      # 1.27 bump, v1.1.4 (x/tools v0.29.0) panicked with
+      # `unexpected expr: *ast.KeyValueExpr`. v1.7.0 analyses 1.27 cleanly.
+      #
+      # That panic is *not* reliably reproducible — v1.1.4 only builds SSA for
+      # packages the vulnerability database gives it candidate symbols in, so
+      # the same tree scans clean one hour and crashes the next as the DB
+      # moves underneath it. A single green local run is not evidence that
+      # this pin is compatible; the run step below is what makes it safe,
+      # since it treats any exit code other than 0 or 3 as a hard failure
+      # rather than letting a crashed scan fall through as "no findings".
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.7.0
+
+      - name: Run govulncheck (known-accepted CVEs allowlisted)
+        run: |
+          set +e
+          # Indirected so scripts/security-yml-test.sh can point the extracted
+          # allowlist block at a fixture instead of a real scan.
+          govuln_log="${govuln_log:-/tmp/govuln.log}"
+          govulncheck ./... > "$govuln_log" 2>&1
+          exit_code=$?
+          cat "$govuln_log"
+
+          # Exit 0 = clean, pass immediately.
+          if [ $exit_code -eq 0 ]; then
+            exit 0
+          fi
+
+          # Exit 3 = vulnerabilities found. Anything else (1, 2, signal, ...)
+          # means a tool/runtime/analysis error — fail loudly, do NOT silently
+          # pass by landing in the allowlist branch with no parsed IDs.
+          if [ $exit_code -ne 3 ]; then
+            echo "::error::govulncheck failed to execute (exit code ${exit_code}). See output above."
+            exit $exit_code
+          fi
+
+          # exit_code == 3: vulnerabilities were reported. Extract the GO IDs
+          # and verify every one of them is on the known-accepted list.
+          #
+          # Covered by scripts/security-yml-test.sh, which extracts everything
+          # between these markers VERBATIM and runs it against fixtures. Keep
+          # every assignment to accepted_pattern / all_vulns / unexpected inside
+          # them — one outside decides production while the suite reports green.
+          # allowlist:begin
+          # Empty = nothing is accepted; see the job header before adding an ID.
+          accepted_pattern=''
+          all_vulns=$(grep -oE 'GO-[0-9]{4}-[0-9]+' "$govuln_log" | sort -u)
+          echo ""
+          echo "=== Detected vulnerability IDs ==="
+          echo "$all_vulns"
+          echo ""
+
+          # Defensive: exit 3 without any parseable GO IDs means the output
+          # format changed or parsing is broken — we cannot safely allowlist,
+          # so fail.
+          if [ -z "$all_vulns" ]; then
+            echo "::error::govulncheck reported vulnerabilities (exit 3) but no GO-YYYY-NNNN IDs could be parsed from the output. Output format may have changed."
+            exit 1
+          fi
+
+          # An empty allowlist means nothing is accepted. Branch on that
+          # explicitly rather than interpolating nothing and asking grep to
+          # match "^()$", whose meaning depends on which grep is on PATH: GNU
+          # grep (the ubuntu-latest runner) reads the empty group as matching
+          # only the empty string, so -v keeps every ID and the result is right
+          # by luck; ugrep (what the crewship-dev workstations resolve `grep`
+          # to) rejects an empty subexpression outright, and the `|| true`
+          # below would swallow that error into an empty `unexpected` — a gate
+          # that passes every vulnerability. Neither reading should be load-
+          # bearing for whether this build goes red.
+          if [ -z "$accepted_pattern" ]; then
+            unexpected="$all_vulns"
+          else
+            unexpected=$(echo "$all_vulns" | grep -vE "^($accepted_pattern)$" || true)
+          fi
+          # allowlist:end
+          if [ -n "$unexpected" ]; then
+            echo "::error::New unexpected vulnerability detected — not in accepted list:"
+            echo "$unexpected"
+            echo ""
+            echo "If this is intentional, update .github/workflows/security.yml"
+            echo "and THIRD-PARTY-NOTICES.md §Known accepted vulnerabilities."
+            exit 1
+          fi
+
+          echo "::notice::govulncheck found only known-accepted CVEs (${accepted_pattern}). See THIRD-PARTY-NOTICES.md."
+          exit 0
+
+  # ── Source vulnerability scan: grype ──
+  grype:
+    name: Grype Source Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Not on PRs at all: grype is warn-only (fail-build: false), its
+    # dependency coverage overlaps osv-scanner + the external
+    # Dependency-Track SBOM pipeline, and its SARIF lands in the Security
+    # tab — none of which a PR author acts on pre-merge. main pushes +
+    # the daily schedule keep the Security tab current.
+    if: github.event_name != 'pull_request'
+    # SARIF upload to the GitHub Security tab requires write access to
+    # security-events. Granted only to this job (least-privilege).
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run grype on source tree
+        id: scan
+        # Pinned to a specific commit SHA so a retargeted mutable tag cannot
+        # silently inject a modified action. Tracks anchore/scan-action v7.
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          path: "."
+          fail-build: false  # warning only in Phase 1 — promote after baseline is clean
+          severity-cutoff: high
+          output-format: sarif
+
+      # anchore/scan-action@v7 writes SARIF to a random temp path (not
+      # ./results.sarif in the workspace like v6 did). Reference the output
+      # variable so the upload step finds the file.
+      - name: Upload SARIF to GitHub Security
+        # Pinned to a specific commit SHA for supply-chain hardening.
+        uses: github/codeql-action/upload-sarif@3b1a19a80ab047f35cbb237b5bd9bdc1e14f166c # v3
+        if: always()
+        with:
+          sarif_file: ${{ steps.scan.outputs.sarif }}
+        continue-on-error: true
+
+  # ── License policy: go-licenses (forbidden-license check) ──
+  license-check:
+    name: License Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: changes
+    # PR: only when dependency manifests changed — license posture cannot
+    # move without them. Full runs on main pushes + daily schedule.
+    if: github.event_name != 'pull_request' || needs.changes.outputs.deps == 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/setup-go-embed
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      # Pin to a specific go-licenses version for reproducible CI runs.
+      # Note: v2.x has a different CLI surface (different `check` / `csv`
+      # subcommand flags). This pin locks to v1.6.0, which matches the
+      # scripts/gen-notices.sh wrapper and the locally-tested behavior.
+      - name: Install go-licenses
+        run: go install github.com/google/go-licenses@v1.6.0
+
+      # modernc.org/mathutil is BSD-3-Clause but go-licenses cannot detect it
+      # due to a file-matching edge case. Verified and documented.
+      - name: Check for forbidden licenses
+        run: |
+          go-licenses check ./cmd/crewship \
+            --disallowed_types=forbidden,restricted \
+            --ignore modernc.org/mathutil
+
+  # ── OSV scan: osv-scanner ──
+  # govulncheck (above) does Go-source call-graph analysis on cmd/crewship,
+  # only failing on reachable vulnerabilities. osv-scanner is complementary —
+  # it cross-references go.sum + pnpm-lock.yaml against the full OSV.dev
+  # database (covers Go, npm, and more), failing on anything present in the
+  # dep graph regardless of reachability. Catches advisories that don't yet
+  # have a Go-specific GO-YYYY-NNNN entry, and surfaces npm chain issues
+  # govulncheck never sees. Free, OSS, run by Google.
+  #
+  # We install the binary directly rather than using the composite action —
+  # the action's scan-args input batches whitespace-separated flags as a
+  # single Docker argument and triggers "could not determine extractor
+  # suitable to this file." The CLI install is two lines and SHA-stable via
+  # `go install` against a pinned version.
+  osv-scan:
+    name: OSV Scanner
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: changes
+    # PR: dependency changes request this complementary scan. Go call
+    # analysis is enabled by default and also reads source; merge groups,
+    # main pushes and the daily schedule always run the complete scan.
+    if: github.event_name != 'pull_request' || needs.changes.outputs.deps == 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/setup-go-embed
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Install osv-scanner
+        # v2.6.0 supports Go 1.27 call analysis (upstream #3046); older
+        # x/tools panics on promoted fields in Go 1.27 struct literals.
+        run: go install github.com/google/osv-scanner/v2/cmd/osv-scanner@v2.6.0
+
+      # Phase 2: blocking on Critical/High, promoted from Phase 1 warn-only
+      # once the High baseline (deepmerge-ts GHSA-ggr8-5vv4-36mx, nanoid
+      # GHSA-2v37-7h3g-55p8 — see #2236) hit zero. Gate on Critical/High only,
+      # mirroring grype's `severity-cutoff: high` above — osv-scanner exits
+      # non-zero for ANY known vulnerability regardless of severity, and two
+      # Medium/Unknown-severity findings remain that a High-only baseline
+      # doesn't cover:
+      #   - GHSA-rgwj-5xj2-c3m3 (mysql2, via prisma's own devDependency
+      #     graph) is Medium (CVSS 3.1 ~5.8, DoS needs AC:H) and outside this
+      #     issue's stated scope.
+      #   - GO-2026-5932 (golang.org/x/crypto/openpgp) has no upstream fix at
+      #     all — every published version ships it — and is already accepted
+      #     as a known, non-reachable risk for govulncheck (see the allowlist
+      #     job above + THIRD-PARTY-NOTICES.md). It always reports "Unknown"
+      #     severity here because osv-scanner can't score it, and it is not
+      #     in this agent's remit (go.mod/go.sum belongs to the tracking
+      #     issue's Go half, #1510).
+      # Failing the build on either would turn a real, unrelated backlog item
+      # into a permanent red gate — the exact "skim past it" failure mode
+      # this promotion is meant to fix, just moved from warn-only to
+      # everyone-ignores-a-perma-red-check. A NEW Critical/High still fails
+      # the build immediately, which is the point.
+      - name: Run osv-scanner against lockfiles
+        run: |
+          set +e
+          osv-scanner \
+            --lockfile=go.mod \
+            --lockfile=pnpm-lock.yaml \
+            --lockfile=tools/pages-build/pnpm-lock.yaml \
+            > /tmp/osv.log 2>&1
+          exit_code=$?
+          cat /tmp/osv.log
+
+          if [ "$exit_code" -eq 0 ]; then
+            exit 0
+          fi
+
+          # Only exit 1 denotes findings. A panic/network/tool failure must
+          # stay red even if a low-severity summary preceded the failure.
+          if [ "$exit_code" -ne 1 ]; then
+            echo "::error::osv-scanner failed with exit $exit_code — analysis incomplete. See run log."
+            exit 1
+          fi
+
+          # Fail SAFE, not fail green: if the summary line's shape ever
+          # changes (osv-scanner upgrade, output format drift), we cannot
+          # tell Critical/High apart from Medium/Low/Unknown, so treat a
+          # non-zero exit with an unparsed summary as a hard failure rather
+          # than silently passing it through.
+          summary=$(grep -oE 'Total [0-9]+ packages? affected by [0-9]+ known vulnerabilit(y|ies) \([0-9]+ Critical, [0-9]+ High, [0-9]+ Medium, [0-9]+ Low, [0-9]+ Unknown\)' /tmp/osv.log | head -1)
+          if [ -z "$summary" ]; then
+            echo "::error::osv-scanner exited $exit_code but its summary line could not be parsed — failing safe rather than silently passing. See run log."
+            exit 1
+          fi
+
+          critical=$(echo "$summary" | grep -oE '[0-9]+ Critical' | grep -oE '[0-9]+')
+          high=$(echo "$summary" | grep -oE '[0-9]+ High' | grep -oE '[0-9]+')
+          if [ "$critical" -gt 0 ] || [ "$high" -gt 0 ]; then
+            echo "::error::osv-scanner: ${summary}. Critical/High findings block the build — see run log for the table."
+            exit 1
+          fi
+
+          echo "::warning::osv-scanner: ${summary}. No Critical/High findings, so not blocking — see run log for the table."
+          exit 0
+
+  # ── Scheduled-run alerting: file an issue instead of reddening PRs ──
+  # The daily schedule is the sentinel for "a new advisory landed in the
+  # DB with zero code changes" (it happened twice on 2026-07-07/08:
+  # goldmark GO-2026-5320, then crypto/tls GO-2026-5856 — each turned
+  # every open PR red). When a scheduled scan fails, this job files ONE
+  # tracking issue (or comments on the existing open one) so the finding
+  # has an owner and a thread, and PR authors are not the alarm channel.
+  scheduled-report:
+    name: Scheduled scan alert
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [gitleaks, govulncheck, grype, license-check, osv-scan]
+    if: always() && github.event_name == 'schedule'
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: File, update, or close the alert issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          # Marker written into every bot-filed body; the close path
+          # refuses to touch an issue that does not carry it.
+          MARKER: "<!-- crewship:scheduled-security-scan-alert -->"
+          TITLE: "Scheduled security scan failed on main"
+          # Job results, one per line, for the green gate below.
+          RESULTS: |
+            gitleaks=${{ needs.gitleaks.result }}
+            govulncheck=${{ needs.govulncheck.result }}
+            grype=${{ needs.grype.result }}
+            license-check=${{ needs.license-check.result }}
+            osv-scan=${{ needs.osv-scan.result }}
+        run: |
+          set -euo pipefail
+          # Fail SAFE, not fail green. This job runs with `if: always()`, so
+          # it also runs when the scan pipeline itself is broken and every
+          # needs-job is `skipped`. Enumerating the BAD statuses (the
+          # `=(failure|cancelled)` filter this replaces) meant any status
+          # not on that list — skipped, timed_out, or whatever GitHub adds
+          # next — read as green and CLOSED the tracking issue. Invert it:
+          # only an explicit `=success` on every single job is green.
+          # Blank lines (the block scalar's trailing newline) are dropped
+          # first, otherwise they would themselves fail the `=success` test.
+          #
+          # Extracted verbatim and exercised by scripts/security-yml-test.sh —
+          # keep the gate:begin/gate:end markers in place or that test fails
+          # loudly rather than silently covering nothing.
+          # gate:begin
+          results_clean=$(printf '%s\n' "$RESULTS" \
+            | sed 's/[[:space:]]*$//' \
+            | grep -v '^$' || true)
+          not_green=$(printf '%s\n' "$results_clean" \
+            | grep -v '^$' \
+            | grep -vE '=success$' || true)
+          # A RESULTS block with no job lines at all is a bug in this
+          # workflow, not a green run. Without this, zero reported jobs
+          # vacuously satisfies "every job reported success" and the tracking
+          # issue gets closed — the same fail-green shape as the bug above.
+          if [ -z "$results_clean" ]; then
+            not_green="(no job results were reported — the RESULTS block was empty)"
+          fi
+          # gate:end
+          # --force makes label creation idempotent across runs.
+          gh label create security-scan-alert --repo "$REPO" \
+            --color B60205 \
+            --description "Automated: scheduled security scan failed on main" \
+            --force
+          # Only ever act on an issue THIS job filed: bot author + our exact
+          # title or body marker. A human-filed issue that happens to carry
+          # the security-scan-alert label must never be closed by the bot.
+          # lookup:begin
+          existing=$(gh issue list --repo "$REPO" --label security-scan-alert \
+            --state open --json number,title,body,author \
+            --jq "[ .[]
+                    | select(.author.is_bot)
+                    | select(.title == \$ENV.TITLE
+                             or (.body // \"\" | contains(\$ENV.MARKER)))
+                  ] | .[0].number // empty")
+          # lookup:end
+
+          if [ -z "$not_green" ]; then
+            # Green state: close any open alert issue so the label only ever
+            # flags a real, current failure (same contract as the
+            # code-scanning-report job below).
+            if [ -n "$existing" ]; then
+              gh issue comment "$existing" --repo "$REPO" \
+                --body "✅ Every scheduled security scan on \`main\` reported \`success\` as of $RUN_URL. Closing."
+              gh issue close "$existing" --repo "$REPO" --reason completed
+              echo "Closed alert issue #$existing (all scans green)."
+            else
+              echo "All scheduled scans green and no alert issue — nothing to do."
+            fi
+            exit 0
+          fi
+
+          echo "Scans that did not report success:"; echo "$not_green"
+          body="$MARKER
+          Scheduled security scan on \`main\` did not complete successfully.
+
+          Jobs below did not report \`success\` — a \`skipped\` or \`cancelled\` job means the scan never ran, which is **not** a green result:
+
+          \`\`\`
+          $not_green
+          \`\`\`
+
+          Run: $RUN_URL
+
+          Typical cause: a new advisory landed in the govulncheck/OSV DB (updated ~daily) — check the run log for the GO-YYYY-NNNN id, then bump the dependency/toolchain or add a dated, justified allowlist entry (see the govulncheck job header + THIRD-PARTY-NOTICES.md). This issue auto-closes when the daily scheduled run is green again."
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$REPO" --body "$body"
+            echo "Updated existing alert issue #$existing"
+          else
+            gh issue create --repo "$REPO" \
+              --title "$TITLE" \
+              --label security-scan-alert \
+              --body "$body"
+          fi
+
+  # ── Code scanning drift sentinel ──
+  # The scanners above (govulncheck/OSV/gitleaks) own DEPENDENCY + secret
+  # drift. CodeQL (.github/workflows/codeql.yml) owns CODE-level findings
+  # (injection, taint, path traversal) and posts them to the Security tab
+  # as "Code scanning alerts" — but nothing turns a fresh CodeQL alert into
+  # an owned, threaded work item. This job closes that gap: once a day it
+  # counts the OPEN code-scanning alerts and, if any exist, files or
+  # updates ONE idempotent tracking issue (same pattern as scheduled-report
+  # above) so a newly-introduced injection/traversal sink can't silently
+  # re-accumulate the way the original 449-alert backlog did. Green (zero
+  # open) closes the loop by commenting + closing the tracking issue.
+  code-scanning-report:
+    name: Code scanning drift sentinel
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+      # Read the repository's code-scanning alerts…
+      security-events: read
+      # …and file/close the tracking issue.
+      issues: write
+    steps:
+      - name: Count open code-scanning alerts and file/close the tracking issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          MARKER: "<!-- crewship:code-scanning-alert -->"
+          TITLE: "Code scanning: open alerts on main (tracking)"
+        run: |
+          set -euo pipefail
+
+          # Pull every open alert (paginated) and summarise by rule +
+          # severity. Only an explicit 404 ("code scanning is not
+          # enabled", forks/first-run) may be treated as an empty set.
+          # Any other failure (5xx, rate limit, auth) must FAIL the job:
+          # a swallowed transient error is indistinguishable from
+          # "0 alerts" and would falsely close the tracking issue as
+          # clean while hundreds of alerts remain open.
+          api_stderr=$(mktemp)
+          if alerts_json=$(gh api --paginate \
+            "repos/${REPO}/code-scanning/alerts?state=open&per_page=100" 2>"$api_stderr"); then
+            :
+          elif grep -q "HTTP 404" "$api_stderr"; then
+            echo "Code scanning not enabled (HTTP 404) — treating as zero alerts."
+            alerts_json='[]'
+          else
+            echo "::error::code-scanning alert query failed (not a 404) — refusing to report a clean state."
+            cat "$api_stderr"
+            exit 1
+          fi
+          # --paginate concatenates JSON arrays as separate documents; slurp
+          # them back into one array before counting.
+          count=$(echo "$alerts_json" | jq -s 'add // [] | length')
+          echo "Open code-scanning alerts: ${count}"
+
+          label="code-scanning-alert"
+          gh label create "$label" --repo "$REPO" \
+            --color D93F0B \
+            --description "Automated: open CodeQL / code-scanning alerts on main" \
+            --force
+
+          # Same containment as scheduled-report: only an issue this job
+          # filed (bot author + our title/marker) is ever closed.
+          existing=$(gh issue list --repo "$REPO" --label "$label" \
+            --state open --json number,title,body,author \
+            --jq "[ .[]
+                    | select(.author.is_bot)
+                    | select(.title == \$ENV.TITLE
+                             or (.body // \"\" | contains(\$ENV.MARKER)))
+                  ] | .[0].number // empty")
+
+          if [ "$count" -eq 0 ]; then
+            # Clean state: close any open tracking issue so the label only
+            # ever flags a real, current backlog.
+            if [ -n "$existing" ]; then
+              gh issue comment "$existing" --repo "$REPO" \
+                --body "✅ Code scanning is clean — 0 open alerts as of $RUN_URL. Closing."
+              gh issue close "$existing" --repo "$REPO" \
+                --reason completed
+              echo "Closed tracking issue #$existing (zero open alerts)."
+            else
+              echo "Zero open alerts and no tracking issue — nothing to do."
+            fi
+            exit 0
+          fi
+
+          # Non-zero: build a by-rule / by-severity breakdown table. jq
+          # emits the fully-formed markdown rows so the shell only has to
+          # interpolate them into the issue body.
+          breakdown=$(echo "$alerts_json" | jq -s -r '
+            add // []
+            | group_by(.rule.id)
+            | map({
+                rule: .[0].rule.id,
+                sev: (.[0].rule.security_severity_level // .[0].rule.severity // "n/a"),
+                n: length
+              })
+            | sort_by(-.n)
+            | .[]
+            | "| \(.n) | \(.sev) | `\(.rule)` |"
+          ')
+          # Plain double-quoted assignment (same pattern as scheduled-report
+          # above) — avoids heredoc indentation pitfalls inside the YAML
+          # block scalar.
+          body="$MARKER
+          **${count}** open code-scanning (CodeQL) alert(s) on \`main\`.
+
+          | count | severity | rule |
+          |------:|----------|------|
+          ${breakdown}
+
+          Scan: $RUN_URL
+          Alerts: https://github.com/${REPO}/security/code-scanning?query=is%3Aopen
+
+          Each alert must be **fixed** or **dismissed with a reason** (false-positive / won't-fix). This issue auto-closes when the daily sweep sees 0 open alerts."
+
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$REPO" --body "$body"
+            echo "Updated tracking issue #$existing (${count} open)."
+          else
+            gh issue create --repo "$REPO" \
+              --title "$TITLE" \
+              --label "$label" \
+              --body "$body"
+            echo "Filed new tracking issue (${count} open)."
+          fi
+
+  result:
+    name: Security Result
+    if: always()
+    needs: [changes, gitleaks, govulncheck, grype, license-check, osv-scan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Require planned security checks
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          IS_PR: ${{ github.event_name == 'pull_request' }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          n = json.loads(os.environ['RESULTS'])
+          is_pr = os.environ['IS_PR'] == 'true'
+          plan = n['changes']['outputs']
+          expected = {key: 'success' for key in n}
+          if is_pr:
+              expected['grype'] = 'skipped'
+              for key, flag in [('govulncheck','gocode'), ('license-check','deps'), ('osv-scan','deps')]:
+                  assert plan.get(flag) in ('true', 'false'), 'missing security change plan'
+                  if plan[flag] == 'false': expected[key] = 'skipped'
+          errors = [f"{key}: expected {value}, got {n[key]['result']}" for key,value in expected.items() if n[key]['result'] != value]
+          for error in errors: print('::error::' + error)
+          raise SystemExit(bool(errors))
+          PY

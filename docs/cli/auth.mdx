@@ -1,0 +1,191 @@
+---
+title: "auth"
+description: "Self-service account management from the CLI — change your own password, pair another CLI."
+icon: "user-lock"
+stability: stable
+tag: Stable
+---
+
+# crewship auth
+
+Self-service account commands. Login, logout, and whoami stay top-level
+(`crewship login` / `logout` / `whoami`); `auth` hosts the newer account
+mutations.
+
+```bash
+crewship auth <subcommand>
+```
+
+Registration and password recovery are available before login. Other account changes require `crewship login`.
+
+## Subcommands
+
+| Command | Purpose |
+| --- | --- |
+| `auth signup <email> --full-name <name>` | Request an account when public registration is open. |
+| `auth forgot <email>` | Request a password reset email. |
+| `auth reset` | Use a one-time reset token and choose a new password. |
+| `auth passwd` | Change your own account password. |
+| `auth avatar-get <user-id> --output <path>` | Download a stored user avatar, atomically replacing the destination after success. |
+| `auth avatar` | Upload or clear your profile picture. |
+| `auth profile` | Update your display name. |
+
+| `auth pair` | Issue a device-code so another CLI can log in without a browser. |
+
+## Register an account
+
+Check `crewship system setup-status` for public registration, then run
+`crewship auth signup person@example.com --full-name "Alex Chen"`.
+Enter your password at the hidden prompt or supply one line on standard
+input. An HTTP 202 response confirms receipt without revealing whether
+the address was already registered. Use `crewship login` to sign in.
+
+## Recover a password
+
+Run `crewship auth forgot person@example.com` on the intended server.
+The response is the same whether or not the address is registered.
+If the server can send email, check your inbox for a reset link.
+
+Run `crewship auth reset` and enter the token from the link and the new
+password at the hidden prompts. For automation, supply those two lines
+in that order on standard input. The password must be at least eight
+characters long. Sign in again with `crewship login`.
+
+## `auth passwd`
+
+Change your password. Interactively it prompts (no echo) for the current
+password, then the new password twice. The new password must be at least
+8 characters.
+
+Passwords are **never** passed as flags — that would leak them into shell
+history and process listings. For scripting, pipe two lines on stdin: the
+current password first, the new password second.
+
+Changing your password **signs out your other active browser sessions** —
+the session you run this from stays logged in. **CLI tokens keep working**
+unless you pass `--revoke-cli-tokens`, which revokes every CLI token on your
+account, including the one the command runs with (sign in again with
+`crewship login` afterwards). The web dialog offers the same choice as
+"Also revoke all CLI tokens". It calls
+[`POST /api/v1/users/me/password`](/api-reference/auth#post-/api/v1/users/me/password).
+
+Wrong current-password guesses count toward the **same sign-in lockout as
+sign-in**, and the route sits on the per-IP auth bucket (a CLI token does not
+exempt it). After enough misses from one address or browser, the command fails
+with `API error (423): too many failed attempts…` until the lockout ends. An
+admin can lift it with `crewship admin user unlock <email>` or
+`crewship admin reset-password`.
+
+```bash
+# Interactive (recommended) — prompts for current + new, no echo:
+crewship auth passwd
+
+# Non-interactive (CI/scripts) — current on line 1, new on line 2:
+printf '%s\n%s\n' "$OLD_PW" "$NEW_PW" | crewship auth passwd
+
+# Rotate after a leak: also cut every CLI token on the account
+crewship auth passwd --revoke-cli-tokens
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--revoke-cli-tokens` | `false` | Also revoke every CLI token on your account (body field `revoke_cli_tokens`; the response reports `cli_tokens_revoked`). |
+
+Use `-f json` to read `success`, `sessions_revoked`, and `cli_tokens_revoked`
+after a password change. The counts include zero.
+
+## `auth avatar`
+
+Upload a new profile picture, or clear it back to initials. The image must
+be a **PNG, JPEG, or WebP** no larger than **2 MB**; it's served from an
+authenticated endpoint so other members see it on the roster and in chat.
+Backed by [`POST`/`DELETE /api/v1/users/me/avatar`](/api-reference/auth#post-/api/v1/users/me/avatar).
+
+```bash
+# Upload or replace:
+crewship auth avatar ./me.png
+
+# Remove, back to initials:
+crewship auth avatar --clear
+```
+
+## `auth profile`
+
+Update your display name. `--full-name` is the only editable field — the
+API accepts nothing else on this endpoint, so there is no `--email` flag
+here to promise something the server would silently ignore. Backed by
+[`PATCH /api/v1/users/me`](/api-reference/auth#patch-/api/v1/users/me).
+
+Prints the updated profile and honors the global `--format` flag (table
+by default, or `json`/`yaml`/`ndjson` for scripts).
+
+```bash
+crewship auth profile --full-name "Jane Doe"
+```
+
+Editing your display name is also available in the web UI (Settings →
+Profile).
+
+<Note>
+Editing your display name is available in the web UI (Settings → Profile),
+backed by [`PATCH /api/v1/users/me`](/api-reference/auth#patch-/api/v1/users/me).
+A CLI verb for it may follow.
+</Note>
+
+## `auth pair`
+
+Issue a device-code pairing code, and by default wait for it to be
+redeemed. This is the ISSUING side of the pairing flow — the counterpart
+to `crewship login --pair --code=…` ([`crewship login`](/cli/login)),
+which REDEEMS a code. Backed by
+[`POST /api/v1/auth/pair/start`](/api-reference/auth#post-/api/v1/auth/pair/start)
+and
+[`GET /api/v1/auth/pair/poll`](/api-reference/auth#get-/api/v1/auth/pair/poll).
+
+Guest accounts start pairing from **user menu → Connect CLI…** in their
+verified browser session, then redeem with `crewship login --pair --code=…`.
+A Guest CLI bearer cannot issue another pairing code or widen its grants.
+
+Run it on a trusted CLI that is already logged in, then paste the printed snippet
+on the second machine — no browser required on either side:
+
+```bash
+# Issue a code and wait (default) for it to be redeemed:
+crewship auth pair
+
+# Issue a code and return immediately, without waiting:
+crewship auth pair --no-wait
+
+# Tag the issuing side with an adapter hint (telemetry only):
+crewship auth pair --adapter CLAUDE_CODE
+
+# Tune how long / how often to poll while waiting:
+crewship auth pair --timeout 5m --poll-interval 3s
+```
+
+| Flag | Default | Purpose |
+| --- | --- | --- |
+| `--adapter` | _(none)_ | Adapter hint recorded with the code (`CLAUDE_CODE`, `GEMINI_CLI`, `CODEX_CLI`, `OPENCODE`, `CURSOR_CLI`, `FACTORY_DROID`). Telemetry only — the server never routes on it. |
+| `--no-wait` | `false` | Print the code and exit immediately, without polling for redemption. |
+| `--timeout` | `9m` | How long to wait for the code to be redeemed. Codes expire after 10 minutes server-side, so the default leaves a margin. |
+| `--poll-interval` | `2s` | How often to poll `GET /api/v1/auth/pair/poll` while waiting. |
+
+<Warning>
+The code **is** the credential for the redeeming side — `POST
+/api/v1/auth/pair/redeem` is intentionally unauthenticated, so anyone who
+has the code can log in as you within its 10-minute window. Treat it like
+a password: read it over a channel you trust, and let an unused code
+expire rather than posting it anywhere public.
+</Warning>
+
+Without `--no-wait`, the command polls until the code is redeemed
+(`status: consumed`, exit `0`), expires before anyone redeemed it (`status:
+expired`, non-zero exit), or the `--timeout` budget runs out while it is
+still pending (also non-zero exit — a timeout is never reported as
+success). `--format json` reports `code`, `expires_at`, `status`, `paired`,
+and `waited`, so a script can branch on `status` without parsing prose.
+
+## `crewship auth avatar-get`
+
+Downloads a user's stored avatar to `--output`. The file is replaced only after
+a complete download (at most 2 MiB); a refused request leaves it untouched.

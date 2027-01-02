@@ -1,0 +1,1 @@
+- **Stop says who goes on.** Stopping a chat ends only its own agent. The chat and `crewship chat stop` now name the agents it handed work to that are still working or waiting, each with its own Stop for managers and above. People outside a crew no longer see an image warning under every reply.

@@ -1,0 +1,1 @@
+- **A queued message stays in the chat when it starts at once.** When its place in the queue was confirmed only after it had started, the message disappeared until the chat was opened again.

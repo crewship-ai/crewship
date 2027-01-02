@@ -1,0 +1,32 @@
+---
+title: "network-wait"
+description: "Let an agent run wait for a person to approve a site the crew's network policy refused."
+icon: "hourglass"
+stability: stable
+tag: Stable
+---
+
+# `crewship network-wait`
+
+An agent runs this inside its crew container after the crew's proxy refused a
+host. Crewship records that the run waits for that site. When a person approves
+the site, Crewship continues the chat. The command works only inside an agent
+run: it uses `CREWSHIP_AGENT_TOKEN` and the local sidecar, never a human profile.
+
+```bash
+crewship network-wait --host api.example.com
+crewship network-wait --request-id <id>
+```
+
+| Flag | Meaning |
+|---|---|
+| `--host` | The refused host, for example `api.example.com`. |
+| `--request-id` | The `X-Crewship-Network-Request` ID of the refusal, instead of `--host`. |
+| `--sidecar` | Local sidecar HTTP origin, loopback only. Default `http://127.0.0.1:9119`. |
+
+The result is JSON, for example `{"status":"waiting_for_network"}`. A missing
+`CREWSHIP_AGENT_TOKEN` or a refused token exits with the authentication exit
+code; any other refusal exits with the validation code.
+
+People approve or answer requests with
+[`crewship crew network requests`](/cli/crew).

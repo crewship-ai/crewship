@@ -1,0 +1,1 @@
+- **App cards load faster and show more.** A card asks for the App's opening page instead of the whole project, and administrators see previews of Apps shared with them without leaving an audit record for each card. An App made of blocks shows its first screen with its data. New sample Apps are shared with the workspace.
