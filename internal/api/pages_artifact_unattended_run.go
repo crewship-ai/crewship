@@ -9,6 +9,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/artifactrun"
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/runauthority"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
@@ -145,7 +146,7 @@ func (h *PageHandler) lookupUnattendedRun(ctx context.Context, ws, crew, agent, 
 // reader so a check inside the access's transaction sees its snapshot: the
 // flag, the recorded run still open and unexpired, its agent and crew live,
 // the run live in the journal (started, no terminal entry), its work attempt
-// (if any) current, and the workspace policy.
+// current (there must be one if the run has no expiry), and the workspace policy.
 func (h *PageHandler) checkUnattendedArtifactRun(ctx context.Context, a *artifactRunAuthority) error {
 	if a == nil || !a.Unattended || a.HumanUserID != "" || !h.unattendedModesOn(ctx, a.WorkspaceID) || !h.artifactRunFamilyEnabled(ctx, a.WorkspaceID, "") {
 		return errUnattendedRun
@@ -174,6 +175,10 @@ WHERE u.run_id=? AND u.workspace_id=? AND u.crew_id=? AND u.agent_id=? AND u.end
 	err = q.QueryRowContext(ctx, `SELECT w.state,w.generation,at.generation,at.ended_at,w.workspace_id,coalesce(w.agent_id,''),coalesce(w.crew_id,''),w.source,w.deadline_at FROM work_attempts at JOIN work_items w ON w.id=at.work_id WHERE at.run_id=?`, a.RunID).Scan(&state, &generation, &attemptGeneration, &endedAt, &itemWS, &itemAgent, &itemCrew, &source, &deadline)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
+	}
+	if err != nil && limit.Equal(artifactrun.NoEnd) {
+		// Nothing would end this access after a crash: no time and no lease.
+		return errUnattendedRun
 	}
 	if err == nil {
 		if (source != "webhook" && source != "schedule" && source != "pipeline_step") || itemWS != a.WorkspaceID || itemAgent != a.AgentID || itemCrew != a.CrewID || !memoryRunStateIsLive(state) || generation != attemptGeneration || endedAt.Valid {
@@ -390,10 +395,27 @@ func recordUnattendedArtifactRun(ctx context.Context, db *sql.DB, logger interfa
 	}
 }
 
-// The hard run deadlines of the two api-side producers. The artifact
-// capability of such a run lives exactly as long (artifactrun.TTLFor), so it
-// never ends while the run may still be working.
-const (
-	webhookAgentRunTimeout   = 10 * time.Minute
-	scheduledAgentRunTimeout = 45 * time.Minute
-)
+// unattendedRunReserve is the time a run without a person has beside its agent's
+// limit: to wait for a free place, to prepare the agent and to confirm its end.
+const unattendedRunReserve = 15 * time.Minute
+
+// unattendedRunTimeout is the hard deadline of a webhook or scheduled run. The
+// agent's own limit ends it first; this one only catches what hangs beside the
+// agent. The artifact capability of such a run lives exactly as long
+// (artifactrun.TTLFor), so it never ends while the run may still be working.
+// An agent without a limit has none here either: 0.
+func unattendedRunTimeout(agentTimeoutSecs int) time.Duration {
+	limit := orchestrator.RunLimit(agentTimeoutSecs)
+	if limit == 0 {
+		return 0
+	}
+	return limit + unattendedRunReserve
+}
+
+// withUnattendedDeadline ends ctx at the run's hard deadline, if it has one.
+func withUnattendedDeadline(ctx context.Context, agentTimeoutSecs int) (context.Context, context.CancelFunc) {
+	if deadline := unattendedRunTimeout(agentTimeoutSecs); deadline > 0 {
+		return context.WithTimeout(ctx, deadline)
+	}
+	return context.WithCancel(ctx)
+}

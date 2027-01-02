@@ -25,6 +25,10 @@ var ErrResendUnavailable = errors.New("message cannot be sent again")
 // between must keep the wait for a later sweep instead of ending it.
 var errResendNoteMissing = fmt.Errorf("%w: not-run note not written yet", ErrResendUnavailable)
 
+// errResendUndecided is a resend whose message could not be checked for an
+// answer. A kept message is tried again on a later sweep.
+var errResendUndecided = errors.New("cannot tell whether the message was answered")
+
 // notRunSessionBusyCode is the not_run_reason of a message refused because
 // the chat's previous turn still holds its session (ErrChatSessionBusy).
 const notRunSessionBusyCode = "chat_session_busy"
@@ -44,11 +48,14 @@ const (
 	notRunAgentBusyReason      = "Your message was saved but did not run: the agent is busy with another run. Send it again once the agent is free."
 	notRunSessionBusyReason    = "Your message was saved but did not run: the agent is still finishing or recovering a previous turn in this chat. Send it again shortly."
 	notRunServerCapacityReason = "Your message was saved but did not run: the server has no free place to run agents right now (its run limit is reached). Send it again in a moment."
+	notRunCrewCapacityReason   = "Your message was saved but did not run: this crew already runs as many agents as it can at once. Send it again when one of them finishes, or ask an admin to raise the crew's memory or agent limit."
 	notRunBusyChatReason       = "Your message was saved but did not run: the agent was still answering in this chat. Send it again once it has finished."
 	notRunPendingReviewReason  = "Your message was saved but did not run: the agent's hire is awaiting operator approval. Send it again once it is approved."
 	notRunRuntimeReason        = "Your message was saved but did not run: the agent's environment could not start. Send it again."
 	notRunRestartReason        = "Your message was saved but did not run: the server was restarting. Send it again."
-	notRunProvisionReason      = "Your message was saved but did not run: the agent's environment could not be built. Send it again."
+	notRunUnavailableReason    = "Your message was saved but did not run. Send it again if it is still needed."
+	notRunStartedBeforeReason  = "Your message was already started before the server restarted, so it was not started again. Check what the agent did, then send it again if it is still needed."
+	notRunProvisionReason      = "Your message was saved but did not run: the agent's environment could not be built. Send it again once that is fixed."
 	notRunEnvironmentMissing   = "Your message was saved but did not run: this crew's environment is missing from the server. A workspace owner, admin or manager can rebuild it. Then send your message again."
 )
 
@@ -87,13 +94,24 @@ func (b *Bridge) resendNotRun(ctx context.Context, info *ChatInfo, userID, chatI
 		return conversation.Message{}, false, nil, ErrResendUnavailable
 	}
 	var note *conversation.Message
+	answered := false
 	for _, m := range msgs[at+1:] {
-		if m.Role == conversation.RoleAssistant {
-			return conversation.Message{}, false, nil, ErrResendUnavailable
-		}
+		answered = answered || m.Role == conversation.RoleAssistant
 		if m.ID == "notrun-"+id {
 			note = &m
 		}
+	}
+	if answered && note != nil && promisesAnswer(*note) {
+		// Several messages can wait for the same account, so an answer here may
+		// belong to another one. Only an answer to this message ends its promise.
+		own, unsure, err := b.answeredMessage(ctx, chatID, id, msgs[at+1:])
+		if err != nil {
+			return conversation.Message{}, false, nil, fmt.Errorf("%w: %w", errResendUndecided, err)
+		}
+		answered = own || unsure
+	}
+	if answered {
+		return conversation.Message{}, false, nil, ErrResendUnavailable
 	}
 	if note == nil {
 		return conversation.Message{}, false, nil, errResendNoteMissing
@@ -115,4 +133,13 @@ func (b *Bridge) resendNotRun(ctx context.Context, info *ChatInfo, userID, chatI
 		return msgs[at], true, originalRefs, nil
 	}
 	return msgs[at], true, nil, nil
+}
+
+// NotRunCapacityReason is the sentence kept with a message that a full server or
+// crew refused (ws.ErrServerCapacity).
+func NotRunCapacityReason(err error) string {
+	if errors.Is(err, ws.ErrCrewCapacity) {
+		return notRunCrewCapacityReason
+	}
+	return notRunServerCapacityReason
 }

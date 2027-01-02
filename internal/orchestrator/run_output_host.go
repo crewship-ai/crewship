@@ -143,6 +143,9 @@ func (o *Orchestrator) followHostHelper(ctx context.Context, req AgentRunRequest
 	reader, writer := io.Pipe()
 	go func() {
 		decoder, decodeErr := runoutput.NewLineDecoder(16*1024*1024, func(line runoutput.Line) error {
+			if line.TornJSON() {
+				return nil
+			}
 			// stderr remains available through retained raw output. It must
 			// never impersonate a structured CLI result in the live parser.
 			if line.Stream != "stdout" {
@@ -370,6 +373,15 @@ func (o *Orchestrator) ReplayRetainedRun(ctx context.Context, run RunState, proj
 	return runoutput.ReplayHost(ctx, directory, 16*1024*1024, project, complete)
 }
 
+// ReplayRetainedRunBatches is ReplayRetainedRun with up to batch lines at once.
+func (o *Orchestrator) ReplayRetainedRunBatches(ctx context.Context, run RunState, batch int, project func([]runoutput.Line) error, complete func(runoutput.Snapshot) error) (runoutput.Snapshot, error) {
+	directory, err := o.validatedHostRunDirectory(run)
+	if err != nil {
+		return runoutput.Snapshot{}, err
+	}
+	return runoutput.ReplayHostBatches(ctx, directory, 16*1024*1024, batch, project, complete)
+}
+
 // AcknowledgeRetainedRunResult is called only after downstream history and the
 // work ledger have committed. It never races a locally owned RunAgent or uses
 // leader-only forced exit as permission to release runtime occupancy.
@@ -388,7 +400,10 @@ func (o *Orchestrator) AcknowledgeRetainedRunResult(ctx context.Context, run Run
 		return errors.New("retained terminal acknowledgement mismatched source")
 	}
 	if snapshot.Result.Reason != "exited" && !o.forcedHostEndConfirmed(ctx, run, snapshot) {
-		return fmt.Errorf("%w: forced process end lacks whole-runtime absence or a stop receipt", ErrHostCaptureUnconfirmed)
+		// The work may have been settled by this proof.
+		if ended, _, err := o.RunEndedLeavingNothing(ctx, run); err != nil || !ended {
+			return fmt.Errorf("%w: forced process end lacks whole-runtime absence or a stop receipt", ErrHostCaptureUnconfirmed)
+		}
 	}
 	status := ""
 	if len(authoritativeStatus) > 1 {

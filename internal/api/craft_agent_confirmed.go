@@ -210,7 +210,7 @@ func (m *craftNativeAgentManager) makeConfirmedChange(ctx context.Context, q cra
 	run, cancel := context.WithTimeout(context.Background(), craftNativeChatRunEngineWindow)
 	defer cancel()
 	run = context.WithValue(run, craftConfirmedRunKey{}, a.RunID)
-	run = context.WithValue(run, artifactRunKey{}, a)
+	run = withArtifactRunSignIn(context.WithValue(run, artifactRunKey{}, a), a)
 	run = context.WithValue(run, ctxUser, &AuthUser{ID: a.HumanUserID})
 	run = context.WithValue(run, ctxWorkspaceID, a.WorkspaceID)
 	run = context.WithValue(run, ctxRole, role)

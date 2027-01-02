@@ -35,7 +35,7 @@ func covMissionDB(t *testing.T) *sql.DB {
 	t.Cleanup(func() { db.Close() })
 
 	schema := `
-		CREATE TABLE issue_executions (id TEXT PRIMARY KEY, mission_id TEXT, created_at TEXT, stage TEXT, routine_run_id TEXT);
+		CREATE TABLE issue_executions (id TEXT PRIMARY KEY, mission_id TEXT, created_at TEXT, stage TEXT, review_task_id TEXT, routine_run_id TEXT);
 		CREATE TABLE workspaces (id TEXT PRIMARY KEY, name TEXT, slug TEXT);
 		CREATE TABLE crews (id TEXT PRIMARY KEY, workspace_id TEXT, name TEXT, slug TEXT, escalation_config TEXT);
 		CREATE TABLE agents (id TEXT PRIMARY KEY, workspace_id TEXT, crew_id TEXT, name TEXT, slug TEXT,
@@ -55,7 +55,7 @@ func covMissionDB(t *testing.T) *sql.DB {
 			confidence REAL, needs_review INTEGER DEFAULT 0, handoff_context TEXT,
 			evaluation_status TEXT, evaluation_notes TEXT,
 			approval_required INTEGER DEFAULT 0, approval_status TEXT, approved_by TEXT, approved_at TEXT);
-		CREATE TABLE assignments (id TEXT PRIMARY KEY, workspace_id TEXT, chat_id TEXT, chat_origin_id TEXT,
+		CREATE TABLE assignments (id TEXT PRIMARY KEY, issue_execution_id TEXT, workspace_id TEXT, chat_id TEXT, chat_origin_id TEXT,
 			assigned_by_id TEXT, assigned_to_id TEXT, task TEXT, status TEXT DEFAULT 'PENDING',
 			started_at TEXT, finished_at TEXT, result_summary TEXT, error_message TEXT, outcome TEXT,
 			group_id TEXT, created_at TEXT,
@@ -64,7 +64,9 @@ func covMissionDB(t *testing.T) *sql.DB {
 			cancel_requested_at TEXT, cancel_reason TEXT,session_id TEXT);
 		CREATE TABLE chats (id TEXT PRIMARY KEY, agent_id TEXT, workspace_id TEXT,
 			title TEXT, mode TEXT, status TEXT, started_at TEXT, created_at TEXT, updated_at TEXT);
-		CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT, email TEXT);
+		CREATE TABLE users (id TEXT PRIMARY KEY, full_name TEXT, email TEXT);
+		CREATE TABLE IF NOT EXISTS workspace_members (id TEXT, workspace_id TEXT, user_id TEXT, role TEXT, access_mode TEXT);
+		CREATE TABLE IF NOT EXISTS issue_executions (id TEXT PRIMARY KEY, mission_id TEXT, created_at TEXT, stage TEXT, review_task_id TEXT, routine_run_id TEXT);
 		CREATE TABLE crew_connections (id TEXT PRIMARY KEY, from_crew_id TEXT, to_crew_id TEXT,
 			status TEXT, direction TEXT);
 		CREATE TABLE mission_comments (id TEXT PRIMARY KEY, mission_id TEXT, author_type TEXT, chat_origin_id TEXT,
@@ -94,7 +96,9 @@ func covMissionDB(t *testing.T) *sql.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.Exec(string(workDDL)); err != nil {
+	if _, err = db.Exec(string(workDDL) + `;
+		ALTER TABLE work_attempts ADD COLUMN cancel_requested_by TEXT NOT NULL DEFAULT '';
+		ALTER TABLE work_attempts ADD COLUMN run_result_json TEXT;`); err != nil {
 		t.Fatal(err)
 	}
 	return db
@@ -329,7 +333,7 @@ func TestRunMissionLoop_DispatchesLeadPlanningWhenNoTasks(t *testing.T) {
 		if !strings.Contains(req.Task, "[MISSION PLANNING REQUEST]") {
 			t.Errorf("planning prompt missing header: %.120s", req.Task)
 		}
-		if !strings.Contains(req.Task, "Description: Build the thing") {
+		if _, desc, ok := strings.Cut(req.Task, "\nDescription: <untrusted "); !ok || !strings.Contains(desc, "Build the thing") {
 			t.Errorf("planning prompt missing mission description: %.400s", req.Task)
 		}
 	case <-time.After(15 * time.Second):

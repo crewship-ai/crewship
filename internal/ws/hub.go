@@ -121,6 +121,22 @@ var ErrAgentBusy = errors.New("agent already has a live run")
 // working; readers that name the cause to a person check this first.
 var ErrServerCapacity = errors.New("no free run place on the server")
 
+// SendRefusedCode marks the error frame that answers a send_message which was
+// neither saved nor run.
+const SendRefusedCode = "send_refused"
+
+// ErrCrewCapacity refines ErrServerCapacity: the server has a place, but the
+// agent's crew already runs as many agents as it can at once.
+var ErrCrewCapacity = errors.New("no free run place in the crew")
+
+// CapacityScopeKey is set beside ServerCapacityCode to CapacityScopeCrew when
+// the crew, not the server, is full. The code stays the same, so an older client
+// settles the send as before.
+const (
+	CapacityScopeKey  = "capacity_scope"
+	CapacityScopeCrew = "crew"
+)
+
 // HeldForReconciliationCode names, on the wire, a busy refusal whose agent or
 // chat is held by a work item parked for reconciliation (HeldForReconciliation).
 const HeldForReconciliationCode = "held_for_reconciliation"
@@ -152,6 +168,8 @@ type MessageNotRun struct {
 	MessageID string
 	Code      string
 	Err       error
+	// Reason is the sentence saved for the person.
+	Reason string
 }
 
 func (e *MessageNotRun) Error() string { return e.Err.Error() }
@@ -250,6 +268,9 @@ type Hub struct {
 	// owns: one left behind by a server restart. It reports whether the turn
 	// is now stopped and settled.
 	detachedChatStopper func(ctx context.Context, userID, chatID string) (stopped bool, reason string)
+	// deferredChatStopper withdraws the person's messages of a chat that wait
+	// for something before their run starts. Set once at wiring.
+	deferredChatStopper func(userID, chatID string) (stopped bool)
 
 	// streams holds per-session replay buffers so an agent run's output can be
 	// resumed by a client that reconnects mid-generation. See session_stream.go.
@@ -1324,6 +1345,12 @@ func wsOriginAllowlisted(origin string) bool {
 // the hub accepts connections.
 func (h *Hub) SetDetachedChatStopper(f func(ctx context.Context, userID, chatID string) (stopped bool, reason string)) {
 	h.detachedChatStopper = f
+}
+
+// SetDeferredChatStopper is called once during router construction, before the
+// hub accepts connections.
+func (h *Hub) SetDeferredChatStopper(f func(userID, chatID string) (stopped bool)) {
+	h.deferredChatStopper = f
 }
 
 // SetStreamAuthenticator is called once during router construction, before the

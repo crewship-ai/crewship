@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import type { ChatTurn, TurnPart } from "@/hooks/use-chat"
 
@@ -77,6 +77,38 @@ it.each([["one’s own private chat, also begun before", true, true, true], ["a 
 })
 
 describe("V5Turn", () => {
+  it("says the answer is ready when only a background command keeps the run going", () => {
+    vi.useFakeTimers()
+    try {
+      const answer = part({ id: "x", type: "text", content: "Started it." })
+      const result = part({ id: "r", type: "result", metadata: { is_error: false } })
+      const ready = "The answer is ready. A command is still running in the background."
+      const { rerender } = render(<V5Turn {...base} turn={t({ isStreaming: true, parts: [answer, result] })} />)
+      // A run normally ends right after its result: nothing flashes by.
+      expect(screen.queryByText(ready)).toBeNull()
+      act(() => { vi.advanceTimersByTime(3000) })
+      expect(screen.getByText(ready)).toBeInTheDocument()
+      // The agent went on working.
+      rerender(<V5Turn {...base} turn={t({ isStreaming: true, parts: [answer, result, part({ id: "c", type: "tool_call", content: "Read" })] })} />)
+      expect(screen.queryByText(ready)).toBeNull()
+      rerender(<V5Turn {...base} turn={t({ isStreaming: false, parts: [answer, result] })} />)
+      expect(screen.queryByText(ready)).toBeNull()
+    } finally { vi.useRealTimers() }
+  })
+
+  it("does not call an answer ready without a result or after an error", () => {
+    vi.useFakeTimers()
+    try {
+      const answer = part({ id: "x", type: "text", content: "Half" })
+      const { rerender } = render(<V5Turn {...base} turn={t({ isStreaming: true, parts: [answer] })} />)
+      act(() => { vi.advanceTimersByTime(5000) })
+      expect(screen.queryByText(/The answer is ready/)).toBeNull()
+      rerender(<V5Turn {...base} turn={t({ isStreaming: true, parts: [answer, part({ id: "r", type: "result", metadata: { is_error: true } })] })} />)
+      act(() => { vi.advanceTimersByTime(5000) })
+      expect(screen.queryByText(/The answer is ready/)).toBeNull()
+    } finally { vi.useRealTimers() }
+  })
+
   it.each(["interrupted", "stopped", "stopping"] as const)("clears the current step on %s even with stale streaming data", state => {
     const turn = t({ isStreaming: true, parts: [part({ id: "c", type: "tool_call", content: "craft_call",
       metadata: { tool_name: "craft_call", input: { doc: "doc", tool: "insert_table" } } })] })

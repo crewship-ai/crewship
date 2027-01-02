@@ -213,6 +213,9 @@ func fanoutOne(ctx context.Context, client *cli.Client, server, wsToken, agentID
 			}
 			return text.String(), fmt.Errorf("read: %w", err)
 		}
+		if refused, ok := sendRefused(msg); ok {
+			return text.String(), refused
+		}
 		if reason, ok := cli.CloseReason(msg); ok {
 			closeReason = reason
 			continue
@@ -237,6 +240,9 @@ func fanoutOne(ctx context.Context, client *cli.Client, server, wsToken, agentID
 			// blocking until the whole `ask` gives up. Reported per agent,
 			// like every other slot error, so the other N-1 answers still
 			// print.
+			if isCrewCapacity(event.Metadata) {
+				return text.String(), fmt.Errorf("crew at capacity: %s", event.Content)
+			}
 			if isServerCapacity(event.Metadata) {
 				return text.String(), fmt.Errorf("server at capacity: %s", event.Content)
 			}

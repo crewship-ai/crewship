@@ -81,7 +81,11 @@ type Server struct {
 	deletedOrphanCursor     string
 	recoveredRuntimesMu     sync.Mutex
 	recoveredRuntimes       map[string]orchestrator.RunState
-	inheritedChats          sync.Map        // run ids of the turns an earlier process left open
+	inheritedChats          sync.Map             // run ids of the turns an earlier process left open
+	interruptedAssignments  map[string]time.Time // parked runs first seen; only the recovery loop uses it
+	interruptedHeld         repeatedError        // why some of them stay held, told once
+	heldChats               []error              // of the pass under way, guarded by retainedOutputMu
+	chatHeld                repeatedError
 	announcedParked         map[string]bool // parked turns told to open pages; only the recovery loop uses it
 	unreadableReplies       sync.Map        // run id -> since when the chat of its finished run cannot be read
 	unclosedTurnCursor      string          // the turn closeUnclosedTurns looked at last; only boot and then that loop use it

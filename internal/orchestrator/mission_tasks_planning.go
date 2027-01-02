@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/untrusted"
 	"github.com/crewship-ai/crewship/internal/work"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
@@ -172,8 +173,11 @@ func (e *MissionEngine) ApproveTask(ctx context.Context, taskID, userID string, 
 func (e *MissionEngine) dispatchLeadPlanning(ctx context.Context, ms *missionState) error {
 	// Load mission details for the planning prompt
 	var title, desc sql.NullString
-	e.db.QueryRowContext(ctx,
-		`SELECT title, description FROM missions WHERE id = ?`, ms.ID).Scan(&title, &desc)
+	if err := e.db.QueryRowContext(ctx,
+		`SELECT title, description FROM missions WHERE id = ?`, ms.ID).Scan(&title, &desc); err != nil {
+		// Without it the lead would plan an empty objective. The next tick asks again.
+		return fmt.Errorf("lead planning: read mission: %w", err)
+	}
 
 	// Resolve lead agent details and check lead_mode. agents.status rides
 	// along on the query that already runs, because this function is where
@@ -210,23 +214,26 @@ func (e *MissionEngine) dispatchLeadPlanning(ctx context.Context, ms *missionSta
 
 	// Build the planning prompt. Pre-size and use fmt.Fprintf so the three
 	// dynamic lines don't each pay a Sprintf intermediate-string allocation
-	// on top of the Builder's own growth. Output bytes are byte-identical
-	// to the previous WriteString(Sprintf(...)) shape.
+	// on top of the Builder's own growth. The title and description are
+	// somebody else's text, so they are quoted like in a worker's brief.
 	var b strings.Builder
 	b.Grow(3072)
 	b.WriteString("[MISSION PLANNING REQUEST]\n")
 	b.WriteString("You are the Lead agent for this crew. A new mission has been assigned to you WITHOUT pre-defined tasks.\n")
 	b.WriteString("Your job is to analyze the objective, break it down into concrete tasks, and assign them to your crew members.\n\n")
-	fmt.Fprintf(&b, "Mission: %s\n", title.String)
+	fmt.Fprintf(&b, assignedWork, "mission's title and description")
+	b.WriteString(e.ownIssueLine(ctx, ms.ID))
+	fmt.Fprintf(&b, "Mission: %s\n", untrusted.Wrap("mission_task", oneLine(title.String)))
 	if desc.Valid && desc.String != "" {
-		fmt.Fprintf(&b, "Description: %s\n", desc.String)
+		fmt.Fprintf(&b, "Description: %s\n", untrusted.Wrap("mission_task", desc.String))
 	}
 	fmt.Fprintf(&b, "Mission ID: %s\n\n", ms.ID)
+	b.WriteString(e.issueDiscussion(ctx, ms.ID, ms.WorkspaceID, ms.LeadAgentID, discussionMaxBytes))
 	b.WriteString("SCALING RULES — classify before planning:\n")
 	b.WriteString("  SIMPLE  (fact-finding, single op):    1 agent, 3-10 tool calls, ~5 min\n")
 	b.WriteString("  MEDIUM  (multi-step, 1-2 files):      1-2 agents, 10-15 tool calls, ~15 min\n")
 	b.WriteString("  COMPLEX (research, multi-file):        2-4 agents, 15+ tool calls, ~30 min\n")
-	b.WriteString("Match effort to complexity. Do NOT create missions for SIMPLE tasks — use /assign directly.\n\n")
+	b.WriteString("Match effort to complexity. Do NOT create missions for SIMPLE tasks — assign them directly.\n\n")
 
 	b.WriteString("INSTRUCTIONS:\n")
 	b.WriteString("1. Assess mission complexity (SIMPLE/MEDIUM/COMPLEX) first\n")
@@ -235,18 +242,13 @@ func (e *MissionEngine) dispatchLeadPlanning(ctx context.Context, ms *missionSta
 	b.WriteString("4. Assign each task to the most suitable crew member (or yourself if solo)\n")
 	b.WriteString("5. Define task dependencies (which tasks must complete before others start)\n")
 	b.WriteString("6. Create the tasks using the mission API:\n\n")
-	b.WriteString("Every call below needs your token. Add it as SIDECAR AUTH shows, never with -H.\n\n")
 	b.WriteString("Option A — Add tasks to this existing mission:\n")
-	b.WriteString("  For each task, run:\n")
-	b.WriteString("  curl -s -X POST http://localhost:9119/assign \\\n")
-	b.WriteString("    -H 'Content-Type: application/json' \\\n")
-	b.WriteString("    -d '{\"target\":\"<agent_slug>\",\"task\":\"<detailed task description>\"}'\n\n")
+	b.WriteString("  For each task, call the assign_task tool of crewship-issues (search for it if your tools load on demand). Only when you have no such tool, run:\n")
+	b.WriteString(sidecarCall + "/assign" + sidecarBody + `{"target":"<agent_slug>","task":"<detailed task description>","operation_key":"<unique key of this task>"}` + sidecarBodyEnd)
 	b.WriteString("Option B — If you prefer structured mission with dependencies:\n")
 	b.WriteString("  Create a new sub-mission with dependency DAG:\n")
-	b.WriteString("  curl -s -X POST http://localhost:9119/mission/create \\\n")
-	b.WriteString("    -H 'Content-Type: application/json' \\\n")
-	b.WriteString("    -d '{\"title\":\"...\",\"tasks\":[...]}'\n")
-	b.WriteString("  Then start it: curl -s -X POST http://localhost:9119/mission/<id>/start\n\n")
+	b.WriteString(sidecarCall + "/mission/create" + sidecarBody + `{"title":"...","tasks":[...]}` + sidecarBodyEnd)
+	b.WriteString("  Then start it:\n" + sidecarCall + "/mission/<id>/start -X POST\n\n")
 	b.WriteString("Option C — If you can handle this yourself (solo crew / simple task):\n")
 	b.WriteString("  Just do the work directly and produce the result.\n\n")
 	b.WriteString("After delegation, finish this turn. The issue engine will schedule a Lead review after the workers finish; do not poll, sleep, or promise a background continuation. Report WORK_CREATED when you delegated work.\n")

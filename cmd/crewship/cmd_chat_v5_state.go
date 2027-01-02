@@ -74,6 +74,30 @@ var interruptCauseText = map[string]string{
 	"container_stopped": "the agent's container was stopped",
 }
 
+// notRunMessagePrefix starts the id of the note under a message the server kept
+// but did not run (internal/chatbridge).
+const notRunMessagePrefix = "notrun-"
+
+// describeFailedRun is the sentence for a run that ended with an error. The
+// chat's run state calls it completed, because nothing is in progress.
+func describeFailedRun(run failedRun) string {
+	out := "The last run failed"
+	if run.Status == "TIMEOUT" {
+		out = "The last run reached its time limit"
+	}
+	out += " (run " + run.ID + ")."
+	if run.Error != nil && *run.Error != "" {
+		out += " " + *run.Error
+	}
+	return out
+}
+
+type failedRun struct {
+	ID     string  `json:"id" yaml:"id"`
+	Status string  `json:"status" yaml:"status"`
+	Error  *string `json:"error_message" yaml:"error_message"`
+}
+
 // describeChatRunState is the human sentence for a run state.
 func describeChatRunState(chatID string, st *chatRunState) string {
 	if st == nil {
@@ -99,6 +123,9 @@ func describeChatRunState(chatID string, st *chatRunState) string {
 	case "running":
 		b.WriteString("An agent run is in progress")
 	case "completed":
+		if strings.HasPrefix(st.LastMessageID, notRunMessagePrefix) {
+			return "The last message was saved but did not run. Read why with `crewship chat " + chatID + "`."
+		}
 		b.WriteString("The last run finished")
 	case "stopped", "interrupted":
 		if st.Status == "stopped" {
@@ -167,6 +194,14 @@ Examples:
 		if !f.RoutesToHuman() {
 			return f.Machine(view)
 		}
+		if st := view.RunState; st != nil && st.Status == "completed" && st.RunID != "" && !strings.HasPrefix(st.LastMessageID, notRunMessagePrefix) {
+			var run failedRun
+			// Best effort: without the run record the state alone is shown.
+			if err := getJSON(client, "/api/v1/runs/"+url.PathEscape(st.RunID), &run); err == nil && (run.Status == "FAILED" || run.Status == "TIMEOUT") {
+				fmt.Println(sanitizeTerminal(describeFailedRun(run)))
+				return nil
+			}
+		}
 		fmt.Println(sanitizeTerminal(describeChatRunState(chatID, view.RunState)))
 		return nil
 	},
@@ -210,6 +245,8 @@ type chatQueueState struct {
 // chatQueueHeldText explains a queue held_reason.
 var chatQueueHeldText = map[string]string{
 	"model_credential_missing": "they run after the chat's message that waits for a model credential",
+	"crew_capacity":            "the crew already runs as many agents as it can at once; they start when one of them finishes",
+	"server_capacity":          "the server has no free place to run agents; they start when one frees",
 }
 
 // chatQueueNotRunText explains why a paused item did not start

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/artifactrun"
 	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/database/accessreads"
@@ -18,6 +19,10 @@ import (
 func captureArtifactChatPrincipal(r *http.Request, db *sql.DB, run, ws, agent, crew, chat, message string, receipt *chataudience.Receipt) error {
 	return captureArtifactChatPrincipalQuery(r, db, run, ws, agent, crew, chat, message, receipt)
 }
+
+// artifactRunBound is how long a run without a work item keeps its person's
+// access. A run with one has no fixed end (artifactrun.AccessEnd).
+const artifactRunBound = time.Hour
 
 type artifactPrincipalQueryer interface {
 	pageAuthQueryer
@@ -48,7 +53,19 @@ func captureArtifactChatPrincipalContextQuery(ctx context.Context, db artifactPr
 	if n != 1 {
 		return errors.New("human message missing")
 	}
-	_, err = db.ExecContext(ctx, `INSERT INTO artifact_run_principals(run_id,workspace_id,agent_id,crew_id,human_user_id,chat_id,message_id,member_id,member_revision,chat_generation,chat_revision,expires_at,user_authority_revision,source_credential_kind,source_credential_id,source_credential_expires_at,source_credential_binding) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(run_id) DO NOTHING`, run, ws, agent, crew, receipt.UserID, chat, message, receipt.MemberID, receipt.MemberRevision, receipt.ChatGeneration, receipt.ChatRevision, tsformat.Format(time.Now().UTC().Add(time.Hour)), receipt.UserAuthorityRevision, receipt.SourceCredentialKind, receipt.SourceCredentialID, receipt.SourceCredentialExpiresAt, receipt.SourceCredentialBinding)
+	if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM artifact_run_principals WHERE run_id=?`, run).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		if err = sessionStartsRun(ctx, db, receipt); err != nil {
+			return err
+		}
+	}
+	end, err := artifactrun.AccessEnd(ctx, db, run, time.Now().UTC(), artifactRunBound)
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `INSERT INTO artifact_run_principals(run_id,workspace_id,agent_id,crew_id,human_user_id,chat_id,message_id,member_id,member_revision,chat_generation,chat_revision,expires_at,user_authority_revision,source_credential_kind,source_credential_id,source_credential_expires_at,source_credential_binding) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(run_id) DO NOTHING`, run, ws, agent, crew, receipt.UserID, chat, message, receipt.MemberID, receipt.MemberRevision, receipt.ChatGeneration, receipt.ChatRevision, tsformat.Format(end), receipt.UserAuthorityRevision, receipt.SourceCredentialKind, receipt.SourceCredentialID, receipt.SourceCredentialExpiresAt, receipt.SourceCredentialBinding)
 	if err != nil {
 		return err
 	}
@@ -175,6 +192,10 @@ func (h *PageHandler) checkArtifactRunPrincipal(ctx context.Context, a *artifact
 	err = q.QueryRowContext(ctx, `SELECT w.state,w.generation,at.generation,at.ended_at,w.workspace_id,w.agent_id,w.crew_id,w.source,w.authorized_by_user_id,w.deadline_at FROM work_attempts at JOIN work_items w ON w.id=at.work_id WHERE at.run_id=?`, a.RunID).Scan(&state, &generation, &attemptGeneration, &endedAt, &itemWS, &itemAgent, &itemCrew, &source, &ledgerHuman, &deadline)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
+	}
+	if err != nil && limit.Equal(artifactrun.NoEnd) && !confirmed {
+		// Without its work item nothing would end this access after a crash.
+		return errors.New("artifact work attempt is not current")
 	}
 	if err == nil && deadline.Valid && !confirmed {
 		limit, e := time.Parse(time.RFC3339Nano, deadline.String)

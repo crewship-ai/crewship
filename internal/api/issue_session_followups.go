@@ -31,6 +31,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -144,6 +145,7 @@ type pendingFollowUp struct {
 	AuthorName string
 	Body       string
 	Priority   string // §11.5 delivery priority: correction sorts ahead of normal (B3b, #2350)
+	Stopped    bool   // the issue was cancelled or closed as a duplicate after the comment was written
 }
 
 // dispatchQueuedFollowUpsForSession looks for deliveries left 'pending'
@@ -227,6 +229,16 @@ func (h *AssignmentHandler) dispatchQueuedFollowUpsForSession(ctx context.Contex
 	// run to finish on this session to fold in — the same "never consumed
 	// before read" property this whole mechanism exists to hold.
 	var firstDispatchError error
+	// A stop ends what was asked for before it, also what still waited. A
+	// comment written on the closed issue afterwards is a new request.
+	pending, stopped := splitStoppedFollowUps(pending)
+	for _, group := range groupFollowUpsByAuthority(stopped) {
+		h.logger.Info("dispatch queued follow-ups: the issue was stopped after these comments, deliveries recorded as refused",
+			"mission_id", missionID, "agent_id", agentID, "count", len(group))
+		if err := h.refuseQueuedFollowUps(ctx, workspaceID, missionID, identifier, agentID, group, followUpStoppedReason); err != nil && firstDispatchError == nil {
+			firstDispatchError = err
+		}
+	}
 	for _, pending := range groupFollowUpsByAuthority(pending) {
 		groupCtx := runauthority.WithOriginID(ctx, pending[0].OriginID)
 		body, includedIDs := followUpDigestBody(pending)
@@ -240,6 +252,7 @@ func (h *AssignmentHandler) dispatchQueuedFollowUpsForSession(ctx context.Contex
 			// Every digest contains only one origin/author group and binds its
 			// first persisted comment as authority; the remaining groups stay pending.
 			CommentID:     pending[0].CommentID,
+			CommentIDs:    followUpCommentIDs(pending, includedIDs),
 			CommentBody:   body,
 			AuthorType:    pending[0].AuthorType,
 			AuthorID:      pending[0].AuthorID,
@@ -310,7 +323,9 @@ func pendingFollowUpsFor(ctx context.Context, db *sql.DB, missionID, agentID str
 		         ELSE ''
 		       END,
 		       COALESCE(c.body, ''),
-		       COALESCE(m.priority, 'normal'),COALESCE(c.id,''),COALESCE(c.author_id,''),COALESCE(c.chat_origin_id,'')
+		       COALESCE(m.priority, 'normal'),COALESCE(c.id,''),COALESCE(c.author_id,''),COALESCE(c.chat_origin_id,''),
+		       EXISTS(SELECT 1 FROM missions i WHERE i.id = m.mission_id AND i.status IN ('CANCELLED', 'DUPLICATE')
+		              AND julianday(c.created_at) < julianday(i.completed_at))
 		  FROM mission_comment_mentions m
 		  LEFT JOIN mission_comments c ON c.id = m.comment_id
 		 WHERE m.mission_id = ? AND m.agent_id = ? AND m.state = 'pending'
@@ -329,7 +344,7 @@ func pendingFollowUpsFor(ctx context.Context, db *sql.DB, missionID, agentID str
 	for rows.Next() {
 		var p pendingFollowUp
 		var authorName sql.NullString
-		if err := rows.Scan(&p.DeliveryID, &p.AuthorType, &authorName, &p.Body, &p.Priority, &p.CommentID, &p.AuthorID, &p.OriginID); err != nil {
+		if err := rows.Scan(&p.DeliveryID, &p.AuthorType, &authorName, &p.Body, &p.Priority, &p.CommentID, &p.AuthorID, &p.OriginID, &p.Stopped); err != nil {
 			return nil, err
 		}
 		p.AuthorName = authorName.String
@@ -444,6 +459,30 @@ func followUpDigestBody(pending []pendingFollowUp) (body string, includedIDs []s
 		b.WriteString(e)
 	}
 	return b.String(), includedIDs
+}
+
+const followUpStoppedReason = "The issue was cancelled or closed as a duplicate after this comment was written."
+
+func splitStoppedFollowUps(all []pendingFollowUp) (live, stopped []pendingFollowUp) {
+	for _, p := range all {
+		if p.Stopped {
+			stopped = append(stopped, p)
+		} else {
+			live = append(live, p)
+		}
+	}
+	return live, stopped
+}
+
+// followUpCommentIDs names every comment whose text is in the digest.
+func followUpCommentIDs(pending []pendingFollowUp, included []string) []string {
+	var ids []string
+	for _, p := range pending {
+		if slices.Contains(included, p.DeliveryID) {
+			ids = append(ids, p.CommentID)
+		}
+	}
+	return ids
 }
 
 // Distinct origins/authors cannot share a run: doing so would grant one

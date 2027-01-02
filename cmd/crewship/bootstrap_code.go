@@ -68,3 +68,14 @@ func bootstrapCodeForServer(server, path string) (string, error) {
 	}
 	return parseBootstrapCode(raw)
 }
+
+// setupCodeRefused explains a server that did not accept the first-admin code.
+// It names where the code is, never the code.
+func setupCodeRefused(sent bool) string {
+	what := "the one-time setup code is missing"
+	if sent {
+		what = "the one-time setup code is not the server's current one"
+	}
+	return what + `. The server keeps it in the file bootstrap-token in its data directory, readable only by its own account. ` +
+		`For a DEB or RPM install, run this command on the server with sudo and add --setup-token-file /var/lib/crewship/bootstrap-token`
+}

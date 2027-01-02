@@ -657,10 +657,10 @@ func (h *OnboardingProposalHandler) deployStoredOnboardingProposal(ctx context.C
 	crewID := generateCUID()
 	now := time.Now().UTC().Format(time.RFC3339)
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO crews (id, workspace_id, name, slug, icon, color, network_mode, mise_config, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?)`,
+		INSERT INTO crews (id, workspace_id, name, slug, icon, color, network_mode, mise_config, issue_prefix, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?, ?)`,
 		crewID, wsID, payload.CrewName, payload.CrewSlug, payload.CrewIcon, payload.CrewColor,
-		database.DefaultCrewNetworkMode, payload.MiseConfig, now, now); err != nil {
+		database.DefaultCrewNetworkMode, payload.MiseConfig, newCrewIssuePrefix(payload.CrewSlug), now, now); err != nil {
 		return nil, payload, "", fmt.Errorf("create proposal crew: %w", err)
 	}
 	if err := addCrewCreatorTx(ctx, tx, wsID, crewID, creatorID, now); err != nil {
@@ -678,7 +678,7 @@ func (h *OnboardingProposalHandler) deployStoredOnboardingProposal(ctx context.C
 			INSERT INTO agents (id, workspace_id, crew_id, name, slug, role_title, agent_role,
 				cli_adapter, llm_provider, llm_model, tool_profile, system_prompt_legacy,
 				timeout_seconds, memory_enabled, webhook_secret, avatar_seed, created_by_user_id, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1800, 1, ?, ?, NULLIF(?, ''), ?, ?)`,
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?, NULLIF(?, ''), ?, ?)`,
 			agentID, wsID, crewID, agent.Name, agent.Slug, agent.RoleTitle, agent.AgentRole,
 			agent.CLIAdapter, agent.LLMProvider, agent.LLMModel, agent.ToolProfile,
 			agent.SystemPrompt, storedSecret, avatarstyle.Seed(nil, agent.Slug), creatorID, now, now); err != nil {

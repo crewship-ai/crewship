@@ -2,8 +2,9 @@ package logcollector
 
 import (
 	"bufio"
-	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,17 +22,25 @@ func NewReader(basePath string) *Reader {
 	return &Reader{basePath: basePath}
 }
 
-// ReadAgentLogs returns log entries for the given crew and agent, with optional
-// pagination via offset and limit (0 means no limit).
+// ReadAgentLogs returns log entries for the given crew and agent from the
+// beginning of the log, with optional pagination via offset and limit (0 means
+// no limit). ReadAgentLogsTail returns the newest ones.
 func (r *Reader) ReadAgentLogs(crewID, agentID string, offset, limit int) ([]LogEntry, error) {
+	path, err := r.logPath(crewID, agentID)
+	if err != nil {
+		return nil, err
+	}
+	return readJSONL(path, offset, limit)
+}
+
+func (r *Reader) logPath(crewID, agentID string) (string, error) {
 	if err := validatePathSegment(crewID); err != nil {
-		return nil, fmt.Errorf("invalid crew ID: %w", err)
+		return "", fmt.Errorf("invalid crew ID: %w", err)
 	}
 	if err := validatePathSegment(agentID); err != nil {
-		return nil, fmt.Errorf("invalid agent ID: %w", err)
+		return "", fmt.Errorf("invalid agent ID: %w", err)
 	}
-	path := filepath.Join(r.basePath, "crews", crewID, "agents", agentID, "current.jsonl")
-	return readJSONL(path, offset, limit)
+	return filepath.Join(r.basePath, "crews", crewID, "agents", agentID, "current.jsonl"), nil
 }
 
 // validatePathSegment guards path inputs that get joined into the on-disk
@@ -78,31 +87,21 @@ func readJSONL(path string, offset, limit int) ([]LogEntry, error) {
 	defer f.Close()
 
 	var entries []LogEntry
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-
-	lineNum := 0
-	for scanner.Scan() {
-		lineNum++
-		if offset > 0 && lineNum <= offset {
-			continue
-		}
-
-		line := scanner.Bytes()
-		if len(line) == 0 {
-			continue
-		}
-
-		var entry LogEntry
-		if err := json.Unmarshal(line, &entry); err != nil {
-			continue
-		}
-		entries = append(entries, entry)
-
-		if limit > 0 && len(entries) >= limit {
+	r := bufio.NewReaderSize(f, 64*1024)
+	for lineNum := 1; limit <= 0 || len(entries) < limit; lineNum++ {
+		line, size, err := readLogLine(r)
+		if errors.Is(err, io.EOF) {
 			break
 		}
+		if err != nil {
+			return entries, err
+		}
+		if lineNum <= offset {
+			continue
+		}
+		if entry, ok := parseLogLine(line, size); ok {
+			entries = append(entries, entry)
+		}
 	}
-
-	return entries, scanner.Err()
+	return entries, nil
 }

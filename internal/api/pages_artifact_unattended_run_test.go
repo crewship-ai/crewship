@@ -14,9 +14,11 @@ import (
 	"github.com/crewship-ai/crewship/internal/artifactrun"
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/pipeline"
 	"github.com/crewship-ai/crewship/internal/runauthority"
 	"github.com/crewship-ai/crewship/internal/tsformat"
+	"github.com/crewship-ai/crewship/internal/work"
 )
 
 // #5317 step 5 (#5339): a run without a human (routine, webhook, scheduled)
@@ -284,6 +286,40 @@ func TestUnattendedRun_EndsWithTheRun(t *testing.T) {
 				t.Fatal("the run's capability outlived the run")
 			}
 		})
+	}
+}
+
+// A run without a time limit whose server crashed: nobody reports its end and
+// recovery may never journal one. The expired lease of its attempt ends the
+// access, and a run without an attempt has none to begin with.
+func TestUnattendedRun_WithoutALimitEndsWithItsLease(t *testing.T) {
+	g := newRunScopeRig(t)
+	g.standing(t, "ua-crash", g.f.a.AgentID, "read", g.f.rig.adminID)
+	u := g.unattended(t, "ua-run-crash", g.f.a.AgentID, artifactrun.TriggerWebhook)
+	mustExec(t, g.f.rig.db, `DROP TRIGGER artifact_unattended_runs_immutable`)
+	mustExec(t, g.f.rig.db, `UPDATE artifact_unattended_runs SET expires_at='9999-12-31T00:00:00.000Z' WHERE run_id=?`, u.runID)
+	read := func() int { return u.tool(g, "artifact_versions", "ua-crash", `{}`).Code }
+	if code := read(); code == 200 {
+		t.Fatal("a run with no time limit and no work attempt was admitted")
+	}
+	// Accepted after the webhook's key was issued, or the key would not count.
+	accepted := tsformat.Format(time.Now())
+	mustExec(t, g.f.rig.db, `INSERT INTO work_items(id,workspace_id,source,agent_id,crew_id,state,generation,eligible_at,created_at,updated_at)
+ VALUES('ua-work',?,'webhook',?,?,'running',1,?,?,?)`, g.f.a.WorkspaceID, u.agentID, g.f.a.CrewID, accepted, accepted, accepted)
+	mustExec(t, g.f.rig.db, `INSERT INTO work_attempts(run_id,work_id,attempt,generation,lease_owner,lease_expires_at,heartbeat_at,started_at,runtime_phase,runtime_locator)
+ VALUES(?,'ua-work',1,1,'crashed-server','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z','confirmed',?)`, u.runID, "agent-run:"+u.runID)
+	if code := read(); code != 200 {
+		t.Fatalf("baseline with a live attempt: %d", code)
+	}
+	if _, err := work.NewStore(g.f.rig.db).RecoverExpiredLeases(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var ends int
+	if err := g.f.rig.db.QueryRow(`SELECT count(*) FROM journal_entries WHERE trace_id=? AND entry_type<>'run.started' AND entry_type LIKE 'run.%'`, u.runID).Scan(&ends); err != nil || ends != 0 {
+		t.Fatalf("the journal has an end: %d %v", ends, err)
+	}
+	if code := read(); code == 200 {
+		t.Fatal("the access outlived the lease of a crashed server")
 	}
 }
 
@@ -563,9 +599,22 @@ func TestUnattendedRun_PrivateWithALiveGrantIsRefusedLikeMissing(t *testing.T) {
 
 // The api producers' capability lives as long as their hard run deadline.
 func TestUnattendedRun_ProducerTTLCoversTheRunDeadline(t *testing.T) {
-	for name, deadline := range map[string]time.Duration{"webhook": webhookAgentRunTimeout, "scheduled": scheduledAgentRunTimeout} {
-		if ttl := artifactrun.TTLFor(deadline); ttl < deadline || ttl > artifactrun.MaxTTL {
-			t.Fatalf("%s: ttl %s for a %s run", name, ttl, deadline)
+	for _, secs := range []int{0, 600, 5400, 90000} {
+		deadline := unattendedRunTimeout(secs)
+		if secs == 0 {
+			ctx, cancel := withUnattendedDeadline(t.Context(), secs)
+			_, limited := ctx.Deadline()
+			cancel()
+			if deadline != 0 || limited || artifactrun.TTLFor(deadline) != 0 {
+				t.Fatalf("an agent without a limit would be ended after %s", deadline)
+			}
+			continue
+		}
+		if limit := orchestrator.RunLimit(secs); deadline <= limit {
+			t.Fatalf("an agent with a limit of %s would be ended after %s", limit, deadline)
+		}
+		if ttl := artifactrun.TTLFor(deadline); ttl < deadline {
+			t.Fatalf("ttl %s for a %s run", ttl, deadline)
 		}
 	}
 }

@@ -16,9 +16,10 @@ func TestStrictPrivacyBackgroundLoopKeepsToolOutOfHostLog(t *testing.T) {
 	stream := pollingStream(strings.Replace(claudePoll, "poll", marker, 1))
 	o := New(covNewRunContainer(covRunOpts{stream: stream}), newMemState(), slog.New(slog.NewJSONHandler(&log, nil)))
 	err := o.RunAgent(t.Context(), covRunReq().WithStrictContentPrivacy(), nil)
-	if !errors.Is(err, ErrPrivateRunUnqualified) || !strings.Contains(log.String(), "loop guard tripped") {
-		t.Fatalf("private loop was not stopped: %v", err)
+	if err != nil {
+		t.Fatalf("a repeated call ended the private run: %v", err)
 	}
+	// A private run writes nothing of its own to the log, this note included.
 	if strings.Contains(log.String(), marker) {
 		t.Fatal("child-controlled private tool metadata reached host log")
 	}

@@ -55,6 +55,14 @@ or replayed, and still needs a resolution, because its effects remain unknown.
 A park reason, an expired lease or an operator note never confirms an end, and
 a later attempt of the same item does not inherit an earlier confirmation.
 
+Work of an assignment does not wait for a person once the end of its run is
+proven, by that confirmation, by the end of its container, or by a container in
+which neither the run nor anything it started is left. It becomes `failed`, or
+`cancelled` if its stop had been requested, and is never repeated. Its issue
+gets a comment that asks to check what was already done. An issue that was still
+waiting for this work becomes Failed, so that a person can start it again.
+Without that proof the assignment stays in `needs_reconciliation`.
+
 `cancelled` means a **confirmed** stop. Work whose process could not be
 stopped, or whose outcome is unclear, goes to `needs_reconciliation` instead —
 never to `cancelled`.

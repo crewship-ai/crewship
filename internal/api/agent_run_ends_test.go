@@ -113,3 +113,34 @@ func TestPagesLiveRunLookupPlan(t *testing.T) {
 		t.Errorf("reads a whole table:\n%s", text)
 	}
 }
+
+// A run without a time limit is live until its end is on record, also a day
+// later, and its record goes once the run has ended and another one starts.
+func TestPagesRunWithoutALimitStaysLive(t *testing.T) {
+	f := newLiveRunFixture(t)
+	mustExec(t, f.h.db, `UPDATE agents SET timeout_seconds=0 WHERE id=?`, f.agent)
+	f.step(t, "endless", "routine", "insider")
+	never := time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
+	if err := RecordAgentRunEnd(t.Context(), f.h.db, f.ws, f.agent, "endless", never); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, f.h.db, `UPDATE journal_entries SET ts=? WHERE trace_id='endless'`, tsformat.Format(time.Now().Add(-25*time.Hour)))
+	live := func() bool {
+		mustExec(t, f.h.db, `DELETE FROM page_panel_data`)
+		return f.containerCall(f.h.PushDataInternal, "health", "endless", livePushBody).Code == 200
+	}
+	if !live() {
+		t.Error("a run without a limit lost its access after a day")
+	}
+	f.end(t, "endless")
+	if live() {
+		t.Error("the run kept its access after its end")
+	}
+	if err := RecordAgentRunEnd(t.Context(), f.h.db, f.ws, f.agent, "next", never); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := f.h.db.QueryRow(`SELECT COUNT(*) FROM agent_run_ends WHERE run_id='endless'`).Scan(&left); err != nil || left != 0 {
+		t.Errorf("%d records of an ended run left, %v", left, err)
+	}
+}

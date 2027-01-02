@@ -17,6 +17,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/auth/sessions"
+	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/logcollector"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
@@ -275,7 +276,9 @@ func buildVerticalRig(t *testing.T, db *sql.DB) *verticalRig {
 	t.Helper()
 
 	userID := seedTestUser(t, db)
-	wsID := seedTestWorkspace(t, db, userID)
+	// Its own workspace id: a run holds the process-wide backup guard under it.
+	wsID := "vert-ws-" + sanitizeForID(t.Name())
+	seedVerticalWorkspace(t, db, wsID, userID)
 	// The agent id is derived from the test name because the per-agent ingress
 	// rate gate is a process-global map: two tests sharing an agent id would
 	// share its budget, and the second one would start seeing 429s that have
@@ -341,7 +344,38 @@ func (rig *verticalRig) close() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = rig.srv.Shutdown(ctx)
+		rig.awaitRunsReturned()
 	})
+}
+
+// awaitRunsReturned waits for the runs of this server. A shutdown that cannot
+// confirm the stop parks the work without waiting for the run to return, so
+// the run would go on, and hold the backup guard, after its test.
+func (rig *verticalRig) awaitRunsReturned() {
+	rig.t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		release, err := backup.DefaultGuard().BeginBackup(rig.wsID)
+		if err == nil {
+			release()
+			return
+		}
+		if time.Now().After(deadline) {
+			rig.t.Errorf("a run of this test did not return: %v", err)
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func seedVerticalWorkspace(t *testing.T, db *sql.DB, wsID, userID string) {
+	t.Helper()
+	if _, err := db.Exec(`INSERT INTO workspaces (id, name, slug) VALUES (?, 'Test', 'test')`, wsID); err != nil {
+		t.Fatalf("insert workspace: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO workspace_members (id, workspace_id, user_id, role) VALUES ('m1', ?, ?, 'OWNER')`, wsID, userID); err != nil {
+		t.Fatalf("insert member: %v", err)
+	}
 }
 
 // startDispatcher runs the production assembly.

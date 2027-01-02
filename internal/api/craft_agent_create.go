@@ -118,7 +118,8 @@ type valuelessContext struct{ context.Context }
 func (valuelessContext) Value(any) any { return nil }
 
 // craftCreateHumanContext is the context of the person a run acts for, with
-// their own original credential and nothing of the agent's request.
+// their own original credential and nothing of the agent's request but which
+// run it is.
 func craftCreateHumanContext(ctx context.Context, workspace string, source auth.OriginalCredential) context.Context {
 	user := &AuthUser{ID: source.UserID, OriginalCredential: &source}
 	if source.Kind == AuthKindSession {
@@ -129,11 +130,23 @@ func craftCreateHumanContext(ctx context.Context, workspace string, source auth.
 	out := context.WithValue(context.Context(valuelessContext{ctx}), ctxUser, user)
 	out = context.WithValue(out, ctxAuthKind, source.Kind)
 	out = context.WithValue(out, ctxWorkspaceID, workspace)
+	if run, ok := ctx.Value(artifactRunSignInKey{}).(artifactRunSignIn); ok && run.userID == source.UserID {
+		out = context.WithValue(out, artifactRunSignInKey{}, run)
+	}
 	return auth.WithOriginalCredential(out, source)
 }
 
 func craftCreateRefuse(reason string, detail any) error {
 	return craftagent.Refuse(reason, detail)
+}
+
+// craftCreateSignInEnded: the sign-in the message was sent with no longer
+// holds. The general hint lists every condition, and an agent then blames the
+// chat; only a new message helps here.
+func craftCreateSignInEnded() error {
+	refusal := craftagent.Refuse(craftagent.ReasonCreateDenied, map[string]string{"why": "sign_in"})
+	refusal.Hint = "The sign-in this message was sent with is no longer valid. Tell the person that, and ask them to send the message again: you can then make the document. Do not blame their chat or their rights."
+	return refusal
 }
 
 // craftCreateAuthority is everything a run needs to create a document of app,
@@ -153,6 +166,9 @@ func (m *craftNativeAgentManager) craftCreateAuthority(ctx context.Context, tx *
 		ctx = withChatSheetRun(ctx, a.WorkspaceID)
 	}
 	if err := pagesH.checkOriginalUserArtifactRunPrincipal(ctx, a); err != nil {
+		if originalCredentialAdmissionError(err) {
+			return none, craftCreateSignInEnded()
+		}
 		return none, craftCreateRefuse(craftagent.ReasonCreateDenied, map[string]string{"why": "no_person"})
 	}
 	if !pagesH.artifactRunInOwnPrivateChat(ctx, a) {

@@ -38,8 +38,8 @@ type detachedHold struct {
 	agentSlug           string
 	execID              string
 	requireExecTerminal bool
-	loopDetected        bool // the loop guard ended it, see LoopDetectedOrigin
 	limitReached        bool // its own time limit ended it, which is no cancellation
+	restop              bool // a protected run that has to end, and did not yet
 	startUnknown        bool // the runtime never confirmed the start, see endUnknownStart
 	settled             bool // it ruled out a late one; only the watcher uses this
 	req                 AgentRunRequest
@@ -54,6 +54,10 @@ type detachedHold struct {
 // detachedWatchCap is an alert deadline, never permission to reopen admission.
 // After the alert, polling backs off while the safety fence stays in place.
 const detachedWatchCap = 24 * time.Hour
+
+// leftoverLookMaxGap bounds the growing time between two looks for what the
+// ended agent of a held run left behind. Each look is an exec in its container.
+const leftoverLookMaxGap = 30 * time.Second
 
 // Holds are keyed by run: runs admitted concurrently before a hold appeared
 // must each retain their capacity and cleanup ownership when they detach.
@@ -92,7 +96,7 @@ func (o *Orchestrator) detachedHoldRunID(agentID string) (string, bool) {
 //
 // Probe errors keep the hold and retry: "cannot answer" is not "gone", and
 // dropping the hold on an unreachable container is the inference this whole
-// mechanism exists to refuse. Every tenth tick re-attempts a bounded stop,
+// mechanism exists to refuse. Every tenth tick, or minute, re-attempts a bounded stop,
 // because a wedged exec that ignored one signal may honour the next.
 func (o *Orchestrator) watchDetachedHold(h *detachedHold, poll time.Duration) {
 	if h.req.strictContentPrivacy {
@@ -117,6 +121,22 @@ func (o *Orchestrator) watchDetachedHold(h *detachedHold, poll time.Duration) {
 	capTimer := time.NewTimer(alertAfter)
 	defer capTimer.Stop()
 	ticks := 0
+	// The stop is asked for again every tenth look, and at least once a minute
+	// when the looks have slowed down.
+	restopEvery := 10 * poll
+	if restopEvery > time.Minute {
+		restopEvery = time.Minute
+	}
+	restopped := time.Now()
+	restopDue := func() bool {
+		if time.Since(restopped) < restopEvery-restopEvery/10 {
+			return false
+		}
+		restopped = time.Now()
+		return true
+	}
+	var nextLook time.Time
+	lookGap := poll
 	for {
 		select {
 		case <-h.done:
@@ -195,10 +215,25 @@ func (o *Orchestrator) watchDetachedHold(h *detachedHold, poll time.Duration) {
 					ended, err := RunRuntimeEnded(ctx, o.container, run)
 					terminal = err == nil && ended
 				}
+				if !terminal && run.ID == h.runID && !time.Now().Before(nextLook) {
+					// A stop may have ended the agent without confirming it, and
+					// no later one can. This is the proof its work is settled by.
+					ended, why, err := o.RunEndedLeavingNothing(ctx, run)
+					terminal = err == nil && ended
+					if why != agentStillRuns { // what it left may work for hours
+						nextLook = time.Now().Add(lookGap)
+						if lookGap *= 2; lookGap > leftoverLookMaxGap {
+							lookGap = leftoverLookMaxGap
+						}
+					}
+				}
 				cancel()
 				if terminal {
 					o.closeProtectedHostHold(h)
 					return
+				}
+				if h.restop && !o.leaving.Load() && restopDue() {
+					o.restopProtectedHold(h)
 				}
 				continue
 			}
@@ -213,10 +248,8 @@ func (o *Orchestrator) watchDetachedHold(h *detachedHold, poll time.Duration) {
 				o.closeDetachedHold(h, true)
 				return
 			case err == nil && alive:
-				if ticks%10 == 0 {
-					if o.restopDetachedHold(h) {
-						return
-					}
+				if restopDue() && o.restopDetachedHold(h) {
+					return
 				}
 			default:
 				// Unanswerable, not gone. Throttled: an unreachable
@@ -228,6 +261,18 @@ func (o *Orchestrator) watchDetachedHold(h *detachedHold, poll time.Duration) {
 				}
 			}
 		}
+	}
+}
+
+// restopProtectedHold asks again for the end of a protected run. Its output
+// says when that end is proven, see watchDetachedHold.
+func (o *Orchestrator) restopProtectedHold(h *detachedHold) {
+	ctx, cancel := context.WithTimeout(context.Background(), preflightExecTimeout)
+	defer cancel()
+	if _, err := o.StopRunAt(ctx, RunLocation{
+		ContainerID: h.containerID, AgentSlug: h.agentSlug, RunID: h.runID, Managed: h.req.managedLaunch != nil,
+	}); err != nil {
+		o.loggerForRun(h.req).Debug("protected hold: the agent did not end yet", "agent_id", h.req.AgentID, "run_id", h.runID, "error", err)
 	}
 }
 
@@ -282,13 +327,10 @@ func (o *Orchestrator) closeDetachedHoldAs(h *detachedHold, confirmedGone, cance
 		ctx, cancel := context.WithTimeout(context.Background(), preflightExecTimeout)
 		defer cancel()
 		end := map[string]any{"detached": true, "confirmed_gone": true}
-		if h.loopDetected {
-			end["reason"] = LoopDetectedOrigin
-		}
 		o.emitExecEnd(ctx, h.req, h.execID, journalCmdView{argv: []string{"<detached exec>"}}, "info",
 			fmt.Sprintf("%s: detached exec confirmed gone (%s)", h.agentSlug, time.Since(h.startedAt).Round(time.Second)),
 			h.startedAt, end)
-		o.recordDetachedConfirmedGone(h.req, h.runID, cancelled, h.loopDetected)
+		o.recordDetachedConfirmedGone(h.req, h.runID, cancelled)
 		o.detachedMu.Lock()
 		other := false
 		for _, hold := range o.detached {
@@ -324,7 +366,7 @@ func (o *Orchestrator) closeDetachedHoldAs(h *detachedHold, confirmedGone, cance
 
 // Protected captures retain terminal/outcome authority in server replay. This
 // watcher only releases resources after a natural complete stream or an
-// authoritatively absent container, and never restops on observer loss.
+// authoritatively absent container. Losing only the observer never restops it.
 func (o *Orchestrator) closeProtectedHostHold(h *detachedHold) {
 	h.once.Do(func() {
 		if h.finalize != nil {
@@ -356,8 +398,8 @@ func (o *Orchestrator) closeProtectedHostHold(h *detachedHold) {
 // run.failed, because no trustworthy exit result survived detachment (#5511).
 const DetachedConfirmedGoneOrigin = "detached_confirmed_gone"
 
-// LoopDetectedOrigin is the StopOrigin of a background run its loop guard ended
-// and whose process was proven gone only later. Nobody asked for that stop.
+// LoopDetectedOrigin is the StopOrigin of a background run that an older version
+// ended for repeating one tool call. The server still settles such records.
 const LoopDetectedOrigin = "loop_detected"
 
 // detachedPersistAttempts bounds the retries of the terminal write. The
@@ -371,20 +413,15 @@ const detachedPersistAttempts = 3
 // through the durable stop outbox. Nobody else writes it: callers that saw
 // ErrDetachedStillRunning deliberately left the run open for this owner.
 // A stopped run projects as run.cancelled with the recorded stop origin,
-// falling back to agent_stop. A run ended by its loop guard fails with
-// LoopDetectedOrigin, unless somebody asked to stop it while it was held.
-// Other runs fail with DetachedConfirmedGoneOrigin.
+// falling back to agent_stop. Other runs fail with DetachedConfirmedGoneOrigin.
 //
 // Only a still-running record changes. A concurrent terminal writer (a
 // confirmed agent stop, a caller that recorded its own outcome) keeps its
 // outcome, and no second audit row is written for it.
-func (o *Orchestrator) recordDetachedConfirmedGone(req AgentRunRequest, runID string, cancelled, loopDetected bool) {
+func (o *Orchestrator) recordDetachedConfirmedGone(req AgentRunRequest, runID string, cancelled bool) {
 	status, origin := "error", DetachedConfirmedGoneOrigin
 	if cancelled {
 		status, origin = "cancelled", "agent_stop"
-	}
-	if loopDetected {
-		origin = LoopDetectedOrigin
 	}
 	atomic, ok := o.state.(provider.AtomicStateProvider)
 	if !ok {
@@ -392,9 +429,6 @@ func (o *Orchestrator) recordDetachedConfirmedGone(req AgentRunRequest, runID st
 		// previous record update and still audit the transition.
 		ctx, cancel := context.WithTimeout(context.Background(), preflightExecTimeout)
 		defer cancel()
-		if loopDetected && !o.stopAsked(runID) {
-			status = "error"
-		}
 		o.failRun(ctx, req, runID, status)
 		return
 	}
@@ -453,15 +487,6 @@ func (o *Orchestrator) persistDetachedTerminal(atomic provider.AtomicStateProvid
 		// A stop stored after the last look was not looked for. That is not the
 		// same as nothing left, and only this write knows of every stop.
 		settledOrigin := origin
-		if origin == LoopDetectedOrigin && status == "cancelled" {
-			// The guard's own stop is no cancellation. A person's is, and the
-			// stop of a whole agent may be known in memory only.
-			if current.StopRequest == nil && !o.stopAsked(runID) {
-				settled = "error"
-			} else {
-				settledOrigin = "agent_stop"
-			}
-		}
 		if startUnknown && current.StopRequest != nil {
 			settled, settledOrigin = "cancelled", "agent_stop"
 		}

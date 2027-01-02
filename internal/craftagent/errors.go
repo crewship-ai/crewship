@@ -12,6 +12,7 @@ const (
 	// Gates.
 	ReasonFeatureOff      = "feature_off"        // the application's agent tools are off (flag or policy)
 	ReasonNotBound        = "not_bound"          // no such document for this run (never says more)
+	ReasonSignIn          = "sign_in"            // the sign-in the message was sent with no longer holds
 	ReasonConsent         = "refused_by_consent" // a write without "Allow agent edits" for this document
 	ReasonConsentStale    = "consent_stale"      // the person changed it after allowing; ask again
 	ReasonAgentPolicy     = "agent_policy"       // the workspace keeps this agent's crew out of documents
@@ -114,6 +115,7 @@ const NotBoundHint = "List the documents with craft_documents. If the one the pe
 var reasonText = map[string]reasonInfo{
 	ReasonFeatureOff:      {403, "Agent tools for this Craft application are turned off.", "Tell the person; an administrator can turn them on.", RetryNever},
 	ReasonNotBound:        {404, "No such document is available to this run.", NotBoundHint, RetryNever},
+	ReasonSignIn:          {403, "The person's sign-in changed since they sent this message, so nothing was read or changed.", "Tell the person their sign-in changed and ask them to send the message again: you can then go on with the same document. Do not ask them to share or attach it.", RetryNever},
 	ReasonConsent:         {403, "The person has not allowed agent edits to this document.", "Ask the person to attach it with Allow agent edits turned on, or to give you Edit in Share, then send the message again.", RetryAskPerson},
 	ReasonConsentStale:    {409, "The person changed the document after allowing your edits.", "Ask the person to allow your edits again.", RetryAskPerson},
 	ReasonAgentPolicy:     {403, "This workspace does not let this agent change documents.", "Tell the person.", RetryNever},

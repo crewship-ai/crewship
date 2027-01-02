@@ -87,6 +87,10 @@ func (s *Server) announceInterruptedChatReply(ctx context.Context, chatID, agent
 	message, reason := leftCommandChatMessage, "stopped_after_restart"
 	switch origin {
 	case "recovered_absence":
+		if s.replyExplained(ctx, chatID, runID) {
+			s.publishTurnEnd(chatID) // it already says why the run ended
+			return
+		}
 		message, reason = interruptedChatMessage, "server_restart"
 	case orchestrator.DetachedConfirmedGoneOrigin, orchestrator.LoopDetectedOrigin:
 		shown, _, err := s.savedReply(ctx, chatID, runID)
@@ -176,6 +180,19 @@ func (s *Server) markStoppedReply(ctx context.Context, chatID, agentID, runID st
 	if s.wsHub != nil {
 		s.wsHub.PublishRunState(chatID)
 	}
+}
+
+// replyExplained reports whether the last thing saved of the run's reply is an
+// error, the explanation an earlier server gave before the end was confirmed.
+func (s *Server) replyExplained(ctx context.Context, chatID, runID string) bool {
+	tail, err := s.convStore.ReadTail(ctx, chatID, 200)
+	explained := false
+	for _, m := range tail {
+		if m.RunID == runID && m.Role != conversation.RoleUser {
+			explained = len(m.Parts) > 0 && m.Parts[len(m.Parts)-1].Type == "error"
+		}
+	}
+	return err == nil && explained
 }
 
 func isInterrupted(metadata any) bool {

@@ -293,30 +293,34 @@ func (c *Client) costVisibleFrame(authorizer ChannelAuthorizer, msg []byte) ([]b
 // the same reader that already surfaces auth rejections (#1386); "error" is kept
 // for back-compat with existing consumers (e.g. the dashboard) that key on it.
 func (c *Client) sendError(channel, msg string) {
-	c.safeSend(errorFrame(channel, msg, ""))
+	c.safeSend(errorFrame(channel, msg))
 }
 
 // sendRefusedError is sendError for one refused send_message. It names the send
 // by the client_message_id it carried, so a client with several unconfirmed
-// messages gives back the refused one and no other. Older clients ignore it.
+// messages gives back the refused one and no other. SendRefusedCode tells it from
+// the other errors of the same channel, such as a denied subscription. Older
+// clients ignore both.
 func (c *Client) sendRefusedError(channel, msg, clientMessageID string) {
-	c.safeSend(errorFrame(channel, msg, clientMessageID))
+	payload := map[string]string{"message": msg, "error": msg, "code": SendRefusedCode}
+	if clientMessageID != "" {
+		payload["client_message_id"] = clientMessageID
+	}
+	resp, _ := json.Marshal(ServerMessage{Type: "error", Channel: channel, Payload: payload})
+	c.safeSend(resp)
 }
 
 // trySendError is sendError with a non-blocking enqueue (trySend). Hub
 // sweep/notify goroutines use it so one client's full send buffer can't
 // stall the shared loop; the frame is best-effort there.
 func (c *Client) trySendError(channel, msg string) {
-	c.trySend(errorFrame(channel, msg, ""))
+	c.trySend(errorFrame(channel, msg))
 }
 
 // errorFrame builds the unified error frame shared by sendError/trySendError.
 // See sendError for why the reason appears under both "message" and "error".
-func errorFrame(channel, msg, clientMessageID string) []byte {
+func errorFrame(channel, msg string) []byte {
 	payload := map[string]string{"message": msg, "error": msg}
-	if clientMessageID != "" {
-		payload["client_message_id"] = clientMessageID
-	}
 	resp, _ := json.Marshal(ServerMessage{
 		Type:    "error",
 		Channel: channel,
@@ -477,6 +481,12 @@ const agentBusySavedNotice = "Your message is saved. The agent is busy with anot
 // the server or its crew has no run place left (ErrServerCapacity).
 const serverCapacityNotice = "The server has no free place to run agents right now (its run limit is reached). Please try again in a moment."
 
+// crewCapacityNotice and crewCapacitySavedNotice say the same of a full crew.
+const (
+	crewCapacityNotice      = "This crew already runs as many agents as it can at once. Wait until one of them finishes, or ask an admin to raise the crew's memory or agent limit."
+	crewCapacitySavedNotice = "Your message is saved but did not run yet: this crew already runs as many agents as it can at once. Send it again when one of them finishes, or ask an admin to raise the crew's memory or agent limit."
+)
+
 // serverCapacitySavedNotice answers such a send that was saved and marked not run.
 const serverCapacitySavedNotice = "Your message is saved. The server has no free place to run agents right now, so it did not run yet. Send it again in a moment."
 
@@ -557,6 +567,30 @@ func clampMaxTurns(n int) int {
 	return n
 }
 
+// stopRegisteredRun asks this user's run in the chat to stop. ok is false when
+// there is none; taken is false when the stop could not be stored, and then the
+// run goes on. done reports how the run ended.
+func (c *Client) stopRegisteredRun(chatID string, originOnly bool) (done *cancelCompletion, ok, taken bool) {
+	key := c.userID + ":" + chatID
+	c.hub.cancelMu.Lock()
+	cancel, ok := c.hub.cancelFns[key]
+	done = c.hub.cancelDone[key]
+	stop := c.hub.runStops[key]
+	c.hub.cancelMu.Unlock()
+	if !ok || originOnly && (done == nil || done.origin != c) {
+		return nil, false, false
+	}
+	if stop != nil {
+		if err := stop.Request(); err != nil {
+			c.hub.logger.Warn("stop not taken", "session_id", chatID, "user_id", c.userID, "error", err)
+			return done, true, false
+		}
+	}
+	c.hub.logger.Info("cancelling run", "session_id", chatID, "user_id", c.userID)
+	cancel()
+	return done, true, true
+}
+
 func (c *Client) handleCancelMessage(msg ClientMessage) {
 	var payload struct {
 		ChatID     string `json:"session_id"`
@@ -568,28 +602,24 @@ func (c *Client) handleCancelMessage(msg ClientMessage) {
 		return
 	}
 
-	cancelKey := c.userID + ":" + payload.ChatID
-	c.hub.cancelMu.Lock()
-	cancel, ok := c.hub.cancelFns[cancelKey]
-	done := c.hub.cancelDone[cancelKey]
-	stop := c.hub.runStops[cancelKey]
-	if payload.OriginOnly && (done == nil || done.origin != c) {
-		ok = false
-	}
-	c.hub.cancelMu.Unlock()
-
-	if ok {
-		if stop != nil {
-			if err := stop.Request(); err != nil {
-				c.hub.logger.Warn("stop not taken", "session_id", payload.ChatID, "user_id", c.userID, "error", err)
-				if payload.RequestID != "" {
-					c.sendCancelResult(payload.ChatID, payload.RequestID, false, CancelReasonNotTaken)
-				}
-				return
+	done, ok, taken := c.stopRegisteredRun(payload.ChatID, payload.OriginOnly)
+	if !ok && !payload.OriginOnly && c.hub.deferredChatStopper != nil {
+		// A message that waited for its crew's build starts no run any more.
+		withdrew := c.hub.deferredChatStopper(c.userID, payload.ChatID)
+		// One that stopped waiting after the first look is a run by now.
+		done, ok, taken = c.stopRegisteredRun(payload.ChatID, false)
+		if !ok && withdrew {
+			if payload.RequestID != "" {
+				c.sendCancelResult(payload.ChatID, payload.RequestID, true, "")
 			}
+			return
 		}
-		c.hub.logger.Info("cancelling run", "session_id", payload.ChatID, "user_id", c.userID)
-		cancel()
+	}
+	if ok && !taken {
+		if payload.RequestID != "" {
+			c.sendCancelResult(payload.ChatID, payload.RequestID, false, CancelReasonNotTaken)
+		}
+		return
 	}
 	if !ok && !payload.OriginOnly && c.hub.detachedChatStopper != nil {
 		// No run of this process answers for the chat. A turn left behind by
@@ -1123,7 +1153,9 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 				if privateError == "" {
 					privateError = "The form could not be sent. Your answers have not been saved."
 				}
-				if errors.Is(err, ErrServerCapacity) {
+				if errors.Is(err, ErrCrewCapacity) {
+					privateError = crewCapacityNotice
+				} else if errors.Is(err, ErrServerCapacity) {
 					privateError = serverCapacityNotice
 				} else if errors.Is(err, ErrAgentBusy) {
 					privateError = agentBusyNotice
@@ -1180,6 +1212,10 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 					// tells the person the server, not the agent, is full.
 					meta["code"] = ServerCapacityCode
 					notice, savedNotice = serverCapacityNotice, serverCapacitySavedNotice
+					if errors.Is(err, ErrCrewCapacity) {
+						meta[CapacityScopeKey] = CapacityScopeCrew
+						notice, savedNotice = crewCapacityNotice, crewCapacitySavedNotice
+					}
 				}
 				var saved *MessageNotRun
 				if errors.As(err, &saved) {

@@ -2,6 +2,7 @@ package runoutput
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 )
 
@@ -13,6 +14,14 @@ type Line struct {
 	Index    uint32
 	Stream   string
 	Data     []byte
+	cut      bool // the capture ended the workload before this line was whole
+}
+
+// TornJSON reports the beginning of a structured message whose rest was never
+// captured. A parser would take it for plain text and show it to a person.
+func (l Line) TornJSON() bool {
+	data := bytes.TrimSpace(l.Data)
+	return l.cut && len(data) > 0 && data[0] == '{' && !json.Valid(data)
 }
 
 // LineDecoder reconstructs separate stdout/stderr lines from a log starting
@@ -55,7 +64,7 @@ func (d *LineDecoder) Push(record Record) (err error) {
 	}
 	var index uint32
 	emit := func(stream string, data []byte) error {
-		line := Line{Sequence: record.Sequence, Index: index, Stream: stream, Data: bytes.Clone(data)}
+		line := Line{Sequence: record.Sequence, Index: index, Stream: stream, Data: bytes.Clone(data), cut: record.Kind == "exit" && record.Reason != "exited"}
 		index++
 		return d.emit(line)
 	}

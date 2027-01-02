@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"time"
 )
 
 // hasAssignedIssues is a cheap signal, not a claim or an execution grant.
@@ -15,7 +14,7 @@ func (s *RunStore) hasAssignedIssues(ctx context.Context, workspace, crew, agent
 	if workspace == "" || crew == "" || agent == "" {
 		return false, fmt.Errorf("assigned_issues requires an author agent and crew")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, authorityCheckTimeout)
 	defer cancel()
 	var result sql.NullBool
 	err := s.db.QueryRowContext(ctx, `SELECT CASE WHEN EXISTS (

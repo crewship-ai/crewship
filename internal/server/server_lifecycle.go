@@ -144,7 +144,7 @@ func (s *Server) Start(ctx context.Context) error {
 		s.recoverOrphanedRuns(ctx)
 	}
 
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := s.runContext(ctx)
 	s.runCtx, s.runCancel = ctx, cancel
 	defer cancel()
 
@@ -166,6 +166,17 @@ func (s *Server) Start(ctx context.Context) error {
 	go s.orchestrator.Start(ctx)
 	if s.db != nil {
 		s.resumeRequestedStops(ctx)
+		s.bgWg.Add(1)
+		go func() {
+			defer s.bgWg.Done()
+			for ctx.Err() == nil {
+				s.endOverdueRuns(ctx)
+				select {
+				case <-ctx.Done():
+				case <-time.After(overdueRunInterval):
+				}
+			}
+		}()
 		s.bgWg.Add(1)
 		go func() { defer s.bgWg.Done(); s.reconcileNetworkPolicies(ctx) }()
 	}
@@ -312,7 +323,7 @@ func (s *Server) Start(ctx context.Context) error {
 			var stopWarnings stopRetryWarnings
 			ticker := time.NewTicker(30 * time.Second)
 			defer ticker.Stop()
-			var pending repeatedError
+			var pending, interrupted repeatedError
 			for tick := 0; ; tick++ {
 				if res := s.orchestrator.StopDeletedAgentRuns(ctx, "", lookup); res.Stopped > 0 || res.Pending > 0 {
 					s.logger.Info("deleted agent runs", "stopped", res.Stopped, "pending", res.Pending, "error", errors.Join(res.Errors...))
@@ -324,12 +335,18 @@ func (s *Server) Start(ctx context.Context) error {
 				if text := pending.changed(s.flushRetainedOutput(ctx)); text != "" {
 					s.logger.Warn("retained output pending projection", "error", text)
 				}
+				if text := interrupted.changed(s.closeInterruptedWork(ctx)); text != "" {
+					s.logger.Warn("close interrupted assignments", "error", text)
+				}
 				s.retryRecoveredStops(ctx, &stopWarnings, tick)
 				if err := s.announceParkedChats(ctx); err != nil {
 					s.logger.Warn("tell open chats about a parked turn", "error", err)
 				}
-				// History-only and scan-heavy: every tenth tick (5 min).
+				// Scan-heavy: every tenth tick (5 min).
 				if tick%10 == 0 {
+					if n, err := s.orchestrator.SweepDeadRunHomes(ctx); n > 0 || err != nil {
+						s.logger.Info("files of earlier runs removed", "runs", n, "error", err)
+					}
 					if n, err := s.reapDeletedAgentOrphanRuns(ctx); n > 0 || err != nil {
 						s.logger.Info("deleted agent orphan runs ended", "count", n, "error", err)
 					}
@@ -688,10 +705,23 @@ func scrubURLs(s string) string {
 	return embedderHostPortPattern.ReplaceAllString(s, "<redacted-addr>")
 }
 
+// runContext is the context of everything at work. It ends with parent, but the
+// agents and routines learn first that the server leaves: the end of their
+// context would read as a cancellation otherwise.
+func (s *Server) runContext(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, end := context.WithCancel(context.WithoutCancel(parent))
+	cancel := func() { s.LeaveRoutines(); end() }
+	release := context.AfterFunc(parent, cancel)
+	return ctx, func() { release(); cancel() }
+}
+
 // LeaveRoutines ends the routines at work without cancelling them: the next
 // server goes on with them. It must run before the context they live in ends,
 // which reads as a cancel otherwise.
 func (s *Server) LeaveRoutines() {
+	if s.orchestrator != nil {
+		s.orchestrator.LeaveRuns() // also the agents that no routine started
+	}
 	if s.apiRouter == nil || s.apiRouter.PipelinesHandler == nil {
 		return
 	}
@@ -782,6 +812,11 @@ func (s *Server) Shutdown() error {
 		s.logger.Warn("Sheet engine sessions did not close in time")
 	}
 
+	if s.apiRouter != nil {
+		if assign := s.apiRouter.Assignments(); assign != nil {
+			assign.StopWaiting()
+		}
+	}
 	var firstErr error
 	if s.managedServer != nil {
 		firstErr = s.managedServer.Shutdown(ctx)
@@ -1245,6 +1280,9 @@ func (s *Server) recoverOrphanedRuns(ctx context.Context) {
 	probeCtx, probeCancel := context.WithTimeout(ctx, 5*time.Second)
 	defer probeCancel()
 	if s.db != nil {
+		if err := s.boundUnlimitedSurvivors(ctx); err != nil {
+			s.logger.Error("bound runs without a time limit of an earlier server", "error", err)
+		}
 		if err := s.inheritOpenChats(ctx); err != nil {
 			s.logger.Error("find chat turns left open", "error", err)
 		}

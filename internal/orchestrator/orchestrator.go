@@ -55,6 +55,10 @@ type AgentRunRequest struct {
 	// CapturedExit is called only with a validated protected capture timestamp.
 	// It is not populated from model output and never grants terminal authority.
 	CapturedExit func(completedAt string)
+	// ObservedEnd is called once with the time RunAgent saw the process gone,
+	// for a run without a protected capture. Without it the run's history ends
+	// at its start.
+	ObservedEnd func(endedAt string)
 
 	// ObservedTerminalAfterStop reports that a cancelled observer raced a
 	// non-signal terminal exit. Callers may settle the actual outcome under a
@@ -168,7 +172,7 @@ type AgentRunRequest struct {
 	TimeoutSecs   int
 	// InteractiveChat identifies a user turn. Background runs can also have a ChatID.
 	InteractiveChat bool `json:"-"`
-	// MaxTurns overrides the adapter default when positive. Scheduled runs set RoutineMaxTurns.
+	// MaxTurns caps the agent's turns when positive. Routine steps set RoutineMaxTurns.
 	MaxTurns       int
 	MemoryEnabled  bool
 	MemoryRevision int64
@@ -183,6 +187,9 @@ type AgentRunRequest struct {
 	// peer-reuse decision have been applied. Adapter command builders use it to
 	// emit provider-specific routing only when the loopback proxy really exists.
 	sidecarActive bool
+	// runEnv is the environment the run receives, set by the preflight before it
+	// writes the MCP configuration.
+	runEnv []string
 	// runtimeNetworkKnown records policy from the retained container reservation.
 	// Request fields alone cannot grant Codex shell network access.
 	runtimeNetworkKnown bool
@@ -585,6 +592,9 @@ type RunState struct {
 	// StartReleased: that start is over for good, so a restart does not hold the
 	// agent for it again. How the run ended, and its stop, are told elsewhere.
 	StartReleased bool `json:"start_released,omitempty"`
+	// NoTimeLimit: the run was started without a time limit, so only evidence
+	// that it still works can tell a later server how long it counts.
+	NoTimeLimit bool `json:"no_time_limit,omitempty"`
 }
 
 type RunOutputState struct {
@@ -763,8 +773,8 @@ type Orchestrator struct {
 	// detachedWaitBudget and detachedPollInterval parameterise the
 	// detached-exec monitoring loop in RunAgent (see
 	// SetDetachedExecMonitoring). A stream that ends while ExecInspect still
-	// reports the exec alive is monitored for up to the budget before
-	// RunAgent returns ErrDetachedStillRunning.
+	// reports the exec alive is monitored until the run's own time limit, or for
+	// up to the budget when one is set.
 	detachedWaitBudget   time.Duration
 	detachedPollInterval time.Duration
 	// tmuxProbePaths overrides the pane identity file and process-table root
@@ -785,7 +795,10 @@ type Orchestrator struct {
 	sessionPublisher SessionPublisher
 	mu               sync.RWMutex
 	accepting        bool
-	crews            map[string]*crewState
+	leaving          atomic.Bool // see LeaveRuns
+	// protectedStopWait bounds one attempt to end a protected run for certain.
+	protectedStopWait time.Duration
+	crews             map[string]*crewState
 
 	// runSem bounds concurrent agent-run exec fan-outs. RunAgent acquires a
 	// token before its container.Exec fan-out (sidecar start, the mkdir/setup
@@ -813,6 +826,7 @@ type Orchestrator struct {
 	// zero-value Orchestrators (tests) work.
 	secretsHoldsMu  sync.Mutex
 	secretsHolds    map[string]int
+	runHomeSweep    runHomeSweep // run_home_sweep.go
 	secretsKeyLocks map[string]*sync.Mutex
 
 	// tmuxCache memoizes whether each container has tmux installed. Avoids a
@@ -1680,7 +1694,7 @@ func New(
 		skillInvocationSem:   make(chan struct{}, skillInvocationSemCap),
 		runSem:               make(chan struct{}, runSemCap),
 		runSemCap:            runSemCap,
-		detachedWaitBudget:   defaultDetachedWaitBudget,
+		protectedStopWait:    preflightExecTimeout,
 		detachedPollInterval: defaultDetachedPollInterval,
 		detached:             map[string]*detachedHold{},
 	}
@@ -1692,22 +1706,19 @@ func New(
 	return orch
 }
 
-// Defaults for the detached-exec monitoring loop in RunAgent. The budget only
-// bounds how long RunAgent stays synchronous past a stream that ended while
-// the exec lives on; the exec's own timeout is expected to terminate it first.
-// Tests shrink both through the exported setters.
+// Defaults for the detached-exec monitoring loop in RunAgent. The run's own
+// time limit bounds the wait past a stream that ended while the exec lives on;
+// this budget applies only where no limit does.
 const (
 	defaultDetachedWaitBudget   = 30 * time.Minute
 	defaultDetachedPollInterval = 2 * time.Second
 )
 
 // SetDetachedExecMonitoring configures the detached-exec monitoring loop.
-// Zero values restore the defaults. Exposed for tests; production keeps the
+// A zero budget waits for the run's own time limit, a zero poll restores the
+// default. Exposed for tests; production keeps the
 // defaults.
 func (o *Orchestrator) SetDetachedExecMonitoring(budget, poll time.Duration) {
-	if budget <= 0 {
-		budget = defaultDetachedWaitBudget
-	}
 	if poll <= 0 {
 		poll = defaultDetachedPollInterval
 	}

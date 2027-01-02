@@ -172,12 +172,12 @@ func (s *Server) handleAgentStart(w http.ResponseWriter, r *http.Request) {
 
 	go func() {
 		defer runtimeUse.Release()
-		timeout := time.Duration(req.TimeoutSecs) * time.Second
-		if timeout <= 0 {
-			timeout = 30 * time.Minute
+		ctx := s.runCtx
+		if limit := orchestrator.RunLimit(req.TimeoutSecs); limit > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, limit)
+			defer cancel()
 		}
-		ctx, cancel := context.WithTimeout(s.runCtx, timeout)
-		defer cancel()
 
 		var logBuf *logcollector.OutputBuffer
 		if s.logWriter != nil {
@@ -300,7 +300,15 @@ func (s *Server) handleAgentLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	entries, err := s.logReader.ReadAgentLogs(crewID, agentID, offset, limit)
+	// An offset counts from the beginning of the log, so a caller that sends
+	// one pages forward from there. Without it the newest entries are returned.
+	var entries []logcollector.LogEntry
+	var err error
+	if r.URL.Query().Has("offset") {
+		entries, err = s.logReader.ReadAgentLogs(crewID, agentID, offset, limit)
+	} else {
+		entries, err = s.logReader.ReadAgentLogsTail(crewID, agentID, limit)
+	}
 	if err != nil {
 		writeEmptyOK(w, s.logger, "read agent logs failed", err,
 			map[string]interface{}{"agent_id": agentID, "logs": []interface{}{}},

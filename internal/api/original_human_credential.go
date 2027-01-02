@@ -19,6 +19,8 @@ type originalCredentialSnapshot struct {
 	reference       auth.OriginalCredential
 	scopes          sql.NullString
 	tokenHash, tier string
+	// outlived: the session has expired, and a run it started may still finish.
+	outlived bool
 }
 
 const originalSessionQuery accessreads.Query = `SELECT s.created_at,s.expires_at,s.revoked_at,CAST(u.authority_revision AS TEXT) FROM user_sessions s JOIN users u ON u.id=s.user_id AND u.suspended_at IS NULL WHERE s.id=? AND s.user_id=?`
@@ -48,8 +50,14 @@ func loadOriginalCredential(ctx context.Context, q pageAuthQueryer, user, kind, 
 	}
 	if expires.Valid {
 		expiry, err := time.Parse(time.RFC3339Nano, expires.String)
-		if err != nil || !time.Now().Before(expiry) {
+		if err != nil {
 			return result, errContentCredentialNotCurrent
+		}
+		if !time.Now().Before(expiry) {
+			if kind != AuthKindSession || !artifactRunOutlivesSession(ctx, q, user, id) {
+				return result, errContentCredentialNotCurrent
+			}
+			result.outlived = true
 		}
 		result.reference.ExpiresAt = expiry.UTC().Format(time.RFC3339Nano)
 	}
@@ -137,12 +145,105 @@ func validateOriginalHumanCredential(ctx context.Context, q pageAuthQueryer, ori
 		}
 	}
 	originalExpiry, _ := original.Expiry()
+	if limit, ok := artifactRunSignInLimit(ctx, q, original); ok {
+		originalExpiry = limit
+	}
 	currentExpiry, _ := current.reference.Expiry()
+	if current.outlived {
+		currentExpiry = time.Time{} // the run's own limit remains
+	}
 	expiry := earlierExpiry(originalExpiry, currentExpiry)
 	if !expiry.IsZero() && !time.Now().Before(expiry) {
 		return time.Time{}, errContentCredentialNotCurrent
 	}
 	return expiry, nil
+}
+
+// artifactRunSignInKey marks the context of a call made by an authenticated
+// agent run that acts for a person. Only withArtifactRunSignIn sets it, once
+// the run is established; nothing in a request can.
+type artifactRunSignInKey struct{}
+
+type artifactRunSignIn struct{ runID, userID string }
+
+func withArtifactRunSignIn(ctx context.Context, a *artifactRunAuthority) context.Context {
+	if a == nil || a.Unattended || a.RunID == "" || a.HumanUserID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, artifactRunSignInKey{}, artifactRunSignIn{runID: a.RunID, userID: a.HumanUserID})
+}
+
+// sessionSignIn is the same where no run is recorded yet: exactly this
+// credential of this person, for as long as its session lasts. Only server code
+// that holds the person's recorded credential sets it.
+type sessionSignInKey struct{}
+
+func withSessionSignIn(ctx context.Context, source auth.OriginalCredential) context.Context {
+	if source.Kind != AuthKindSession {
+		return ctx
+	}
+	return context.WithValue(ctx, sessionSignInKey{}, source)
+}
+
+// artifactRunSignInLimit is how long the session that started the marked run
+// serves it: the run's own limit, in place of the short access token the
+// message was sent with. It holds only for exactly the session recorded for
+// that run and its person. Everything else about the session (signed out,
+// expired, account changed) is checked by the caller.
+func artifactRunSignInLimit(ctx context.Context, q pageAuthQueryer, original auth.OriginalCredential) (time.Time, bool) {
+	if original.Kind != AuthKindSession {
+		return time.Time{}, false
+	}
+	if limit, ok := recordedRunSignInLimit(ctx, q, original); ok {
+		return limit, true
+	}
+	// No limit of its own: the caller still ends it with the session.
+	given, ok := ctx.Value(sessionSignInKey{}).(auth.OriginalCredential)
+	return time.Time{}, ok && original == given
+}
+
+// artifactRunOutlivesSession reports whether the marked run was started with
+// this session of this person. Such a run may finish after the session has
+// expired; only signing out (or any other revocation) ends it. A new run is not
+// recorded yet, so it cannot start with an expired session.
+func artifactRunOutlivesSession(ctx context.Context, q pageAuthQueryer, user, session string) bool {
+	run, ok := ctx.Value(artifactRunSignInKey{}).(artifactRunSignIn)
+	if !ok || run.userID != user {
+		return false
+	}
+	var started bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM artifact_run_principals WHERE run_id=? AND human_user_id=? AND source_credential_kind=? AND source_credential_id=?)`,
+		run.runID, user, AuthKindSession, session).Scan(&started)
+	return err == nil && started
+}
+
+// sessionStartsRun refuses a new run for a message whose session has ended,
+// also by running out while the message waited. The short access token the
+// message was sent with does not count, and neither does a run already
+// recorded: callers ask before the first record only.
+func sessionStartsRun(ctx context.Context, q pageAuthQueryer, receipt *chataudience.Receipt) error {
+	source := receipt.OriginalCredential()
+	if source.Kind != AuthKindSession || !source.Valid() {
+		return nil
+	}
+	_, err := validateOriginalHumanCredential(withSessionSignIn(ctx, source), q, source, scopeSelf)
+	return err
+}
+
+func recordedRunSignInLimit(ctx context.Context, q pageAuthQueryer, original auth.OriginalCredential) (time.Time, bool) {
+	run, ok := ctx.Value(artifactRunSignInKey{}).(artifactRunSignIn)
+	if !ok || original.UserID != run.userID {
+		return time.Time{}, false
+	}
+	var until string
+	err := q.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(approval_expires_at,''),expires_at) FROM artifact_run_principals
+ WHERE run_id=? AND human_user_id=? AND source_credential_kind=? AND source_credential_id=? AND source_credential_binding=? AND user_authority_revision=?`,
+		run.runID, run.userID, original.Kind, original.ID, original.Binding, original.UserAuthorityRevision).Scan(&until)
+	if err != nil {
+		return time.Time{}, false
+	}
+	limit, err := time.Parse(time.RFC3339Nano, until)
+	return limit, err == nil && !limit.IsZero()
 }
 
 // The legacy bearer parser intentionally tolerates corrupt policy. New scoped
@@ -194,8 +295,9 @@ func (h *InternalHandler) originalHumanChatReceipt(ctx context.Context, chat, us
 	ctx = auth.WithOriginalCredential(ctx, auth.OriginalCredential{})
 	// Initial authentication must still be exact and current. A generic
 	// queued resume instead preserves its immutable expected receipt and
-	// revalidates its original user/member/chat fences below. Original JWT
-	// expiry is a strict Mooring admission limit, not a legacy run deadline.
+	// revalidates its original user/member/chat fences below, and the session
+	// itself. Original JWT expiry is a strict Mooring admission limit, not a
+	// legacy run deadline.
 	if source != nil {
 		if source.UserID != user {
 			return nil, nil
@@ -211,6 +313,12 @@ func (h *InternalHandler) originalHumanChatReceipt(ctx context.Context, chat, us
 	receipt, err := chataudience.CaptureTrustedQuery(ctx, tx, chat, user, expected)
 	if err != nil || receipt == nil {
 		return receipt, err
+	}
+	if err := sessionStartsRun(ctx, tx, receipt); err != nil {
+		if originalCredentialAdmissionError(err) {
+			return nil, nil
+		}
+		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err

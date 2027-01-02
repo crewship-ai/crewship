@@ -134,6 +134,10 @@ func TestChatDecisionWaitpointBundleRestoreIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	execOrFatal(t, d.f.h.db, `UPDATE pipeline_runs SET chat_origin_id=? WHERE id='card-pipeline-run'`, origin.ID)
+	// A backup refuses an agent at work, so the run that asked has to be over.
+	host := NewInternalHandler(d.f.h.db, "host", newTestLogger())
+	wireTestJournalForHandler(t, d.f.h.db, host)
+	endOpenRuns(t, d.f.h.db, host, d.f.agent)
 	actor := backup.Actor{UserID: d.f.user, Role: "ADMIN"}
 	recipients, identities := restoreFixtureKeys(t)
 	created, err := backup.CreateBackup(t.Context(), d.f.h.db, backup.CreateOptions{Scope: backup.ScopeWorkspace, WorkspaceID: d.f.workspace, OutputDir: t.TempDir(), Actor: actor, Recipients: recipients})

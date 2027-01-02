@@ -196,3 +196,29 @@ func TestShutdownDoesNotWaitForAStuckStart(t *testing.T) {
 	require.False(t, endsWithin(func() { <-stuck }, 20*time.Millisecond))
 	require.True(t, endsWithin(func() {}, 10*time.Second))
 }
+
+// Whoever ends the server's context, the runs in it know by then that nobody
+// cancelled them.
+func TestRunContextEndsOnlyAfterTheServerLeft(t *testing.T) {
+	for _, by := range []string{"the parent", "the server"} {
+		t.Run(by, func(t *testing.T) {
+			s := newTestServerForT(t)
+			runs := pipeline.NewRunRegistry()
+			s.APIRouter().PipelinesHandler.SetRunRegistry(runs)
+			parent, endParent := context.WithCancel(t.Context())
+			defer endParent()
+			ctx, cancel := s.runContext(parent)
+			defer cancel()
+			run, release, err := runs.Acquire(ctx, pipeline.AcquireOpts{RunID: "r", WorkspaceID: "ws"})
+			require.NoError(t, err)
+			defer release()
+			if by == "the parent" {
+				endParent()
+			} else {
+				cancel()
+			}
+			<-run.Done()
+			require.True(t, runs.EndsWithServer(run), "the run reads as cancelled")
+		})
+	}
+}

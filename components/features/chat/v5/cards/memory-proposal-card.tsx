@@ -85,6 +85,16 @@ export function rowsToSave(rows: readonly MemoryRow[]): { text: string; destinat
   return rows.filter((row) => row.on && !row.secret && row.text.trim()).map((row) => ({ text: row.text.trim(), destination: row.destination }))
 }
 
+/** The list with the open edit applied; an emptied line goes away. */
+function withEdit(rows: MemoryRow[], editing: { key: string; draft: string } | null): MemoryRow[] {
+  if (!editing) return rows
+  const text = editing.draft.replace(/\s+/g, " ").trim()
+  if (!text) return rows.filter((row) => row.key !== editing.key)
+  const secret = looksLikeSecret(text)
+  return rows.map((row) => row.key !== editing.key ? row
+    : { ...row, text, secret, on: secret ? false : row.on || !!row.fresh, fresh: false })
+}
+
 function DestinationChip({ row, agentName, crewName, phone, disabled, onChange }: {
   row: MemoryRow; agentName: string; crewName: string; phone: boolean; disabled: boolean; onChange: (destination: MemoryDestination) => void
 }) {
@@ -134,7 +144,8 @@ export function V5MemoryProposalCard({ agentName, crewName = "the crew", rows, s
   scope: "all" | "since"
   lastSavedAt?: string
   onScope?: (scope: "all" | "since") => void
-  onSave: () => void
+  /** Gets the lines as they are on screen, the open edit included. */
+  onSave: (rows: MemoryRow[]) => void
   onDismiss: () => void
   inSheet?: boolean
 }) {
@@ -145,14 +156,14 @@ export function V5MemoryProposalCard({ agentName, crewName = "the crew", rows, s
   // Enter (or leaving the field) keeps the edit; an emptied line goes away.
   const commit = () => {
     if (!editing) return
-    const text = editing.draft.replace(/\s+/g, " ").trim()
     setEditing(null)
-    setRows((list) => text
-      ? list.map((row) => row.key !== editing.key ? row : (() => {
-        const secret = looksLikeSecret(text)
-        return { ...row, text, secret, on: secret ? false : row.on || !!row.fresh, fresh: false }
-      })())
-      : list.filter((row) => row.key !== editing.key))
+    setRows((list) => withEdit(list, editing))
+  }
+  const save = () => {
+    const lines = withEdit(rows, editing)
+    setEditing(null)
+    setRows(() => lines)
+    onSave(lines)
   }
   const cancel = () => {
     if (!editing) return
@@ -170,7 +181,7 @@ export function V5MemoryProposalCard({ agentName, crewName = "the crew", rows, s
     setEditing({ key, draft: "" })
   }
 
-  const count = rowsToSave(rows).length
+  const count = rowsToSave(withEdit(rows, editing)).length
   const since = lastSavedAt ? new Date(lastSavedAt) : null
   const sinceLabel = since && !Number.isNaN(since.getTime())
     ? `Since ${since.toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}`
@@ -247,7 +258,7 @@ export function V5MemoryProposalCard({ agentName, crewName = "the crew", rows, s
     </button>
     {error && <p role="alert" className="mt-2 text-label text-destructive">{error}</p>}
     <footer className="mt-3 flex flex-wrap items-center gap-2">
-      <Button type="button" size="sm" disabled={busy || count === 0} onMouseDown={(e) => e.preventDefault()} onClick={() => { commit(); onSave() }} className={TARGET}>
+      <Button type="button" size="sm" disabled={busy || count === 0} onMouseDown={(e) => e.preventDefault()} onClick={save} className={TARGET}>
         {busy ? "Saving…" : count ? `Save ${count} to memory` : "Nothing selected"}
       </Button>
       <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { cancel(); onDismiss() }} className={TARGET}>Not now</Button>
@@ -303,7 +314,7 @@ export function V5MemoryProposalCardContainer({ proposal, partId, ctx }: { propo
   }, [phone, replaced, phase, ctx.turnStreaming])
 
   const agentName = ctx.agentName
-  const onSave = async () => {
+  const onSave = async (rows: MemoryRow[]) => {
     const items = rowsToSave(rows)
     if (!target || items.length === 0 || phase === "saving") return
     setPhase("saving"); setError(undefined)
@@ -385,7 +396,7 @@ export function V5MemoryProposalCardContainer({ proposal, partId, ctx }: { propo
   }
   const card = (inSheet: boolean) => <V5MemoryProposalCard agentName={agentName} crewName={ctx.crewName} rows={rows} setRows={setRows} phone={phone}
     busy={phase === "saving" || !target} error={!target ? "Memory isn't available in this chat." : error?.message} errorIndex={error?.index}
-    scope={memory?.scope ?? "all"} lastSavedAt={lastSavedAt} onScope={onScope} onSave={() => void onSave()} onDismiss={onDismiss} inSheet={inSheet} />
+    scope={memory?.scope ?? "all"} lastSavedAt={lastSavedAt} onScope={onScope} onSave={(lines) => void onSave(lines)} onDismiss={onDismiss} inSheet={inSheet} />
   if (!phone) return card(false)
   return <>
     <div data-testid="v5-memory-peek" className="my-1.5 flex max-w-[520px] items-center gap-3 rounded-xl border border-border bg-background px-3 py-2.5">

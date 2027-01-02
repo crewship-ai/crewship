@@ -311,7 +311,7 @@ headers to say "showing 1–100 of 103" instead of calling a page the whole.
     "system_prompt": "You are a Go backend developer...",
     "avatar_seed": "backend-dev",
     "avatar_style": "bottts",
-    "timeout_seconds": 1800,
+    "timeout_seconds": 0,
     "tool_profile": "CODING",
     "memory_enabled": true,
     "cli_tools": null,
@@ -367,7 +367,7 @@ headers to say "showing 1–100 of 103" instead of calling a page the whole.
 | `avatar_seed` | string? | Seed for avatar generation |
 | `avatar_style` | string? | Avatar style slug (e.g., `"voxel-bot"`, `"pixel-art"`); `null` follows the crew's style, else the default. See [Avatar styles](#avatar-styles). |
 | `avatar_url` | string? | Serve URL for the agent's **stored** avatar, or `null` when it has none and is still generated from the seed. See [Agent avatars](#agent-avatars). |
-| `timeout_seconds` | integer | Maximum execution time |
+| `timeout_seconds` | integer | Time limit of one run in seconds; `0` = no limit |
 | `tool_profile` | string | Tool access profile |
 | `memory_enabled` | boolean | Whether agent memory is enabled |
 | `suggested_prompts` | string? | Chat suggestions offered under an empty conversation, one per line (max 8, max 120 chars each). `null` when unconfigured -- the chat then shows the built-in defaults |
@@ -416,7 +416,7 @@ POST /api/v1/agents?workspace_id={workspaceId}
 | `system_prompt` | string | No | `null` | System prompt |
 | `avatar_seed` | string | No | `null` | Avatar seed |
 | `avatar_style` | string | No | `null` | Avatar style slug ([Avatar styles](#avatar-styles)); `null` follows the crew, else Voxel Bot. An unknown slug is a `400`. |
-| `timeout_seconds` | integer | No | `1800` | Max execution time in seconds |
+| `timeout_seconds` | integer | No | `0` | Time limit of one run in seconds; `0` = no limit |
 | `tool_profile` | string | No | `"CODING"` | Tool profile |
 | `memory_enabled` | boolean | No | `false` | Enable agent memory |
 
@@ -1977,7 +1977,8 @@ Without the field a busy agent is answered as before (`not_run` or
 `409 agent_busy`). When the agent is free but the server or its crew has no
 run place left (`max_concurrent_runs` or the crew limit), the request is
 refused with `429 server_capacity` instead, or, when the message was kept,
-answered `not_run` with a transcript note that names the full server. With
+answered `not_run` with a transcript note that names what is full. A `429` for a
+full crew also carries `capacity_scope: "crew"`. With
 `queue_if_busy: true` such a message is queued like one for a busy agent.
 
 **Response:** `{ "chat_id", "message_id", "state", "item_id", "replayed", "duplicate", "attachments" }`
@@ -2558,6 +2559,14 @@ agent status unchanged:
 
 The request does not disable the agent or prevent a separate new submission.
 
+Stopping an agent leaves the agents it handed work to at work.
+`GET /api/v1/chats/{chatId}/handed-work` lists that work while it is unfinished
+(`PENDING`, `QUEUED`, `RUNNING`), for anyone who may read it. Everybody else gets an empty list.
+`POST /api/v1/assignments/{assignmentId}/stop` (`MANAGER` and above) stops one
+of them and nothing else its agent does: queued work never starts, and `200`
+with `"stopping": true` means the stop was recorded, not that the agent has
+ended. Work of an issue answers `409`; stop the issue instead.
+
 | Endpoint | Method | Description |
 |---|---|---|
 | `GET /api/v1/agents/{agentId}/debug` | GET | Debug information for a running agent |
@@ -2566,7 +2575,7 @@ The request does not disable the agent or prevent a separate new submission.
 | `PUT /api/v1/agents/{agentId}/files/save` | PUT | Save/upload a file |
 | `GET /api/v1/agents/{agentId}/container-files` | GET | List files inside the running container (see below) |
 | `GET /api/v1/agents/{agentId}/git-log` | GET | Recent git commits from the container workspace (see below) |
-| `GET /api/v1/agents/{agentId}/logs` | GET | Get agent logs. `OWNER`/`ADMIN` only: the lines come from every chat the agent runs |
+| `GET /api/v1/agents/{agentId}/logs` | GET | Get the agent's newest log lines, oldest first. `limit` sets how many (default 100, at most 500). With `offset`, the lines are counted from the beginning of the log instead: `offset=0` returns its first lines. A stored line over 1 MB is shortened and says so. `OWNER`/`ADMIN` only: the lines come from every chat the agent runs |
 | `POST /api/v1/agents/{agentId}/stop` | POST | Stop a running agent |
 
 ### Container Files

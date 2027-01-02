@@ -15,6 +15,7 @@ import { useDrawerStore } from "@/stores/drawer-store"
 import { V5Composer } from "./composer/v5-composer"
 import { V5ConnectionLost } from "./states/v5-connection-lost"
 import { V5EmptySession } from "./states/v5-empty-session"
+import { V5HandedWork } from "./states/v5-handed-work"
 import { V5InterruptedBlock, V5StoppedLabel, V5StopNotice } from "./states/v5-run-states"
 import { V5ModelRetryLive } from "./states/v5-model-retry-live"
 import type { ContextReport, ModelRetry } from "@/lib/chat-v5-api"
@@ -232,6 +233,8 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       : null
     : null
   const stopNotice = !stopping && (runView.kind === "held" || (runView.kind === "stopped" && runView.stopState)) ? <V5StopNotice stopState={runView.stopState} actions={runCheck} /> : null
+  // Stopping this agent leaves the agents it handed work to at work.
+  const handedWork = runView.kind === "stopped" && !isStreaming && !stopping ? <V5HandedWork key={sessionId} chatId={sessionId} workspaceId={workspaceId} /> : null
   // The person's message that opened each exchange, for the cards anchored to it.
   const triggers: (string | undefined)[] = []
   let trigger: string | undefined
@@ -350,7 +353,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       header={routineOrigin ? <div className={`${V5_COLUMN} pt-6`}>{routineOrigin}</div> : undefined}
       renderTurn={renderTurn}
       renderJump={({ atBottom, jump }) => <VirtualJump atBottom={atBottom} jump={jump} count={turns.length} />}
-      footer={<div className="flex flex-col gap-4 pb-4 [@media(max-height:640px)]:pb-0 max-md:in-data-typing:pb-0">{needsPendingMark(turns, isStreaming) && <V5Working label={lastIsReview ? rememberLabel : "Working on it…"} startedAt={pendingSince} stopping={stopping} clock={workingSince} />}{orphanRunState}{stopNotice}{strayCards}{threadFooter}</div>}
+      footer={<div className="flex flex-col gap-4 pb-4 [@media(max-height:640px)]:pb-0 max-md:in-data-typing:pb-0">{needsPendingMark(turns, isStreaming) && <V5Working label={lastIsReview ? rememberLabel : "Working on it…"} startedAt={pendingSince} stopping={stopping} clock={workingSince} />}{orphanRunState}{stopNotice}{handedWork}{strayCards}{threadFooter}</div>}
     />
   ) : (
     <V5Thread
@@ -362,7 +365,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       stopping={stopping}
       empty={empty}
       header={routineOrigin}
-      footer={<>{orphanRunState}{stopNotice}{strayCards}{threadFooter}</>}
+      footer={<>{orphanRunState}{stopNotice}{handedWork}{strayCards}{threadFooter}</>}
       pinNonce={pinNonce}
       pinTurnId={lastUserTurnId}
       historyLoading={historyLoading}

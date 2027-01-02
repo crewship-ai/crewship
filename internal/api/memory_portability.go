@@ -311,7 +311,7 @@ type memoryImportRequest struct {
 // has already left the machine where the decision is made.
 func (h *MemoryPortabilityHandler) Import(w http.ResponseWriter, r *http.Request) {
 	var body memoryImportRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, importMaxBodyBytes)).Decode(&body); err != nil {
+	if err := json.NewDecoder(uploadBody(w, http.MaxBytesReader(w, r.Body, importMaxBodyBytes))).Decode(&body); err != nil {
 		// Distinguish "too big" from "malformed": an operator whose
 		// bundle exceeded the cap needs to know that is what happened,
 		// not go looking for a syntax error that is not there.

@@ -48,7 +48,7 @@ spec:
     provider: ANTHROPIC      # optional — ANTHROPIC | OPENAI | GOOGLE | NONE
     model: claude-haiku-4-5  # optional — adapter-specific model id (free-form)
   tool_profile: MINIMAL      # optional — FULL | CODING | MINIMAL
-  timeout_seconds: 1800      # optional — single-turn cap (default 1800)
+  timeout_seconds: 0         # optional — time limit of one run in seconds (default 0, no limit)
   memory_enabled: true       # optional — per-agent memory tier (default true)
   prompt: |                  # one of prompt / prompt_file (exactly one)
     You are Daniel, a senior code reviewer.
@@ -70,7 +70,7 @@ spec:
 | `spec.llm.provider` | enum | no | One of `ANTHROPIC` \| `OPENAI` \| `GOOGLE` \| `NONE`. `NONE` = explicitly no LLM (for adapters that pin their own). |
 | `spec.llm.model` | string | no | Adapter-specific model id. Free-form by design. |
 | `spec.tool_profile` | enum | no | One of `FULL` \| `CODING` \| `MINIMAL`. |
-| `spec.timeout_seconds` | int | no | Single-turn execution cap. Defaults to **1800**; must be non-negative. |
+| `spec.timeout_seconds` | int | no | Time limit of one run. Defaults to **0**, no limit; must be non-negative. |
 | `spec.memory_enabled` | bool | no | Per-agent memory tier. Defaults to **true**. Pointer-typed internally so an absent field is distinguishable from `false`. |
 | `spec.prompt` | string | one-of | Inline system prompt body. |
 | `spec.prompt_file` | string | one-of | Manifest-relative path to a prompt body. Folded into `prompt` at parse time. |
@@ -176,7 +176,7 @@ How each manifest field maps onto the create/update request body and binding cal
 | `spec.llm.provider` | `llm_provider` | Omitted when `NONE`. For `OPENCODE` agents the provider also qualifies a bare model — see below. |
 | `spec.llm.model` | `llm_model` | For `OPENCODE`, may be a bare model (`claude-sonnet-4-6`) or an explicit `provider/model` (`anthropic/claude-sonnet-4-6`). See below. |
 | `spec.tool_profile` | `tool_profile` | |
-| `spec.timeout_seconds` | `timeout_seconds` | Sent explicitly (default 1800) so the round-trip diff is stable. |
+| `spec.timeout_seconds` | `timeout_seconds` | Sent explicitly (default 0, no limit) so the round-trip diff is stable. |
 | `spec.memory_enabled` | `memory_enabled` | Sent explicitly (default true). |
 | `spec.prompt` | `system_prompt` | |
 | `spec.skills[]` | `skill_id` | One `POST .../skills` per entry. |

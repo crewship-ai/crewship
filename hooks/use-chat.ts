@@ -1,5 +1,6 @@
 "use client"
 
+import { dropQueuedEdit, keepQueuedEdit, queuedEdits, type QueuedEdit } from "@/lib/queued-edits"
 import { type ComposerToken, hasOpenComposer, isComposerOpen, onComposerClosed, sendingComposer } from "@/lib/open-composers"
 import { splitAttachmentBlock } from "@/lib/attachment-message"
 import { activitySchema, checkpointSchema, outputSchema, parseChatEvent, safeThinking, terminalTurn, type CanonicalPartFields, type ChatEvent, type TurnCheckpoint, type TurnState } from "@/lib/chat-event-contract"
@@ -722,6 +723,17 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
   // A Stop request can precede the first reply event. Keep its private
   // confirmation separate from the turns and correlate it to this socket.
   const [stopPending, setStopPending] = useState(false)
+  // This person's message waits on the server for the crew's environment and
+  // runs by itself later. No run answers for it meanwhile, yet Stop reaches it.
+  const [buildWait, setBuildWaitValue] = useState(false)
+  const buildWaitRef = useRef(false)
+  const setBuildWait = useCallback((waits: boolean) => { buildWaitRef.current = waits; setBuildWaitValue(waits) }, [])
+  // Whether the chat's newest message is this person's: a teammate's wait is not theirs to stop.
+  const lastMessageMineRef = useRef(true)
+  // The notices of this person's own waiting messages: Stop takes back those, not a teammate's.
+  const ownBuildNoticesRef = useRef(new Set<string>())
+  // A run has begun and its first event will tell whose: a teammate's starts with their message.
+  const runJustBegunRef = useRef(false)
   const stopPendingRef = useRef(false)
   const stopRequestRef = useRef<{
     id: string
@@ -735,6 +747,8 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     timer: ReturnType<typeof setTimeout>
     /** Whether this page was streaming when Stop was pressed. */
     wasStreaming: boolean
+    /** The message that waited for the environment has begun to run since. */
+    waitEnded?: boolean
   } | null>(null)
   // The run going on now. runState keeps the previous run's ID after run_begin,
   // which names no run, so that ID alone cannot say which run a Stop is for.
@@ -854,6 +868,8 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
   }, [unconfirmed])
   const runStateRef = useRef<ChatRunState | null>(null)
   const [runState, setRunStateValue] = useState<ChatRunState | null>(null)
+  // The run whose done arrived last (see loadHistory).
+  const endedRunRef = useRef<string | undefined>(undefined)
   // Chat v5 (B3): the runtime is retrying the model call. Live only; any other event of the run clears it.
   const [modelRetry, setModelRetry] = useState<ModelRetry | null>(null)
   // B5: the newest context report of this chat (history context, then each run's context_report).
@@ -888,7 +904,11 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
   // Whether the server at the open connection recognises a repeated send; null until it says.
   const repeatSupportRef = useRef<boolean | null>(null)
   const handOverRef = useRef<(send: UnconfirmedSend) => boolean>(() => false)
-  const queue = useChatQueue(sessionId, sendRef, authorityKey, { handOver: (send) => handOverRef.current(send), userId: currentUserId })
+  const queue = useChatQueue(sessionId, sendRef, authorityKey, {
+    handOver: (send) => handOverRef.current(send), userId: currentUserId,
+    // The server saves a queued message under an id made from its queue item.
+    hasRun: (itemId) => turnsRef.current.some(turn => turn.id === `msg_queued_${itemId}` || turn.originalMessageId === `msg_queued_${itemId}`) || (historyLoadedRef.current ? false : null),
+  })
   const { cancelPendingEdit, adoptId: adoptQueueId } = queue
   adoptIdRef.current = (send) => {
     clientMessageIdsRef.current?.adopt(send.sessionId, sendKey(send.content, send.metadata), send.clientMessageId, send.at)
@@ -967,10 +987,15 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     reloadAfterRunRef.current = false
     runStateRef.current = null
     currentRunRef.current = { begun: false }
+    endedRunRef.current = undefined
+    lastMessageMineRef.current = true
+    runJustBegunRef.current = false
+    ownBuildNoticesRef.current.clear()
+    setBuildWait(false)
     setRunStateValue(null)
     setModelRetry(null)
     setContextReport(null)
-  }, [clearStopRequest])
+  }, [clearStopRequest, setBuildWait])
 
   /** Adopt a server-confirmed run state unless one at a newer revision is already known. */
   const adoptRunState = useCallback((state: ChatRunState) => {
@@ -1204,6 +1229,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       // the two can't be told apart.
       const sentAs = typeof metadata?.client_message_id === "string" && metadata.client_message_id ? metadata.client_message_id : undefined
       const byMe = !!authorUserId && authorUserId === currentUserIdRef.current
+      lastMessageMineRef.current = byMe || !authorUserId
       const sentHere = byMe && (!sentAs || sentHereRef.current.has(sentAs))
       // One that waited in the queue left the screen when it was queued, so it
       // shows now, unless its send still stands there. Without an id it is
@@ -1699,7 +1725,10 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     // Stop can race this terminal event before React publishes the new state.
     isStreamingRef.current = false
     setIsStreaming(false)
-    if (!noReply) patchRunStatus("completed")
+    if (!noReply) {
+      patchRunStatus("completed")
+      if (typeof metadata?.run_id === "string" && metadata.run_id) endedRunRef.current = metadata.run_id
+    }
     if (reloadAfterRunRef.current) {
       reloadAfterRunRef.current = false
       onStreamResetRef.current?.()
@@ -1712,10 +1741,17 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       // carrying the crew_id so the chat surface can render the same
       // build progress card the toolbar popover shows. Replaces the
       // legacy red "Run `crewship crew provision …` first" error.
+      const id = uuid()
+      // A teammate's build leaves this person's own wait as it is.
+      if (lastMessageMineRef.current) {
+        const waits = metadata?.status !== "failed"
+        if (waits) ownBuildNoticesRef.current.add(id)
+        setBuildWait(waits)
+      }
       setTurns((prev) => [
         ...prev,
         {
-          id: uuid(),
+          id,
           role: "system",
           parts: [
             {
@@ -1732,7 +1768,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       ])
       setIsStreaming(false)
     },
-    [],
+    [setBuildWait],
   )
 
   // The busy agent did not run a message the server saved: the chat shows the note the history holds, once per message.
@@ -1820,6 +1856,15 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
   const applyChatEvent = useCallback(
     (eventType: StreamEventType | undefined, content: string, metadata?: Record<string, unknown>) => {
       streamProgressAtRef.current = Date.now()
+      if (runJustBegunRef.current) {
+        runJustBegunRef.current = false
+        const author = eventType === "user_message" ? metadata?.author_user_id : undefined
+        // Not a teammate's message: the build is over and the waiting message runs. A Stop under way still settles it.
+        if (typeof author !== "string" || author === currentUserIdRef.current) {
+          if (stopRequestRef.current) stopRequestRef.current.waitEnded = true
+          else setBuildWait(false)
+        }
+      }
       const controlRun = typeof metadata?.run_id === "string" ? metadata.run_id : undefined
       if (((eventType === "result" || eventType === "done") && (canonicalActiveRef.current || metadata?.event_contract_version === 1))
         || (eventType === "system" && (metadata?.event_contract_version === 1 || (controlRun && canonicalRef.current.has(controlRun))))) {
@@ -1873,6 +1918,8 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
         case "user_message": handleUserMessageEvent(content, metadata); break
         case "message_saved": handleStoppedReplySaved(metadata); break
         case "error": {
+          // The message could not be kept for after the build.
+          if (metadata?.reason === "queue_unavailable" && lastMessageMineRef.current) setBuildWait(false)
           const saved = notRunMessage(metadata)
           const refused = saved && !metadata?.client_message_id ? undefined : refusedSend(metadata?.client_message_id)
           const isOwn = !!own && refused?.clientMessageId === own.clientMessageId
@@ -1941,7 +1988,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       }
     },
     [
-      dropRefusedSend, refusedSend, notifyRefused, unconfirmed,
+      setBuildWait, dropRefusedSend, refusedSend, notifyRefused, unconfirmed,
       scheduleTextFlush, flushPendingText, handleStatusEvent, handleThinkingEvent,
       handleToolCallEvent, handleToolResultEvent, handleImageEvent, handleResultEvent,
       handleSystemEvent, handleDoneEvent, handleCrewProvisioningEvent, handleUserMessageEvent, handleNotRunEvent, handleStoppedReplySaved,
@@ -2063,8 +2110,8 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     return true
   }, [requestCanonicalHistory, clearStopRequest])
 
-  const finishStoppedLegacyTurn = useCallback(() => {
-    const localRequestPending = isStreamingRef.current
+  const finishStoppedLegacyTurn = useCallback((waited = false) => {
+    const localRequestPending = isStreamingRef.current || waited
     // Block deltas already in flight from reopening the stopped turn.
     setIsStreaming(false)
     isStreamingRef.current = false
@@ -2079,25 +2126,34 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     }
     setTurns((prev) => {
       let stopped = false
-      const next = prev.map((turn): ChatTurn => {
+      // The notice says the message will run after the build. It will not any more, and shows as stopped there.
+      const own = waited ? prev.filter(turn => ownBuildNoticesRef.current.has(turn.id)) : []
+      const notice = own.at(-1)
+      const shown = !notice ? prev : prev.filter(turn => turn === notice || !own.includes(turn)).map((turn): ChatTurn => turn === notice
+        ? { id: uuid(), role: "assistant", parts: [], turnState: "cancelled", isStreaming: false, timestamp: new Date() } : turn)
+      const next = shown.map((turn): ChatTurn => {
         if (turn.role !== "assistant" || !turn.isStreaming || (turn.turnState && terminalTurn(turn.turnState))) return turn
         stopped = true
         return { ...turn, turnState: "cancelled", isStreaming: false, cancelRequested: false, parts: stripStatusParts(turn.parts) }
       })
       // Stop can precede the first legacy status/text frame after our send.
       // A completed assistant turn or idle conversation must not gain a note.
-      if (!stopped && localRequestPending && prev.at(-1)?.role === "user") {
+      if (!stopped && !notice && localRequestPending && shown.at(-1)?.role === "user") {
         next.push({ id: uuid(), role: "assistant", parts: [], turnState: "cancelled", isStreaming: false, timestamp: new Date() })
       }
       return next
     })
   }, [])
 
-  const settleStopRequest = useCallback((id: string, cancelled: boolean, stopState?: ChatStopState, notTaken = false) => {
+  const settleStopRequest = useCallback((id: string, cancelled: boolean, stopState?: ChatStopState, reason?: unknown) => {
+    const notTaken = reason === "stop_not_taken"
     if (stopRequestRef.current?.id !== id) return
     const pending = clearStopRequest()
     const current = runStateRef.current
     const target = pending?.target
+    const waited = buildWaitRef.current
+    // A Stop that reached nothing leaves the message waiting, unless it runs by now or the server knows of none.
+    if (cancelled || pending?.waitEnded || reason === "no_active_run") setBuildWait(false)
     // The transcript can advance while the same run is still streaming.
     // Only a terminal update, two distinct run IDs or a later run_begin supersede this Stop.
     const differentRun = !!pending && (pending.beginsLeft < 0 ||
@@ -2116,7 +2172,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     stopPendingRef.current = false
     setStopPending(false)
     if (cancelled) {
-      finishStoppedLegacyTurn()
+      finishStoppedLegacyTurn(waited)
       return
     }
     if (pending?.done) handleDoneEvent(pending.done.metadata)
@@ -2133,7 +2189,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     if (stopState) patchRunStatus("running", stopState)
     else if (notTaken) toast.warning("The server could not take your Stop, for example because it is restarting. The agent may still be working. Press Stop again.")
     else toast.warning("The server could not confirm that the agent stopped. The run may still be active.")
-  }, [clearStopRequest, finishStoppedLegacyTurn, handleDoneEvent, patchRunStatus])
+  }, [clearStopRequest, finishStoppedLegacyTurn, handleDoneEvent, patchRunStatus, setBuildWait])
 
   const handleMessage = useCallback(
     (msg: { type: string; payload?: string | Record<string, unknown>; channel?: string; [key: string]: unknown }) => {
@@ -2222,7 +2278,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
         const payload = typeof msg.payload === "object" && msg.payload
         if (payload && payload.session_id === sessionId && typeof payload.request_id === "string" && typeof payload.cancelled === "boolean") {
           const stopState = stopStateOfReason(payload.reason)
-          settleStopRequest(payload.request_id, payload.cancelled, stopState, payload.reason === "stop_not_taken")
+          settleStopRequest(payload.request_id, payload.cancelled, stopState, payload.reason)
         }
         return
       }
@@ -2327,6 +2383,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
           // Once the run being stopped is done, any later run_begin is another run's.
           const stop = stopRequestRef.current
           if (stop) stop.beginsLeft = stop.done ? -1 : stop.beginsLeft - 1
+          runJustBegunRef.current = true
           // What was stopped here is over: this is another run, started from
           // the queue or from another tab, and its message and reply show.
           cancelledRef.current = false
@@ -2697,6 +2754,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
         pendingQueueReceiptRef.current = send.receiptId ? { id: send.receiptId, turnId } : null
       }
       awaitingOwnEchoRef.current = true
+      lastMessageMineRef.current = true
       isStreamingRef.current = true
       setIsStreaming(true)
       return
@@ -2914,6 +2972,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       untrackedRef.current = own || receiptId || submissionId || !human || !(typedIn || sendOptIns?.queue_if_busy) ? null
         : { userId: human, sessionId, content: content.trim(), composer: typedIn }
       awaitingOwnEchoRef.current = true
+      lastMessageMineRef.current = true
       optimisticSheetTurnRef.current = Array.isArray(metadata?.artifact_refs) && metadata.artifact_refs.length > 0 ? optimisticId : null
 
       const userTurn: ChatTurn = {
@@ -3028,7 +3087,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     // After a reload (or coming back to the chat) the server may report a run
     // still going that this page did not start: Stop must reach it too (O1/O3).
     const serverRunning = runStateRef.current?.status === "running"
-    if (!serverRunning && !isStreamingRef.current && (canonicalActiveRef.current || (!legacyActivityRef.current && !pendingTextRef.current))) return
+    if (!serverRunning && !isStreamingRef.current && !buildWaitRef.current && (canonicalActiveRef.current || (!legacyActivityRef.current && !pendingTextRef.current))) return
     if (serverRunning && !isStreamingRef.current && !restrictedAbortRef.current && (getExecutionProfile?.() ?? executionProfile) === "restricted") {
       // No stream of ours to abort: the explicit server-side stop.
       if (workspaceId) void stopRestrictedRun(sessionId, workspaceId).then((stopped) => { if (stopped) patchRunStatus("stopped") })
@@ -3053,7 +3112,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     unsent.forEach(takeBack)
     if (unsent.length) {
       toast.warning(STOPPED_UNCONFIRMED)
-      if (!isStreamingRef.current && !serverRunning) return
+      if (!isStreamingRef.current && !serverRunning && !buildWaitRef.current) return
     }
     const id = uuid()
     const sent = send({ type: "cancel_message", payload: JSON.stringify({ session_id: sessionId, request_id: id }) })
@@ -3372,7 +3431,11 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       return
     }
     if (options.revision !== undefined) renderedRevisionRef.current = options.revision
-    if (options.runState) adoptRunState(options.runState)
+    // The reload a finished reply asks for can be answered before the server has closed that run. Its done has
+    // arrived, so it is not working again. What the server says it holds, or could not stop, still counts.
+    const state = options.runState
+    const justEnded = state?.status === "running" && !state.held && !state.stopState && !!state.runId && state.runId === endedRunRef.current
+    if (state && !justEnded) adoptRunState(state)
     if (options.context !== undefined) setContextReport(options.context)
     const loaded = messagesToTurns(history).map(turn => {
       const controls = turn.runId ? pendingControlsRef.current.get(turn.runId) : undefined
@@ -3547,8 +3610,10 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     /** Chat v5 message queue: items, paused flag, credential waits, enqueue / remove / sendNow / refresh. */
     queue: queue.surface,
     stopGeneration,
+    /** This person's message waits for the crew's environment: nothing runs, but Stop withdraws it. */
+    waitingForBuild: buildWait,
     /** Stop was requested and the server has not confirmed a terminal state yet. */
-    stopping: stopPending && (isStreaming || runState?.status === "running" || turns.some(turn => turn.isStreaming)),
+    stopping: stopPending && (isStreaming || buildWait || runState?.status === "running" || turns.some(turn => turn.isStreaming)),
     regenerateLastTurn,
     resendNotRun,
     editAndResend,
@@ -3587,8 +3652,13 @@ export interface ChatQueueSurface {
   enqueue: (content: string) => boolean
   /** Remove one of your own queued messages. */
   remove: (itemId: string) => boolean
-  /** Remove one queued message and call onRemoved only after its own successful acknowledgement. */
-  removeForEdit: (itemId: string, onRemoved: () => void) => "sent" | "pending" | "offline"
+  /**
+   * Take one of your own queued messages back for editing. Its words are kept
+   * before the server is asked, and go to this chat's box once the message has
+   * left the queue, also when the answer comes late or in another chat.
+   * onReturned runs when that happens while this chat is open.
+   */
+  removeForEdit: (itemId: string, content: string, onReturned?: () => void) => "sent" | "pending" | "offline"
   editingItemId: string | null
   /** Move one of your own queued (or paused) messages first; it starts at once when the chat is idle. */
   sendNow: (itemId: string) => boolean
@@ -3600,19 +3670,39 @@ export interface ChatQueueSurface {
 const NOT_SENT_OTHER_SESSION = "Your message was not sent, because another sign-in began in this browser. It is back in the message box."
 export const RESTRICTED_STILL_ANSWERING = "The agent is still answering your previous message. Try again when it finishes."
 
+/** How long a message that left the queue has to show up in the conversation. */
+const EDIT_SETTLE_MS = 1500
+
+/** The words go to their own chat's box, below anything typed there since. */
+function returnEdit(edit: QueuedEdit): void {
+  returnToBox(edit.userId, edit.sessionId, edit.content)
+  dropQueuedEdit(edit)
+}
+
 const emptyQueue = (chatId: string): ChatQueueState => ({ chatId, items: [], paused: false, credentialWaits: [] })
 
+/** What the server says of a queued message it did not change. Any other code means it could not tell. */
+const QUEUE_REFUSAL: Record<string, string> = {
+  not_author: "Only the author can change a queued message.",
+  not_found: "That queued message is no longer in the queue.",
+}
+
 /** Queue state and verbs for one session. handleFrame consumes queue frames and reports whether it did. */
-export function useChatQueue(sessionId: string, sendRef: { current: ((msg: WSMessage) => boolean | void) | null }, scope = sessionId, unconfirmed?: { handOver: (send: UnconfirmedSend) => boolean; userId?: string }) {
+export function useChatQueue(sessionId: string, sendRef: { current: ((msg: WSMessage) => boolean | void) | null }, scope = sessionId, unconfirmed?: { handOver?: (send: UnconfirmedSend) => boolean; userId?: string; hasRun?: (itemId: string) => boolean | null }) {
   const [state, setState] = useState<ChatQueueState>(() => emptyQueue(sessionId))
   const sessionRef = useRef(sessionId)
   sessionRef.current = sessionId
   const [editingItemId, setEditingItemId] = useState<string | null>(null)
+  // Whether the server has announced this chat's queue since it was opened,
+  // reconnected or left in doubt.
+  const queueKnownRef = useRef(false)
+  const itemIdsRef = useRef<ReadonlySet<string>>(new Set())
+  const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingEdit = useRef<{
     sessionId: string
     itemId: string
     requestId: string
-    onRemoved: () => void
+    onReturned?: () => void
     timer: ReturnType<typeof setTimeout>
   } | null>(null)
   const clearPendingEdit = useCallback(() => {
@@ -3625,12 +3715,19 @@ export function useChatQueue(sessionId: string, sendRef: { current: ((msg: WSMes
   const cancelPendingEdit = useCallback(() => {
     if (!clearPendingEdit()) return
     setEditingItemId(null)
-    toast.warning("The queue change could not be confirmed. Check the conversation before sending again.")
+    // What the queue showed until now no longer says where the message is.
+    queueKnownRef.current = false
+    toast.warning("The queue change is not confirmed yet. Your text is kept and nothing is sent.")
   }, [clearPendingEdit])
   useEffect(() => {
     setState(emptyQueue(sessionId))
     setEditingItemId(null)
-    return () => { clearPendingEdit() }
+    queueKnownRef.current = false
+    return () => {
+      clearPendingEdit()
+      if (settleTimer.current) clearTimeout(settleTimer.current)
+      settleTimer.current = null
+    }
   }, [sessionId, scope, clearPendingEdit])
 
   const sendFrame = useCallback((frame: WSMessage): boolean => {
@@ -3645,6 +3742,28 @@ export function useChatQueue(sessionId: string, sendRef: { current: ((msg: WSMes
   // confirms the send, and until then the same text keeps the same id.
   const unconfirmedRef = useRef(unconfirmed)
   unconfirmedRef.current = unconfirmed
+  // Settles edits whose own answer this page did not get (it left the chat,
+  // was reloaded, or the connection broke), from what the queue and the
+  // conversation now say. A short wait lets a message that just started arrive.
+  const settleEdits = useCallback(() => {
+    const userId = unconfirmedRef.current?.userId ?? ""
+    if (settleTimer.current || queuedEdits(userId, sessionRef.current).length === 0) return
+    settleTimer.current = setTimeout(() => {
+      settleTimer.current = null
+      if (!queueKnownRef.current) return
+      let undecided = false
+      for (const edit of queuedEdits(userId, sessionRef.current)) {
+        if (pendingEdit.current?.requestId === edit.requestId) continue
+        if (itemIdsRef.current.has(edit.itemId)) { dropQueuedEdit(edit); continue } // Never removed: it still waits its turn.
+        const ran = unconfirmedRef.current?.hasRun?.(edit.itemId)
+        if (ran) { dropQueuedEdit(edit); continue }
+        if (ran === null) { undecided = true; continue }
+        returnEdit(edit)
+        toast.warning("Your queued message is back in the message box. Check the conversation before sending it again.")
+      }
+      if (undecided) settleEdits()
+    }, EDIT_SETTLE_MS)
+  }, [])
   const clientMessageIds = useRef<ClientMessageIds | null>(null)
   clientMessageIds.current ??= createClientMessageIds(uuid)
   const enqueue = useCallback((content: string) => {
@@ -3654,7 +3773,7 @@ export function useChatQueue(sessionId: string, sendRef: { current: ((msg: WSMes
     const id = clientMessageIds.current!.idFor(sessionRef.current, content, draft)
     const frame = queuedSendFrame(sessionRef.current, content, id, id)
     const kept = unconfirmedRef.current
-    if (!kept) return sendFrame(frame)
+    if (!kept?.handOver) return sendFrame(frame)
     // Nothing on screen holds it until the queue does, so it is kept until the server says it has it.
     return !!sessionRef.current && kept.handOver({ userId: kept.userId ?? "", sessionId: sessionRef.current, clientMessageId: id, receiptId: id, content, frame, queued: true, at: clientMessageIds.current!.since(id) ?? Date.now() })
   }, [sendFrame])
@@ -3662,26 +3781,36 @@ export function useChatQueue(sessionId: string, sendRef: { current: ((msg: WSMes
   const remove = useCallback((itemId: string) => !!itemId && sendFrame(queueRemoveFrame(sessionRef.current, itemId)), [sendFrame])
   const sendNow = useCallback((itemId: string) => !!itemId && sendFrame(queueSendNowFrame(sessionRef.current, itemId)), [sendFrame])
   const refresh = useCallback(() => sendFrame(queueListFrame(sessionRef.current)), [sendFrame])
-  const removeForEdit = useCallback((itemId: string, onRemoved: () => void) => {
+  const removeForEdit = useCallback((itemId: string, content: string, onReturned?: () => void) => {
     if (pendingEdit.current) return "pending"
     const sessionId = sessionRef.current
     const requestId = uuid()
-    if (!itemId || !sendFrame(queueRemoveFrame(sessionId, itemId, requestId))) return "offline"
+    if (!itemId || !sessionId) return "offline"
+    const edit: QueuedEdit = { userId: unconfirmedRef.current?.userId ?? "", sessionId, itemId, requestId, content }
+    keepQueuedEdit(edit)
+    if (!sendFrame(queueRemoveFrame(sessionId, itemId, requestId))) {
+      dropQueuedEdit(edit)
+      return "offline"
+    }
     const timer = setTimeout(() => {
       cancelPendingEdit()
       refresh()
     }, 10_000)
-    pendingEdit.current = { sessionId, itemId, requestId, onRemoved, timer }
+    pendingEdit.current = { sessionId, itemId, requestId, onReturned, timer }
     setEditingItemId(itemId)
     return "sent"
   }, [sendFrame, cancelPendingEdit, refresh])
-  const itemIdsRef = useRef<ReadonlySet<string>>(new Set())
   itemIdsRef.current = new Set(state.items.map(i => i.id))
 
   const handleFrame = useCallback((msg: { type: string; payload?: unknown }, channelSessionId: string | undefined): boolean => {
     if (msg.type === QUEUE_FRAME.queueUpdated) {
       const next = parseQueueState(msg.payload)
-      if (next && channelSessionId === sessionRef.current && next.chatId === sessionRef.current) setState(next)
+      if (next && channelSessionId === sessionRef.current && next.chatId === sessionRef.current) {
+        setState(next)
+        itemIdsRef.current = new Set(next.items.map(i => i.id))
+        queueKnownRef.current = true
+        settleEdits()
+      }
       return true
     }
     if (msg.type === QUEUE_FRAME.messageAccepted) {
@@ -3700,22 +3829,30 @@ export function useChatQueue(sessionId: string, sendRef: { current: ((msg: WSMes
     }
     if (msg.type === QUEUE_FRAME.actionResult) {
       const result = parseQueueActionResult(msg.payload)
+      // The answer to an edit counts in whatever chat the person is by now.
+      const edit = result?.action === QUEUE_FRAME.remove && result.requestId && channelSessionId === result.sessionId
+        ? queuedEdits(unconfirmedRef.current?.userId ?? "", result.sessionId).find(e => e.itemId === result.itemId && e.requestId === result.requestId) : undefined
+      if (edit && result?.ok) returnEdit(edit)
+      // Never this person's to take back. Any other refusal leaves it in doubt: a message no longer
+      // in the queue may be running, or an earlier Edit whose answer was lost may have removed it.
+      else if (edit && result?.error === "not_author") dropQueuedEdit(edit)
       if (!result || result.sessionId !== sessionRef.current || channelSessionId !== sessionRef.current) return true
       const pending = pendingEdit.current
       if (pending && result.sessionId === pending.sessionId && result.action === QUEUE_FRAME.remove &&
           result.itemId === pending.itemId && result.requestId === pending.requestId) {
         clearPendingEdit()
         setEditingItemId(null)
-        if (result.ok) pending.onRemoved()
+        if (result.ok) pending.onReturned?.()
       }
       if (!result.ok) {
-        toast.warning(result.error === "not_author" ? "Only the author can change a queued message." : "That queued message is no longer in the queue.")
+        queueKnownRef.current = false
+        toast.warning(QUEUE_REFUSAL[result.error ?? ""] ?? "The queue could not be read, so nothing was changed. Your message may still be waiting.")
         refresh()
       }
       return true
     }
     return false
-  }, [clearPendingEdit, refresh])
+  }, [clearPendingEdit, refresh, settleEdits])
 
   // It is in the chat now: its place in the queue goes with it.
   const itemStarted = useCallback((itemId: string) => setState(prev => prev.items.some(item => item.id === itemId) ? { ...prev, items: prev.items.filter(item => item.id !== itemId) } : prev), [])

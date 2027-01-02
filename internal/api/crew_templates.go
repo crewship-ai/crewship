@@ -175,9 +175,9 @@ func deployCrewTemplate(ctx context.Context, db *sql.DB, logger *slog.Logger, j 
 	now := time.Now().UTC().Format(time.RFC3339)
 
 	if _, err = tx.ExecContext(ctx, `
-		INSERT INTO crews (id, workspace_id, name, slug, icon, color, network_mode, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		crewID, wsID, crewName, crewSlug, icon, color, database.DefaultCrewNetworkMode, now, now); err != nil {
+		INSERT INTO crews (id, workspace_id, name, slug, icon, color, network_mode, issue_prefix, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		crewID, wsID, crewName, crewSlug, icon, color, database.DefaultCrewNetworkMode, newCrewIssuePrefix(crewSlug), now, now); err != nil {
 		return nil, fmt.Errorf("create crew: %w", err)
 	}
 	if err = addCrewCreatorTx(ctx, tx, wsID, crewID, creatorID, now); err != nil {
@@ -211,7 +211,7 @@ func deployCrewTemplate(ctx context.Context, db *sql.DB, logger *slog.Logger, j 
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?)`,
 			agentID, wsID, crewID, a.Name, agentSlug, a.RoleTitle, a.AgentRole,
 			a.CLIAdapter, a.LLMProvider, overrides.modelFor(a.LLMProvider, a.LLMModel), a.ToolProfile, a.SystemPrompt,
-			1800, true, webhookSecret, avatarstyle.Seed(nil, agentSlug), creatorID, now, now); err != nil {
+			0, true, webhookSecret, avatarstyle.Seed(nil, agentSlug), creatorID, now, now); err != nil {
 			return nil, fmt.Errorf("create agent %s: %w", a.Name, err)
 		}
 		if err := bundled.AssignDefaultCraftSkill(ctx, tx, agentID); err != nil {

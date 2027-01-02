@@ -52,6 +52,8 @@ type liveAttempt struct {
 	cancel     context.CancelFunc
 	shutdown   chan struct{}
 	done       chan struct{}
+	// cut says that a server shutdown stopped the run, not a person.
+	cut bool
 }
 
 // New builds a dispatcher. It does not start anything; call Run.
@@ -532,7 +534,13 @@ func (d *Dispatcher) settle(ctx context.Context, live *liveAttempt, runErr error
 	case OutcomeRetryable:
 		d.finish(ctx, a, work.StateRetryWait, d.failureReason(runErr))
 	case OutcomeFailed:
-		d.finish(ctx, a, work.StateFailed, d.failureReason(runErr))
+		reason := d.failureReason(runErr)
+		if live.cut && a.Item.Source == work.SourceAssignment {
+			// What the run did is as unknown as after a crash. As an ordinary
+			// failure the lead would review it and have it done once more.
+			reason = work.ReasonAssignmentInterrupted
+		}
+		d.finish(ctx, a, work.StateFailed, reason)
 	case OutcomeDetached:
 		// The detached runtime is confirmed gone, but nothing captured its
 		// terminal result — the stream ended before the process did. The
@@ -899,6 +907,7 @@ func (d *Dispatcher) drain() {
 const shutdownConfirmPoll = 200 * time.Millisecond
 
 func (d *Dispatcher) shutdownAttempt(live *liveAttempt, runDone <-chan error) {
+	live.cut = true
 	stopCtx, stopCancel := context.WithTimeout(context.Background(), d.cfg.StopGrace)
 	stopped, stopErr := d.runtime.Stop(stopCtx, live.locator)
 	confirmed := stopErr == nil && stopped

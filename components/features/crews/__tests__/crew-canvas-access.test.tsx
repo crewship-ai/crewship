@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest"
-import { cleanup, render, screen } from "@testing-library/react"
+import { cleanup, render, screen, waitFor } from "@testing-library/react"
 
 // Which actions the crew page hands to its tabs, for each role. The server
 // checks the same: internal/api/router_crews.go and crews_update.go.
@@ -23,10 +23,16 @@ import { CrewCanvas } from "../crew-canvas"
 
 const crew = { id: "c1", workspace_id: "ws", name: "Ops", slug: "ops", description: null, color: null, icon: null, avatar_style: null, network_mode: "restricted", allowed_domains: [], container_memory_mb: 4096, container_cpus: 2, devcontainer_config: null, mise_config: null, created_at: "", updated_at: "" }
 
+// GET /crews/{id}/containers as the server answers it (crewContainersResponse in crew_container_inventory.go).
+const containers = [
+  { name: "crewship-team-ops-c1", image: "docker.io/library/crewship-cache:8b43", kind: "crew", status: "running", cpu_percent: 0, memory_mb: 0, agent_count: 5 },
+  { name: "crewship-svc-ops-db", image: "postgres:17", kind: "sidecar", status: "stopped", cpu_percent: null, memory_mb: null, agent_count: null },
+]
+
 async function offered(tab: "overview" | "team") {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = new URL(String(input), "http://localhost").pathname
-    return Response.json(path === "/api/v1/crews" ? [crew] : path === "/api/v1/crews/c1" ? crew : [])
+    return Response.json(path === "/api/v1/crews" ? [crew] : path === "/api/v1/crews/c1" ? crew : path === "/api/v1/crews/c1/containers" ? { containers } : [])
   })
   render(<CrewCanvas workspaceId="ws" crewSlug="ops" agentsForCrew={[]} tab={tab} onTabChange={vi.fn()} saveGuardRef={{ current: null }} onCrewChanged={vi.fn()}
     onSelectAgent={vi.fn()} onOpenTerminal={vi.fn()} onOpenFiles={vi.fn()} onBackToCrews={vi.fn()} provisioning={{ detail: [] } as never} />)
@@ -57,4 +63,10 @@ it.each([
 ] as const)("Team for %s (may add agents to the crew: %s)", async (role, agentHere, actions) => {
   Object.assign(h, { role, manages: false, agentHere })
   expect(await offered("team")).toEqual(actions)
+})
+
+it("hands on the running container, so that it can be stopped", async () => {
+  Object.assign(h, { role: "ADMIN", manages: false, agentHere: false })
+  await offered("overview")
+  await waitFor(() => expect(h.overview.containers).toEqual(containers))
 })

@@ -296,7 +296,8 @@ func (h *AssignmentHandler) scanRunningOlderThan(ctx context.Context, cutoff, no
 // staleness bound: max(target agent's timeout_seconds +
 // runningSweepGraceMargin, floor). Sweeper only — this is what lets an
 // operator configure timeout_seconds >= the floor without the sweeper
-// killing the run mid-flight.
+// killing the run mid-flight. A row whose lease is still being renewed is
+// alive whatever its age: an agent without a time limit may work for days.
 //
 // LEFT JOIN keeps rows whose target agent was hard-deleted sweepable
 // (COALESCE treats a missing timeout as 0, so the floor governs).
@@ -310,10 +311,11 @@ func (h *AssignmentHandler) scanRunningStuck(ctx context.Context, now time.Time,
 		SELECT asn.id FROM assignments asn
 		  LEFT JOIN agents ag ON ag.id = asn.assigned_to_id
 		 WHERE asn.status = 'RUNNING' AND NOT EXISTS (SELECT 1 FROM work_items w WHERE w.source='assignment' AND w.domain_kind='assignment' AND w.domain_id=asn.id)
+		   AND (asn.lease_expires_at IS NULL OR asn.lease_expires_at < ?)
 		   AND (julianday(?) - julianday(COALESCE(asn.running_at, asn.started_at, asn.created_at))) * 86400.0
 		       > MAX(COALESCE(ag.timeout_seconds, 0) + ?, ?)
 		 ORDER BY asn.created_at ASC`,
-		nowStr, runningSweepGraceMargin.Seconds(), floor.Seconds())
+		now.UTC().Format(timeFmtRFC3339), nowStr, runningSweepGraceMargin.Seconds(), floor.Seconds())
 	if err != nil {
 		return nil, fmt.Errorf("scan stuck RUNNING assignments: %w", err)
 	}

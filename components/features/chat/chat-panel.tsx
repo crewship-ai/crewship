@@ -679,7 +679,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   }, [sessionId,workspaceId,currentUserId,chatReadScope,isDraft,profileRetry])
 
   const [incompleteAuditScope, setIncompleteAuditScope] = useState<string>()
-  const { turns, sendMessage, stopGeneration, stopping, regenerateLastTurn, resendNotRun, editAndResend, takeBackUnconfirmed, heldSends, loadHistory, markHistoryUnavailable, markHistoryDenied, historyDenied, resubscribeSession, isStreaming, connectionStatus, connectionReason, retryConnection, runState, modelRetry, contextReport, queue } = useChat({
+  const { turns, sendMessage, stopGeneration, stopping, waitingForBuild, regenerateLastTurn, resendNotRun, editAndResend, takeBackUnconfirmed, heldSends, loadHistory, markHistoryUnavailable, markHistoryDenied, historyDenied, resubscribeSession, isStreaming, connectionStatus, connectionReason, retryConnection, runState, modelRetry, contextReport, queue } = useChat({
     canSend: canChat,
     sendOptIns: design === "v5" ? CHAT_V5_SEND_OPT_INS : undefined,
     realtimeEnabled: sessionRealtime,
@@ -2766,10 +2766,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const v5QueueList = v5Queueing && queue ? <V5Queue state={queue.state} userId={currentUserId} agentName={agentName} editingItemId={queue.editingItemId}
     onRemove={(id) => { if (!queue.remove(id)) toast.error(NOT_CONNECTED_QUEUE) }} onSendNow={(id) => { if (!queue.sendNow(id)) toast.error(NOT_CONNECTED_QUEUE) }}
     onEdit={(item) => {
-      const result = queue.removeForEdit(item.id, () => {
-        setArtifactContext({ id: ++artifactContextNonce.current, text: item.content, scope: artifactScope })
-        focusComposer()
-      })
+      const result = queue.removeForEdit(item.id, item.content, () => focusComposer())
       if (result === "offline") toast.error(NOT_CONNECTED_QUEUE)
     }} /> : null
   // Chat v5 · B9: say "will be answered after that" only when the server recorded the wait.
@@ -2860,6 +2857,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
           draftSendable={draftSendable}
           stopGeneration={stopGeneration}
           stopping={stopping}
+          waitingForBuild={waitingForBuild}
           ensureSession={ensureSessionForSend}
           ensureSessionForUpload={ensureSessionForUpload}
           sendMessage={v5Send}
@@ -2995,6 +2993,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
             draftSendable={draftSendable}
             stopGeneration={stopGeneration}
             stopping={stopping}
+            waitingForBuild={waitingForBuild}
             ensureSession={ensureSessionForSend}
             ensureSessionForUpload={ensureSessionForUpload}
             sendMessage={sendFromComposer}
@@ -3142,6 +3141,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
           draftSendable={draftSendable}
           stopGeneration={stopGeneration}
           stopping={stopping}
+          waitingForBuild={waitingForBuild}
           ensureSession={ensureSessionForSend}
           ensureSessionForUpload={ensureSessionForUpload}
           sendMessage={sendFromComposer}

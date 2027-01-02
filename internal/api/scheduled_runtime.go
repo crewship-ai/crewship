@@ -47,10 +47,7 @@ func (rt *ScheduledRuntime) Run(ctx context.Context, a dispatch.Assignment, star
 		return fmt.Errorf("%w: invalid scheduled input", errWebhookInputUnreadable)
 	}
 	h := rt.h
-	// Preserve the legacy scheduler's hard cap even if an agent has no
-	// per-run timeout configured. The dispatcher separately owns stop and
-	// reconciliation when this deadline fires.
-	runCtx, cancel := context.WithTimeout(ctx, scheduledAgentRunTimeout)
+	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	launch := &webhookLaunch{cancel: cancel, workID: a.Item.ID, runID: a.RunID,
 		generation: a.Generation, store: work.NewStore(h.db)}
@@ -124,11 +121,14 @@ func (rt *ScheduledRuntime) Run(ctx context.Context, a dispatch.Assignment, star
 			Content: in.Prompt, Timestamp: time.Now().UTC(),
 		})
 	}
+	// From here on it is the agent's time. The dispatcher separately owns stop
+	// and reconciliation when this deadline fires.
+	runCtx, endRun := withUnattendedDeadline(runCtx, info.TimeoutSecs)
+	defer endRun()
 	req := info.ToAgentRunRequest(chatbridge.AgentRunOverrides{
 		ChatID: chatID, ContainerID: containerID, UserMessage: in.Prompt,
 		LLMModel: info.LLMModel, TimeoutSecs: info.TimeoutSecs,
 		MemoryMB: info.MemoryMB, CPUs: info.CPUs,
-		MaxTurns: orchestrator.RoutineMaxTurns,
 	})
 	req.RuntimeUse = runtimeUse
 	if req.CrewID == "" {
@@ -141,7 +141,7 @@ func (rt *ScheduledRuntime) Run(ctx context.Context, a dispatch.Assignment, star
 	capability, endArtifactRun := recordAgentScheduleArtifactRun(runCtx, h.db, h.logger, artifactrun.Run{
 		WorkspaceID: a.Item.WorkspaceID, CrewID: info.CrewID, AgentID: in.AgentID, RunID: a.RunID,
 		Trigger: artifactrun.TriggerScheduled, Source: artifactrun.SourceAgentSchedule,
-	}, a.Item.CreatedAt, artifactrun.TTLFor(scheduledAgentRunTimeout))
+	}, a.Item.CreatedAt, artifactrun.TTLFor(unattendedRunTimeout(info.TimeoutSecs)))
 	defer endArtifactRun()
 	req = req.WithArtifactRun(capability)
 	location := orchestrator.RunLocation{ContainerID: req.ContainerID, AgentSlug: req.AgentSlug, RunID: req.RunID}
@@ -179,6 +179,9 @@ func (rt *ScheduledRuntime) Run(ctx context.Context, a dispatch.Assignment, star
 		base(event)
 	}
 	runCtx = journal.WithRunID(runCtx, a.RunID)
+	var completedAt string
+	req.CapturedExit = func(at string) { completedAt = at }
+	req.ObservedEnd = req.CapturedExit
 	startedAt := time.Now()
 	runErr := h.orch.RunAgent(runCtx, req, handler)
 	launch.noteOutcome(runErr)
@@ -200,7 +203,7 @@ func (rt *ScheduledRuntime) Run(ctx context.Context, a dispatch.Assignment, star
 	}
 	settleCtx, settleCancel := context.WithTimeout(context.WithoutCancel(runCtx), 30*time.Second)
 	defer settleCancel()
-	if err := launch.RecordResult(settleCtx, work.RunResult{ExitCode: exitCode, ErrorMessage: errMsg, Metadata: meta}); err != nil {
+	if err := launch.RecordResult(settleCtx, work.RunResult{ExitCode: exitCode, ErrorMessage: errMsg, Metadata: meta, CompletedAt: completedAt}); err != nil {
 		return fmt.Errorf("scheduled run result not preserved: %w: %w", work.ErrRunResultUnstored, err)
 	}
 	if usage, ok := chatbridge.ResultUsageForLedger(info.WorkspaceID, info.CrewID, in.AgentID, resolvedModel, acc.MeteredResultMeta()); ok {

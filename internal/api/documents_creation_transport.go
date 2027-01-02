@@ -53,7 +53,7 @@ func (h *PageHandler) artifactAgentRequestMode(w http.ResponseWriter, r *http.Re
 		replyError(w, 403, "no_human_principal")
 		return r, false
 	}
-	ctx := context.WithValue(r.Context(), artifactRunKey{}, a)
+	ctx := withArtifactRunSignIn(context.WithValue(r.Context(), artifactRunKey{}, a), a)
 	ctx = context.WithValue(ctx, ctxUser, &AuthUser{ID: a.HumanUserID})
 	ctx = context.WithValue(ctx, ctxWorkspaceID, ws)
 	ctx = context.WithValue(ctx, ctxRole, role)

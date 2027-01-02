@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -1001,7 +1002,7 @@ func (h *WebhookHandler) runWebhookAgent(
 	// threaded in from the webhook handler.
 	// ctx already carries WithoutCancel from dispatchAccepted.
 	{
-		runCtx, cancel := context.WithTimeout(ctx, webhookAgentRunTimeout)
+		runCtx, cancel := withUnattendedDeadline(ctx, info.TimeoutSecs)
 		defer cancel()
 		// Put the run on the context so every journal entry the orchestrator
 		// emits beneath it inherits trace_id = runID. Its JournalEntry has no
@@ -1056,7 +1057,7 @@ func (h *WebhookHandler) runWebhookAgent(
 		capability, endArtifactRun := recordWebhookArtifactRun(runCtx, h.db, h.logger, artifactrun.Run{
 			WorkspaceID: info.WorkspaceID, CrewID: info.CrewID, AgentID: agentID, RunID: runID,
 			Trigger: artifactrun.TriggerWebhook, Source: "agent_webhook",
-		}, artifactrun.TTLFor(webhookAgentRunTimeout))
+		}, artifactrun.TTLFor(unattendedRunTimeout(info.TimeoutSecs)))
 		defer endArtifactRun()
 		req = req.WithArtifactRun(capability)
 
@@ -1098,6 +1099,8 @@ func (h *WebhookHandler) runWebhookAgent(
 		startedAt := time.Now()
 		var capturedCompletedAt string
 		req.CapturedExit = func(at string) { capturedCompletedAt = at }
+		var observedEnd string
+		req.ObservedEnd = func(at string) { observedEnd = at }
 		// Guard against running while a backup holds the workspace
 		// lock — otherwise this run's state would be written behind
 		// the in-flight dump and miss from the bundle.
@@ -1195,7 +1198,7 @@ func (h *WebhookHandler) runWebhookAgent(
 				if detached {
 					exitCodePtr = nil
 				}
-				if storeErr := recorder.RecordResult(settleCtx, work.RunResult{ExitCode: exitCodePtr, ErrorMessage: errMsg, Metadata: completedMeta, CompletedAt: capturedCompletedAt}); storeErr != nil {
+				if storeErr := recorder.RecordResult(settleCtx, work.RunResult{ExitCode: exitCodePtr, ErrorMessage: errMsg, Metadata: completedMeta, CompletedAt: cmp.Or(capturedCompletedAt, observedEnd)}); storeErr != nil {
 					return fmt.Errorf("webhook: preserve result for settlement: %w: %w", work.ErrRunResultUnstored, storeErr)
 				}
 				return err
@@ -1204,14 +1207,7 @@ func (h *WebhookHandler) runWebhookAgent(
 		if detached {
 			return err
 		}
-		var updateErr error
-		if capturedCompletedAt == "" {
-			updateErr = h.resolver.UpdateRun(settleCtx, runID, status, exitCodePtr, errMsg, completedMeta)
-		} else if updater, ok := h.resolver.(chatbridge.CompletionTimeUpdater); ok {
-			updateErr = updater.UpdateRunWithCompletion(settleCtx, runID, status, exitCodePtr, errMsg, completedMeta, capturedCompletedAt)
-		} else {
-			updateErr = errors.New("resolver cannot retain captured completion time")
-		}
+		updateErr := chatbridge.UpdateEndedRun(settleCtx, h.resolver, runID, status, exitCodePtr, errMsg, completedMeta, capturedCompletedAt, observedEnd)
 		if updateErr != nil {
 			h.logger.Warn("failed to update run status", "run_id", runID, "status", status, "error", updateErr)
 		}

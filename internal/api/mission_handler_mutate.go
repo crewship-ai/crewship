@@ -161,6 +161,7 @@ func (h *MissionHandler) Update(w http.ResponseWriter, r *http.Request) {
 	// fire AFTER persistence — see emitMissionOutcomeLessonAsync. Empty
 	// means either no status change or a non-terminal transition.
 	var committedTerminalStatus string
+	var stopped []cancelTarget
 
 	// Validate status transition
 	if req.Status != nil {
@@ -199,6 +200,22 @@ func (h *MissionHandler) Update(w http.ResponseWriter, r *http.Request) {
 			internalError(w, r, h.logger, "update mission status", err)
 			return
 		}
+		// The history is where an agent's start looks for a person's stop.
+		if user := UserFromContext(r.Context()); user != nil {
+			if _, err = persistIssueActivityTx(r.Context(), tx, issueEvent{
+				MissionID: missionID, ActorType: "user", ActorID: user.ID, Action: actionStatusChanged,
+				Details: currentStatus + " → " + newStatus, From: currentStatus, To: newStatus,
+			}); err != nil {
+				internalError(w, r, h.logger, "record mission status", err)
+				return
+			}
+		}
+		if endsIssueWork(newStatus) {
+			if stopped, err = stopIssueWorkTx(r.Context(), tx, missionID, issueWorkCaller{}, now); err != nil {
+				internalError(w, r, h.logger, "stop the work of a cancelled mission", err)
+				return
+			}
+		}
 		if _, terminal := terminalStatusToLessonKindLocal(newStatus); terminal {
 			committedTerminalStatus = newStatus
 		}
@@ -227,6 +244,7 @@ func (h *MissionHandler) Update(w http.ResponseWriter, r *http.Request) {
 		internalError(w, r, h.logger, "commit mission update", err)
 		return
 	}
+	(&IssueHandler{db: h.db, logger: h.logger, journal: noopEmitter{}, container: h.container}).hardStopTargets(r.Context(), WorkspaceIDFromContext(r.Context()), missionID, stopped)
 
 	// F4.5 mission outcomes → crew memory. Fires only when the
 	// transition was to a terminal state; the helper is a no-op
@@ -276,6 +294,21 @@ func (h *MissionHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback() //nolint:errcheck
+	var known bool
+	if err := tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM missions WHERE id=? AND crew_id=? AND workspace_id=?)`, missionID, crewID, wsID).Scan(&known); err != nil {
+		internalError(w, r, h.logger, "delete mission: find", err)
+		return
+	}
+	if known {
+		if err := stopDeletedIssueWorkTx(r.Context(), tx, missionID, time.Now().UTC().Format(time.RFC3339)); err != nil {
+			if errors.Is(err, errIssueWorkUnstoppable) {
+				writeProblem(w, r, http.StatusConflict, issueWorkUnstoppable)
+				return
+			}
+			internalError(w, r, h.logger, "delete mission: stop its work", err)
+			return
+		}
+	}
 	if err := releaseIssueExecutionRefsTx(r.Context(), tx,
 		`SELECT id FROM missions WHERE id = ? AND crew_id = ? AND workspace_id = ? AND status IN ('PLANNING', 'CANCELLED')`,
 		missionID, crewID, wsID); err != nil {

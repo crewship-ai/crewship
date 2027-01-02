@@ -9,6 +9,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/tsformat"
 	"github.com/crewship-ai/crewship/internal/untrusted"
+	workledger "github.com/crewship-ai/crewship/internal/work"
 )
 
 // checkIssueExecution drives durable work -> lead review -> correction rounds.
@@ -85,6 +86,12 @@ func (e *MissionEngine) checkIssueExecution(ctx context.Context, ms *missionStat
 		routineEvidence = "Routine run " + routineRun + " result:\n" + output + "\n"
 	}
 
+	// Work that a restart cut off may have had effects. Only a person has it done
+	// again, so this round neither reviews it nor hands it out once more.
+	var interrupted bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM assignments WHERE issue_execution_id=? AND status='FAILED' AND error_message=?)`, id, workledger.ReasonAssignmentInterrupted).Scan(&interrupted); err != nil {
+		return true, err
+	}
 	if stage == "reviewing" {
 		var result, outcome, runStatus string
 		err = tx.QueryRowContext(ctx, `SELECT COALESCE(a.result_summary,''),COALESCE(a.outcome,''),a.status FROM mission_tasks t JOIN assignments a ON a.id=t.assignment_id WHERE t.id=?`, reviewTask).Scan(&result, &outcome, &runStatus)
@@ -116,7 +123,7 @@ func (e *MissionEngine) checkIssueExecution(ctx context.Context, ms *missionStat
 			}
 			return true, e.settleIssueExecution(ctx, tx, ms, id, "accepted", next, handoff.Summary, now)
 		}
-		if verdict == "needs_human" || attempt >= 2 {
+		if verdict == "needs_human" || attempt >= 2 || interrupted {
 			return true, e.settleIssueExecution(ctx, tx, ms, id, "needs_human", "REVIEW", "Human review required: "+handoff.Summary, now)
 		}
 		// The reviewer can return work only to a live worker from this execution.
@@ -163,6 +170,16 @@ func (e *MissionEngine) checkIssueExecution(ctx context.Context, ms *missionStat
 	if pendingTasks > 0 {
 		return true, nil
 	}
+	stopped, err := issueWorkerStopped(ctx, tx, id)
+	if err != nil {
+		return true, err
+	}
+	if stopped {
+		return true, e.settleIssueExecution(ctx, tx, ms, id, "needs_human", "REVIEW", "An agent working on this issue was stopped, so nothing was assigned again. Check what is done and decide how to continue.", now)
+	}
+	if interrupted {
+		return true, e.settleIssueExecution(ctx, tx, ms, id, "failed", "FAILED", "An agent was interrupted, so the results were not reviewed. Check what was already done, then start the issue again.", now)
+	}
 	// All workers are terminal. Include evidence even on failure so the Lead can
 	// request an explicit corrective step, never silently accept a crashed run.
 	rows, err := tx.QueryContext(ctx, `SELECT a.slug,s.status,COALESCE(s.outcome,''),substr(COALESCE(s.result_summary,''),1,10000) FROM assignments s JOIN agents a ON a.id=s.assigned_to_id WHERE s.issue_execution_id=? ORDER BY s.created_at,s.id LIMIT 30`, id)
@@ -206,6 +223,22 @@ The summary must state what you checked and specific corrections or remaining bl
 	}
 	e.broadcastMissionStatus(ms, status)
 	return true, nil
+}
+
+// issueWorkerStopped reports whether a person stopped an agent in the middle of
+// work for this execution. A Lead review would hand the same work out again. Work
+// that finished before the stop is not affected, and a crash is not a stop.
+//
+// The ledger names the stop on the attempt. After a restart the request can be
+// missing there, and the stored result of the run has the origin instead.
+func issueWorkerStopped(ctx context.Context, tx *sql.Tx, executionID string) (bool, error) {
+	var stopped bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM assignments s
+ JOIN work_items w ON w.source='assignment' AND w.domain_kind='assignment' AND w.domain_id=s.id AND w.workspace_id=s.workspace_id
+ JOIN work_attempts a ON a.work_id=w.id AND a.generation=w.generation
+ WHERE s.issue_execution_id=? AND s.status<>'COMPLETED'
+ AND (a.cancel_requested_by='agent_stop' OR CASE WHEN json_valid(a.run_result_json) THEN json_extract(a.run_result_json,'$.metadata.stop_origin') IS 'agent_stop' ELSE 0 END))`, executionID).Scan(&stopped)
+	return stopped, err
 }
 
 func insertIssueExecutionTask(ctx context.Context, tx *sql.Tx, missionID, executionID, worker, title, note, now string) error {

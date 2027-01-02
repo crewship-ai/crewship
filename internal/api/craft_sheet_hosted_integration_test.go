@@ -305,8 +305,8 @@ func TestHostedGridcraftMCPAttachedReceiver(t *testing.T) {
 	case <-t.Context().Done():
 		t.Fatal(t.Context().Err())
 	}
-	if response := call(validBearer, "tools/call", args); !strings.Contains(response, CraftSheetReasonAuthExpired) || strings.Contains(response, "A_") {
-		t.Fatalf("expired run credential was not diagnosed: %s", response)
+	if response := call(validBearer, "tools/call", args); !strings.Contains(response, "A_") || strings.Contains(response, `"isError":true`) {
+		t.Fatalf("a run outlived its access token and lost the Sheet: %s", response)
 	}
 	if response := call("agtv2.invalid", "tools/call", args); !strings.Contains(response, CraftSheetReasonNotAttached) || strings.Contains(response, CraftSheetReasonAuthExpired) {
 		t.Fatalf("unauthenticated caller learned credential state: %s", response)

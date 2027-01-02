@@ -168,7 +168,7 @@ func (h *InternalHandler) WorkspaceOverview(w http.ResponseWriter, r *http.Reque
 
 	if err := h.db.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM missions
-		WHERE workspace_id = ? AND status NOT IN ('done', 'closed', 'cancelled', 'canceled')`, wsID).Scan(&out.OpenIssues); err != nil {
+		WHERE workspace_id = ? AND mission_type = 'issue' AND `+openIssueCondition, wsID).Scan(&out.OpenIssues); err != nil {
 		h.logger.Warn("workspace overview: open issues", "error", err)
 	}
 
@@ -330,9 +330,9 @@ func (h *InternalHandler) CreateCrew(w http.ResponseWriter, r *http.Request) {
 	}
 
 	_, err := h.db.ExecContext(r.Context(), `
-		INSERT INTO crews (id, workspace_id, name, slug, description, icon, color, network_mode, autonomy_level, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		crewID, wsID, body.Name, body.Slug, body.Description, icon, color, database.DefaultCrewNetworkMode, newLevel, now, now)
+		INSERT INTO crews (id, workspace_id, name, slug, description, icon, color, network_mode, autonomy_level, issue_prefix, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		crewID, wsID, body.Name, body.Slug, body.Description, icon, color, database.DefaultCrewNetworkMode, newLevel, newCrewIssuePrefix(body.Slug), now, now)
 	if err != nil {
 		if isUniqueViolationOn(err, "crews.workspace_id", "crews.slug") {
 			replyError(w, http.StatusConflict, fmt.Sprintf("crew with slug '%s' already exists", body.Slug))
@@ -581,7 +581,7 @@ func (h *InternalHandler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		body.RoleTitle, body.AgentRole,
 		body.CLIAdapter, nilIfEmpty(body.LLMProvider), nilIfEmpty(body.LLMModel), body.ToolProfile, body.SystemPrompt,
 		initialStatus,
-		1800, true, webhookSecret, avatarstyle.Seed(nil, body.Slug), now, now)
+		0, true, webhookSecret, avatarstyle.Seed(nil, body.Slug), now, now)
 	if err != nil {
 		h.logger.Error("internal create agent", "error", err)
 		replyError(w, http.StatusInternalServerError, "failed to create agent")

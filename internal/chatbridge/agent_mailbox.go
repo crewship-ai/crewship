@@ -252,6 +252,25 @@ func (b *Bridge) olderChatWaits(ctx context.Context, agentID, chatID, itemID str
 	return older
 }
 
+// ownQueueWaits reports whether chatID already has a message that waits in
+// agentID's mailbox and can start, or that was claimed and is about to. The
+// caller holds the chat's run slot, so no claim runs meanwhile. A failed check lets the send go on, like
+// olderChatWaits.
+func (b *Bridge) ownQueueWaits(ctx context.Context, agentID, chatID string) bool {
+	if b.queue == nil {
+		return false
+	}
+	if b.claimedItemWaits(chatID) {
+		return true
+	}
+	waits, err := b.queue.ChatWaitsForAgent(ctx, agentID, chatID)
+	if err != nil {
+		b.logger.Warn("cannot check the chat's own queue", "chat_id", chatID, "agent_id", agentID, "error", err)
+		return false
+	}
+	return waits
+}
+
 // wakeWaitingMailboxes wakes every agent some queued item waits for: after a
 // restart, and on each sweep as a backstop for a wake that never came. It
 // also drops ledger waits of chats that left the mailbox, so a stale wait

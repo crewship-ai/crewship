@@ -104,8 +104,8 @@ describe("useChatQueue", () => {
     const edit = vi.fn()
     const second = vi.fn()
     act(() => {
-      expect(hook.result.current.surface.removeForEdit("cq_1", edit)).toBe("sent")
-      expect(hook.result.current.surface.removeForEdit("cq_2", second)).toBe("pending")
+      expect(hook.result.current.surface.removeForEdit("cq_1", "text", edit)).toBe("sent")
+      expect(hook.result.current.surface.removeForEdit("cq_2", "text", second)).toBe("pending")
     })
     expect(sent).toHaveLength(1)
     const ack = { ...JSON.parse(sent[0].payload as string), action: "queue_remove", ok: true }
@@ -129,24 +129,35 @@ describe("useChatQueue", () => {
   it("drops rejected and disconnected edits even when an old successful reply arrives later", () => {
     const { hook, sent } = setup()
     const edit = vi.fn()
-    act(() => { hook.result.current.surface.removeForEdit("cq_1", edit) })
+    act(() => { hook.result.current.surface.removeForEdit("cq_1", "text", edit) })
     const rejected = { ...JSON.parse(sent[0].payload as string), action: "queue_remove", ok: false, error: "not_found" }
     act(() => {
       hook.result.current.handleFrame({ type: "queue_action_result", payload: rejected }, "c1")
       hook.result.current.handleFrame({ type: "queue_action_result", payload: { ...rejected, ok: true } }, "c1")
-      expect(hook.result.current.surface.removeForEdit("cq_2", edit)).toBe("sent")
+      expect(hook.result.current.surface.removeForEdit("cq_2", "text", edit)).toBe("sent")
     })
     const disconnected = { ...JSON.parse(sent[2].payload as string), action: "queue_remove", ok: true }
     act(() => {
       hook.result.current.cancelPendingEdit()
       hook.result.current.handleFrame({ type: "queue_action_result", payload: disconnected }, "c1")
-      expect(hook.result.current.surface.removeForEdit("cq_2", edit)).toBe("sent")
+      expect(hook.result.current.surface.removeForEdit("cq_2", "text", edit)).toBe("sent")
       hook.result.current.handleFrame({ type: "queue_action_result", payload: disconnected }, "c1")
     })
     expect(edit).not.toHaveBeenCalled()
     const retried = { ...JSON.parse(sent[3].payload as string), action: "queue_remove", ok: true }
     act(() => { hook.result.current.handleFrame({ type: "queue_action_result", payload: retried }, "c1") })
     expect(edit).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not say a message is gone when the queue could not be read", () => {
+    const { hook, sent } = setup()
+    act(() => { hook.result.current.surface.removeForEdit("cq_1", "text", vi.fn()) })
+    const ack = { ...JSON.parse(sent[0].payload as string), action: "queue_remove", ok: false }
+    act(() => { hook.result.current.handleFrame({ type: "queue_action_result", payload: { ...ack, error: "unavailable" } }, "c1") })
+    expect(toast.warning).toHaveBeenLastCalledWith("The queue could not be read, so nothing was changed. Your message may still be waiting.")
+    expect(sent.at(-1)?.type).toBe("queue_list")
+    act(() => { hook.result.current.handleFrame({ type: "queue_action_result", payload: { ...ack, error: "not_found" } }, "c1") })
+    expect(toast.warning).toHaveBeenLastCalledWith("That queued message is no longer in the queue.")
   })
 
   it("warns and refreshes on a failed action, and ignores unrelated frames", () => {

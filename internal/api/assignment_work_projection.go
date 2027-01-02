@@ -10,6 +10,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
+	"github.com/crewship-ai/crewship/internal/scrubber"
 	"github.com/crewship-ai/crewship/internal/work"
 )
 
@@ -142,6 +143,10 @@ func (rt *AssignmentRuntime) project(ctx context.Context, id string) error {
 	if status == "COMPLETED" {
 		message = ""
 	}
+	interrupted := status == "FAILED" && reason == work.ReasonAssignmentInterrupted
+	if interrupted {
+		message = reason
+	}
 	outcome, defaultReason := orchestrator.DeriveOutcome(status, orchestrator.ReportedOutcome(result), true)
 	if message == "" {
 		message = defaultReason
@@ -171,11 +176,21 @@ func (rt *AssignmentRuntime) project(ctx context.Context, id string) error {
 			return err
 		}
 	}
-	if err = assignmentMissionCommentTx(ctx, tx, id, agent, status, outcome, result, message, stamp); err != nil {
+	failedIssue := ""
+	if interrupted {
+		commandLeft := observed.ErrorMessage != nil && strings.Contains(*observed.ErrorMessage, orchestrator.ErrStoppedCommandMayFinish.Error())
+		failedIssue, err = interruptedIssueTx(ctx, tx, id, agent, isoMillisNow(), commandLeft)
+	} else {
+		err = assignmentMissionCommentTx(ctx, tx, id, agent, status, outcome, result, message, stamp)
+	}
+	if err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
 		return err
+	}
+	if failedIssue != "" {
+		broadcastWorkspaceEvent(h.hub, ws, "mission.updated", map[string]string{"id": failedIssue, "crew_id": crew, "status": "FAILED"})
 	}
 	// Stable receipt binds terminal lifecycle to the same persisted result. A
 	// crash before the final marker retries this receipt and the callback.
@@ -240,7 +255,34 @@ func (rt *AssignmentRuntime) project(ctx context.Context, id string) error {
 	if status == "CANCELLED" {
 		event = "assignment_cancelled"
 	}
-	broadcastChannelEvent(h.hub, "session", chat, event, map[string]string{"id": id, "target": slug, "outcome": outcome})
+	payload := map[string]string{"id": id, "target": slug, "outcome": outcome}
+	// The people of this chat may read the result only when the work was asked
+	// for here. Work that another chat asked for has the readers of that chat.
+	var askedHere bool
+	if err = h.db.QueryRowContext(ctx, `SELECT COALESCE(a.chat_origin_id,'')='' OR EXISTS(SELECT 1 FROM execution_origins o WHERE o.id=a.chat_origin_id AND o.workspace_id=a.workspace_id AND o.chat_id=a.chat_id) FROM assignments a WHERE a.id=?`, id).Scan(&askedHere); err != nil {
+		h.logger.Warn("read which chat asked for an assignment", "assignment_id", id, "error", err)
+	}
+	switch status {
+	case "COMPLETED":
+		if askedHere {
+			payload["result"] = chatEventResult(result)
+		}
+	case "FAILED":
+		payload["error"] = userFacingAssignmentError(message)
+	}
+	broadcastChannelEvent(h.hub, "session", chat, event, payload)
 	broadcastRunOutcome(ctx, h.db, h.hub, ws, id, status, outcome)
 	return nil
+}
+
+// chatEventResult is a result as the chat shows it. The run's own secrets left
+// the text when it was collected, as they leave an agent's answer; secrets that
+// are known by their shape are masked here once more.
+func chatEventResult(result string) string {
+	const most = 2000
+	text := []rune(scrubber.New().Scrub(result))
+	if len(text) <= most {
+		return string(text)
+	}
+	return string(text[:most]) + "… (shortened; ask the agent in this chat for the full result)"
 }

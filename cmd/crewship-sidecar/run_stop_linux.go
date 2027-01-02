@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -76,6 +78,9 @@ func probeExactProcessSupport(output io.Writer) error {
 	if err := unix.PidfdSendSignal(fd, 0, nil, 0); err != nil {
 		return err
 	}
+	if err := probePeerSignal(); err != nil {
+		return err
+	}
 	if _, err := os.Stat("/proc/self/ns/pid"); err != nil {
 		return err
 	}
@@ -93,6 +98,46 @@ func probeExactProcessSupport(output io.Writer) error {
 	}
 	_, err = fmt.Fprintf(output, "crewship-run-stop-process-v1 %x\n", hash.Sum(nil))
 	return err
+}
+
+// sendProbeSignal is replaced by tests that stand in for a refusing kernel.
+var sendProbeSignal = func(fd int) error { return unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0) }
+
+// probePeerSignal ends another process of this container, as a stop would.
+// The signal 0 to itself above has passed on rootful Podman whose AppArmor
+// profile then refused the stop, and a run captured there could not be ended.
+func probePeerSignal() error {
+	peer := exec.Command("/proc/self/exe", probePeerFlag)
+	hold, err := peer.StdinPipe()
+	if err != nil {
+		return err
+	}
+	if err := peer.Start(); err != nil {
+		return err
+	}
+	defer func() {
+		_ = hold.Close() // it ends by itself where no signal reaches it
+		_ = peer.Wait()
+	}()
+	fd, err := unix.PidfdOpen(peer.Process.Pid, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	// A stop first identifies its target by these, which a profile can refuse too.
+	if _, err := os.Stat(fmt.Sprintf("/proc/%d/ns/pid", peer.Process.Pid)); err != nil {
+		return fmt.Errorf("identify another process: %w", err)
+	}
+	if _, err := processStartTicks(peer.Process.Pid); err != nil {
+		return err
+	}
+	if err := sendProbeSignal(fd); err != nil {
+		return fmt.Errorf("signal another process: %w", err)
+	}
+	if !waitPidfdExit(fd, 2*time.Second) {
+		return errors.New("the signalled process did not end")
+	}
+	return nil
 }
 
 // stopBudget bounds the whole stop, so it finishes inside the provider's
@@ -140,9 +185,15 @@ type treeMember struct {
 // among the leader's ancestors in this PID namespace or by its init, started
 // no earlier than the leader, and sits in a session created inside the run,
 // which no older adopter can belong to. Any such live process blocks
-// confirmation. That includes an unrelated process with the same shape (for
-// example another execution's daemon started meanwhile): the helper cannot
-// tell them apart, so the stop stays unconfirmed rather than risk a survivor.
+// confirmation, unless its environment carries the mark of another run (see
+// runMarkOf): that run's daemon has the same shape. One that says nothing leaves
+// the stop unconfirmed rather than risk a survivor.
+//
+// One with the mark of the stopped run is a member of its tree like any other,
+// with all that descends from it: also a server that was meant to outlive the
+// turn. The stop of a run on the older transport does the same (runTreeProbe in
+// internal/orchestrator), when a person asked for it. This helper does not know
+// who asked, so a time limit and a cancelled routine end such a process too.
 func stopExactTree(pid int, start uint64, diagnostics io.Writer) (confirmed bool, err error) {
 	if pid < 2 || start == 0 {
 		return false, errors.New("invalid process identity")
@@ -187,6 +238,8 @@ func stopExactTree(pid int, start uint64, diagnostics io.Writer) (confirmed bool
 	if err := unix.PidfdSendSignal(leader, unix.SIGSTOP, nil, 0); err != nil {
 		return false, err
 	}
+	// Read while the leader is held: once it has ended it has no environment.
+	ownHome, ownRun, _ := runMarkOf(pid, start)
 	// Recorded while the leader is alive: its ancestor chain can only shrink
 	// afterwards, so every later adopter of an orphan of the tree is in it.
 	adopters, err := orphanAdoptersOf(pid)
@@ -206,7 +259,7 @@ func stopExactTree(pid int, start uint64, diagnostics io.Writer) (confirmed bool
 		if scanErr != nil {
 			return unconfirmed("process scan failed: %v", scanErr)
 		}
-		tree := treeOf(pid, procs)
+		tree := withDetached(treeOf(pid, procs), procs, adopters, start, ownHome)
 		settled := true
 		for _, member := range tree {
 			held, ok := members[member.pid]
@@ -307,7 +360,7 @@ func stopExactTree(pid int, start uint64, diagnostics io.Writer) (confirmed bool
 			fmt.Fprintln(diagnostics, "process survived the tree stop:", p.pid)
 			return false, nil
 		}
-		if p.pid != pid && mayBeOrphanOfTree(p, byPID, adopters, start) {
+		if p.pid != pid && mayBeOrphanOfTree(p, byPID, adopters, start) && !ofAnotherRun(p, ownHome, ownRun) {
 			fmt.Fprintln(diagnostics, "process possibly orphaned from the tree survived the stop:", p.pid)
 			return false, nil
 		}
@@ -364,6 +417,101 @@ func mayBeOrphanOfTree(p processStat, byPID map[int]processStat, adopters map[in
 	}
 	adopter, ok := byPID[p.ppid]
 	return !ok || adopter.session != p.session
+}
+
+// runHome is the exact HOME the server gives each run: /crew/runs/<agent>/<run>.
+// Every run is an exec of its own, so no run inherits that of another.
+var runHome = regexp.MustCompile(`^HOME=(/crew/runs/[A-Za-z0-9_-]+/([A-Za-z0-9_-]+))$`)
+
+// runMarkOf returns the HOME and the ID of the run a process is marked with, and
+// its whole environment. They are empty when the mark is not beyond doubt: the
+// environment cannot be read to its end, names no run or has two HOMEs, or is that
+// of a terminal session, as the shared terminal server gives every session the
+// environment of the run that started it.
+func runMarkOf(pid int, start uint64) (home, run, environment string) {
+	if before, err := readProcessStat(pid); err != nil || before.start != start {
+		return "", "", "" // the number was reused
+	}
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
+	if err != nil || len(raw) == 0 || raw[len(raw)-1] != 0 {
+		return "", "", ""
+	}
+	if again, err := readProcessStat(pid); err != nil || again.start != start {
+		return "", "", ""
+	}
+	homes := 0
+	for _, v := range strings.Split(string(raw), "\x00") {
+		if strings.HasPrefix(v, "TMUX=") {
+			return "", "", ""
+		}
+		if strings.HasPrefix(v, "HOME=") {
+			homes++
+			if m := runHome.FindStringSubmatch(v); m != nil {
+				home, run = m[1], m[2]
+			}
+		}
+	}
+	if homes != 1 || home == "" {
+		return "", "", ""
+	}
+	return home, run, string(raw)
+}
+
+// maybeTerminalServer reports whether the process is the shared terminal server,
+// or cannot be told from it. It keeps the environment of the run that started it
+// and serves the others too: it may hold a command of the stopped run.
+func maybeTerminalServer(pid int) bool {
+	name, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid))
+	return err != nil || strings.TrimSuffix(string(name), "\n") == "tmux: server"
+}
+
+// ofAnotherRun reports whether p is marked as a process of another run than the
+// stopped one, and nothing in its environment mentions that one. Whether the
+// other agent still works does not matter: what it left is its own. An agent that
+// gives a command the HOME of another run on purpose misleads this, as it does the
+// other looks that go by this mark. It is no security boundary between agents,
+// which share a user.
+func ofAnotherRun(p processStat, stoppedHome, stoppedRun string) bool {
+	if stoppedHome == "" || maybeTerminalServer(p.pid) {
+		return false
+	}
+	home, _, environment := runMarkOf(p.pid, p.start)
+	return home != "" && home != stoppedHome && !strings.Contains(environment, stoppedRun)
+}
+
+// withDetached adds to the tree of the stopped run what detached from it, with
+// all that descends from it. Only the exact HOME of the run tells it. The shared
+// terminal server is never ended.
+func withDetached(tree, procs []processStat, adopters map[int]bool, leaderStart uint64, home string) []processStat {
+	if home == "" {
+		return tree
+	}
+	in := make(map[int]bool, len(tree))
+	for _, p := range tree {
+		in[p.pid] = true
+	}
+	byPID := make(map[int]processStat, len(procs))
+	for _, p := range procs {
+		byPID[p.pid] = p
+	}
+	for _, p := range procs {
+		if in[p.pid] || processDead(p) || !mayBeOrphanOfTree(p, byPID, adopters, leaderStart) {
+			continue
+		}
+		if maybeTerminalServer(p.pid) {
+			continue
+		}
+		if mark, _, _ := runMarkOf(p.pid, p.start); mark != home {
+			continue
+		}
+		for _, member := range append([]processStat{p}, treeOf(p.pid, procs)...) {
+			if !in[member.pid] {
+				in[member.pid] = true
+				tree = append(tree, member)
+			}
+		}
+	}
+	return tree
 }
 
 // singleThreaded reports whether pid has at most one task left (a zombie main

@@ -132,7 +132,7 @@ test.describe("setup card — desktop", () => {
     )
     await page.goto("/onboarding")
     await page.locator("#api_key").fill("sk-ant-oat-e2e-fake-token")
-    await expect(page.getByTestId("onboarding-runtime-blocker")).toContainText("Restart the server")
+    await expect(page.getByTestId("onboarding-runtime-blocker")).toContainText("Start it again without --no-docker")
     await expect(page.getByRole("button", { name: "Continue" })).toBeDisabled()
     await expect(page.getByTestId("onboarding-blocking-reason")).toHaveText("Waiting for a container runtime.")
     inUse = true

@@ -727,6 +727,23 @@ func (s *Store) OlderChatWaits(ctx context.Context, agentID, chatID string) (boo
 	return n > 0, nil
 }
 
+// ChatWaitsForAgent reports whether chatID has a queued message that waits in
+// agentID's mailbox and could start. Paused messages, and a chat held by a
+// starting item or a credential wait, do not count: nothing would run them
+// soon, so a new message must not line up behind them.
+func (s *Store) ChatWaitsForAgent(ctx context.Context, agentID, chatID string) (bool, error) {
+	if agentID == "" || chatID == "" {
+		return false, nil
+	}
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM chat_queued_messages
+		WHERE agent_id = ? AND chat_id = ? AND state = 'queued' AND `+networkRequestsActive+` AND `+chatMayStart, agentID, chatID).Scan(&n)
+	if err != nil {
+		return false, fmt.Errorf("check the chat's mailbox wait: %w", err)
+	}
+	return n > 0, nil
+}
+
 // MailboxChats lists the chats whose queue waits for agentID and could start
 // now, ordered by the time their oldest queued item was queued, oldest
 // first, at most limit. A chat with a starting item or a credential wait is
@@ -908,6 +925,30 @@ func (s *Store) ExpiredWaits(ctx context.Context, cutoff time.Time, limit int) (
 // ChatWaits lists the credential waits of one chat.
 func (s *Store) ChatWaits(ctx context.Context, chatID string) ([]Wait, error) {
 	return s.queryWaits(ctx, `SELECT `+waitColumns+` FROM chat_credential_waits WHERE chat_id = ? ORDER BY created_at, message_id`, chatID)
+}
+
+// MessageRuns returns the runs messageID started in chatID.
+func (s *Store) MessageRuns(ctx context.Context, chatID, messageID string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT start.trace_id FROM journal_entries AS start
+JOIN chats AS chat ON chat.id = ? AND chat.workspace_id = start.workspace_id
+WHERE start.entry_type = 'run.started' AND json_valid(start.payload)
+  AND json_extract(start.payload, '$.chat_id') = ?
+  AND json_extract(start.payload, '$.trigger_message_id') = ?
+  AND start.trace_id <> ''`, chatID, chatID, messageID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var runs []string
+	for rows.Next() {
+		var run string
+		if err := rows.Scan(&run); err != nil {
+			return nil, err
+		}
+		runs = append(runs, run)
+	}
+	return runs, rows.Err()
 }
 
 // ClaimWait moves one wait from waiting to starting. Exactly one caller

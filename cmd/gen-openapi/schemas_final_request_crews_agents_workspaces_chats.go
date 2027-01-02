@@ -73,6 +73,7 @@ func finalRequestCrewsAgentsWorkspacesChatsSchemaCatalog() (map[string]DomainSch
 	add("POST", "/api/v1/agents/{agentId}/persona/suggest", "FinalCoreAgentPersonaSuggestionRequest")
 	add("POST", "/api/v1/agents/{agentId}/rehire", "FinalCoreAgentRehireRequest")
 	add("POST", "/api/v1/agents/{agentId}/stop", "FinalCoreEmptyRequest")
+	add("POST", "/api/v1/assignments/{assignmentId}/stop", "FinalCoreEmptyRequest")
 	add("POST", "/api/v1/agents/{agentId}/webhook-secret/confirm", "FinalCoreEmptyRequest")
 	add("POST", "/api/v1/agents/{agentId}/webhook-secret/rotate", "FinalCoreAgentWebhookRotateRequest")
 	add("POST", "/api/v1/bootstrap", "FinalCoreBootstrapRequest")

@@ -94,7 +94,7 @@ Choose an exact [published tag](https://github.com/crewship-ai/crewship/releases
 and pass it to Bash. This example installs a release candidate.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/crewship-ai/crewship/main/scripts/install.sh | CREWSHIP_VERSION=v0.1.0-rc.5 bash
+curl -fsSL https://raw.githubusercontent.com/crewship-ai/crewship/main/scripts/install.sh | CREWSHIP_VERSION=v0.1.0-rc.6 bash
 ```
 
 For a stable release, use its tag or omit `CREWSHIP_VERSION` to select
@@ -107,7 +107,7 @@ By default the script prefers a no-sudo user dir on your `PATH`
 `/usr/local/bin`. Override with:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/crewship-ai/crewship/main/scripts/install.sh | CREWSHIP_VERSION=v0.1.0-rc.5 CREWSHIP_INSTALL_DIR="$HOME/.crewship/bin" bash
+curl -fsSL https://raw.githubusercontent.com/crewship-ai/crewship/main/scripts/install.sh | CREWSHIP_VERSION=v0.1.0-rc.6 CREWSHIP_INSTALL_DIR="$HOME/.crewship/bin" bash
 ```
 
 <Warning>
@@ -256,6 +256,31 @@ sudo systemctl enable --now crewship
 sudo -u crewship CREWSHIP_DATA_DIR=/var/lib/crewship crewship start --no-docker
 ```
 
+If you install Docker **after** the package, the `crewship` account is not in the
+`docker` group yet and the service stops with "no permission to use the container
+runtime socket". Members of that group control the whole host through Docker, so
+Crewship does not add the account on its own. Give it access and restart:
+
+```bash
+sudo usermod -aG docker crewship && sudo systemctl restart crewship
+```
+
+Then create the first admin. The server asks for a one-time code, which it
+writes to `/var/lib/crewship/bootstrap-token` on its first start. Only the
+service account and root can read that file, so use `sudo`:
+
+```bash
+# From the terminal: reads the code from the file, asks for a password
+sudo crewship init --server http://localhost:8080 \
+  --email you@example.com --name "Your Name" \
+  --setup-token-file /var/lib/crewship/bootstrap-token
+
+# For the setup page in the browser: show the code once
+sudo cat /var/lib/crewship/bootstrap-token
+```
+
+The code stops working once the first admin exists.
+
 | Path | Purpose |
 |---|---|
 | `/usr/bin/crewship`, `/usr/bin/crewship-sidecar` | the binaries (on `PATH`) |
@@ -287,6 +312,14 @@ Until the certificate is in place, verify the macOS download against
 xattr -d com.apple.quarantine ./crewship
 ```
 </Note>
+
+### Ubuntu or Debian with rootful Podman
+
+Use Docker with the DEB package if you can. With rootful Podman on a system that
+runs AppArmor, Stop ends the agent, but a command the agent had started may go
+on after a stop, a time limit or a cancelled routine. Upgrading Podman does not
+help. See
+[Stop on rootful Podman with AppArmor](/configuration/providers#stop-on-rootful-podman-with-apparmor).
 
 ### Fedora RPM with rootless Podman
 

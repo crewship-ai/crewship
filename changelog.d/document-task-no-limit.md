@@ -1,0 +1,1 @@
+- **A document task runs until it is done.** A task given to an agent in a document's panel no longer ends after a fixed time or because it waited for the agent first. Stop, signing out and losing access to the document still end it at once.

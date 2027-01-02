@@ -18,8 +18,9 @@ func (s *DBStore) RevokeOthersTx(ctx context.Context, tx *sql.Tx, userID, keepID
 		return nil, nil, errors.New("user id required")
 	}
 	now := s.clock().UTC().Format(time.RFC3339)
-	const predicate = `user_id=? AND revoked_at IS NULL AND id!=? AND (?='' OR expires_at>?)`
-	args := []any{userID, keepID, keepID, now}
+	// Expired sessions too: a run started with one may still be working.
+	const predicate = `user_id=? AND revoked_at IS NULL AND id!=?`
+	args := []any{userID, keepID}
 	rows, err := tx.QueryContext(ctx, `SELECT id FROM user_sessions WHERE `+predicate+` ORDER BY id`, args...)
 	if err != nil {
 		return nil, nil, err

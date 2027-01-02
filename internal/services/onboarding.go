@@ -27,6 +27,7 @@ type SetupParams struct {
 	WorkspaceName   string
 	CrewName        string
 	CrewSlug        string
+	CrewIssuePrefix any // nil derives it from the slug
 	AgentName       string
 	AgentSlug       string
 	CliAdapter      string
@@ -123,9 +124,9 @@ func (s *OnboardingService) Setup(ctx context.Context, p SetupParams) (*SetupRes
 		// Create crew
 		crewID := s.idFunc()
 		if _, err = tx.ExecContext(ctx, `
-			INSERT INTO crews (id, workspace_id, name, slug, network_mode, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?)
-		`, crewID, p.WorkspaceID, p.CrewName, p.CrewSlug, database.DefaultCrewNetworkMode, p.Now, p.Now); err != nil {
+			INSERT INTO crews (id, workspace_id, name, slug, network_mode, issue_prefix, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		`, crewID, p.WorkspaceID, p.CrewName, p.CrewSlug, database.DefaultCrewNetworkMode, p.CrewIssuePrefix, p.Now, p.Now); err != nil {
 			s.logger.Error("insert crew", "error", err)
 			return nil, err
 		}
@@ -144,8 +145,8 @@ func (s *OnboardingService) Setup(ctx context.Context, p SetupParams) (*SetupRes
 		agentID := s.idFunc()
 		if _, err = tx.ExecContext(ctx, `
 			INSERT INTO agents (id, crew_id, workspace_id, name, slug, cli_adapter, llm_provider, llm_model,
-				avatar_seed, created_by_user_id, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?)
+				timeout_seconds, avatar_seed, created_by_user_id, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NULLIF(?, ''), ?, ?)
 		`, agentID, crewID, p.WorkspaceID, p.AgentName, p.AgentSlug, p.CliAdapter,
 			p.LLMProvider, p.LLMModel, avatarstyle.Seed(nil, p.AgentSlug), p.UserID, p.Now, p.Now); err != nil {
 			s.logger.Error("insert agent", "error", err)

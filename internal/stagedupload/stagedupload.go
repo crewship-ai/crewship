@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/provider"
+	"github.com/crewship-ai/crewship/internal/safepath"
 )
 
 // Root is the storage prefix of staged uploads. The leading dot keeps it out
@@ -67,13 +68,14 @@ const PlainScript = `plain() { f=$(realpath "$2"); a=$(dirname "$1"); ` +
 // through one.
 const LinkExit = 7
 
-// WriteScript writes stdin to $DEST atomically as the exec user, refusing a
+// WriteScript writes stdin to $DEST atomically as the exec user. When it fails,
+// $DEST is as it was and nothing is left beside it. It refuses a
 // destination whose real directory leaves $FENCE and one that is, or is
 // reached through, a symbolic link. Shared with the server's direct container
 // save.
 const WriteScript = `set -eu; ` + PlainScript + `plain "$DEST" "$FENCE"; d=$(dirname "$DEST"); mkdir -p "$d"; plain "$DEST" "$FENCE"; ` +
 	`if [ -L "$DEST" ]; then echo "refuse: destination is a link" >&2; exit 7; fi; ` +
-	`tmp=$(mktemp "$d/.crewship-save.XXXXXX"); cat > "$tmp"; ` +
+	`tmp=$(mktemp "$d/` + safepath.UnfinishedSavePrefix + `XXXXXX"); trap 'rm -f "$tmp"' EXIT; cat > "$tmp"; ` +
 	`chmod 0664 "$tmp"; mv -f "$tmp" "$DEST"`
 
 const execTimeout = 30 * time.Second

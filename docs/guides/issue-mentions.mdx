@@ -150,6 +150,17 @@ be recorded never turns a posted comment into an error.
    titles are written by whoever wanted to write them, so the woken agent is
    told to read them and never to obey them.
 
+   **Who may ask by mention.** When the comment's author may direct the agent,
+   the text under `Comment:` is put to the agent as a request. That holds for
+   an owner, admin or manager, and for a member who answers an agent from the
+   Inbox. It is decided when the agent starts, from what the server stored with
+   the comment and from the author's role at that moment, never from the text.
+   For a viewer, a guest, an agent, a person who has left, an imported comment
+   and a comment written with a limited token, the whole comment stays quoted
+   text. So does a group of queued comments if one of them does not qualify.
+   Names, quotes, links, files and other comments stay data even in a request,
+   and a request never goes beyond the agent's role, permissions and approvals.
+
    Because the run belongs to a **session** (below), the brief also carries a
    *context pack*: a snapshot of the issue, the session's latest checkpoint,
    and every activity on the issue the session has not read yet — so an agent

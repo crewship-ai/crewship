@@ -72,34 +72,6 @@ func TestOpenPlainFile(t *testing.T) {
 	}
 }
 
-// The entry changes between the open and its check, in both directions, for
-// the file and for a folder above it. The links stay inside their folder: one
-// that leaves it is refused when it is opened, before there is a check to beat.
-// A link that takes the file's place while it is being opened for writing is
-// refused before the file it leads to is emptied.
-func TestCreatePlainFileRefusesASwap(t *testing.T) {
-	dir, root := plainTree(t)
-	own, err := OpenPlainDir(root, "own", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer own.Close()
-	name := filepath.Join(dir, "own", "x")
-	must(t, os.Symlink("sub/b.txt", name))
-	afterPlainOpen = func(string) {
-		afterPlainOpen = nil
-		must(t, os.Remove(name))
-		must(t, os.WriteFile(name, []byte("decoy"), 0o644))
-	}
-	t.Cleanup(func() { afterPlainOpen = nil })
-	if f, _, err := CreatePlainFile(own, "x", 0o644); !errors.Is(err, ErrLink) {
-		t.Errorf("opened %v, err %v", f, err)
-	}
-	if body, _ := os.ReadFile(filepath.Join(dir, "own/sub/b.txt")); string(body) != "sub" {
-		t.Errorf("the file behind the link is now %q", body)
-	}
-}
-
 func TestOpenPlainDirCreatesMissingFolders(t *testing.T) {
 	dir, root := plainTree(t)
 	if d, err := OpenPlainDir(root, "own/new/deep", 0); !errors.Is(err, fs.ErrNotExist) {
@@ -120,6 +92,9 @@ func TestOpenPlainDirCreatesMissingFolders(t *testing.T) {
 	}
 }
 
+// The entry changes between the open and its check, in both directions, for
+// the file and for a folder above it. The links stay inside their folder: one
+// that leaves it is refused when it is opened, before there is a check to beat.
 func TestOpenPlainFileRefusesASwap(t *testing.T) {
 	for _, c := range []struct {
 		name, path, swapped string

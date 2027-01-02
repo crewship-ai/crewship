@@ -282,7 +282,8 @@ func startFailedOnMissingImage(code string, err error) bool {
 // Bridge connects the WebSocket chat interface to the orchestrator, resolving
 // sessions, managing containers, persisting conversations, and streaming events.
 type Bridge struct {
-	notRunRecorded sync.Map // chatID/triggerID of saved messages whose not-run reason is already in the transcript
+	keptPromiseMu  sync.Mutex // one writer of a keptPromiseEndedPrefix note at a time
+	notRunRecorded sync.Map   // chatID/triggerID of saved messages whose not-run reason is already in the transcript
 	orch           *orchestrator.Orchestrator
 	container      provider.ContainerProvider
 	convStore      *conversation.Store
@@ -312,6 +313,12 @@ type Bridge struct {
 	// it, and the failed turn pauses again. Both guarded by activeRunsMu.
 	queueClaims map[string]bool
 	owedDrains  map[string]bool
+	// claimedItems counts, by chat, the items claimed by this process that have
+	// neither started nor gone back. The chat's slot is free between the claim
+	// and the start, and a later message must not take their turn there. A
+	// "starting" row does not say that: one left behind would hold the chat.
+	// Guarded by activeRunsMu.
+	claimedItems map[string]int
 	// sentNow: the items of a chat promoted with "Send now" while its run
 	// slot was held. The run's last pause leaves them queued (releaseTurn).
 	// Forgotten when the slot is freed. Guarded by activeRunsMu.
@@ -448,6 +455,7 @@ func New(
 		containerCache: make(map[string]string),
 		activeRuns:     make(map[string]int),
 		queueClaims:    make(map[string]bool),
+		claimedItems:   make(map[string]int),
 		owedDrains:     make(map[string]bool),
 		sentNow:        make(map[string][]string),
 		agentRunLock:   NewAgentRunLock(),
@@ -1239,15 +1247,28 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			// not say "Untitled session" while it waits (credential, busy).
 			b.autoTitle(ctx, chatID, content)
 		}
-		if noteMeta == nil {
-			b.RecordNotRun(ctx, chatID, triggerMessageID, reason)
+		noted := false
+		if resend && code != notRunCredentialCode && !errors.Is(refusal, ws.ErrAgentBusy) {
+			// A busy refusal is tried again; any other one is the end of a
+			// message that was promised an answer.
+			var err error
+			if noted, err = b.endKeptPromise(ctx, chatID, triggerMessageID, reason); err != nil {
+				b.logger.Error("failed to end a kept message", "error", err, "chat_id", chatID)
+			}
+		}
+		if noted {
+			// Its first note is there already, written by this process or an earlier one.
+		} else if noteMeta == nil {
+			if err := b.recordNotRun(ctx, chatID, triggerMessageID, reason, nil); err != nil {
+				b.logger.Error("failed to record not-run turn", "error", err, "chat_id", chatID)
+			}
 		} else if err := b.recordNotRun(ctx, chatID, triggerMessageID, reason, noteMeta); err != nil {
 			// A second refusal of the same saved message (an automatic
 			// resend that found the credential still missing) already has
 			// its note.
 			b.logger.Debug("not-run note with metadata not written", "chat_id", chatID, "error", err)
 		}
-		return &ws.MessageNotRun{MessageID: triggerMessageID, Code: code, Err: refusal},
+		return &ws.MessageNotRun{MessageID: triggerMessageID, Code: code, Err: refusal, Reason: reason},
 			map[string]any{"message_id": triggerMessageID, "status": "not_run", "not_run_reason": code}
 	}
 	withNotRun := func(meta map[string]any, kept map[string]any) map[string]any {
@@ -1711,10 +1732,16 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// did not pick yields to an older waiting chat like it would to a busy
 	// agent, and waits in the mailbox for its turn.
 	mailboxOwed := !msgOpt.NetworkContinuation && b.olderChatWaits(ctx, info.AgentID, chatID, msgOpt.QueuedItemID)
-	admitted, serverFull := !mailboxOwed, false
+	// A direct send yields to older messages of its own chat that wait for
+	// the agent or a run place, and joins the queue behind them: a place can
+	// come free before the mailbox wakes, and the send would run first.
+	if msgOpt.QueuedItemID == "" && msgOpt.QueueIfBusy && queueable(msgOpt, resend) {
+		mailboxOwed = mailboxOwed || b.ownQueueWaits(ctx, info.AgentID, chatID)
+	}
+	admitted, full := !mailboxOwed, ledgerOpen
 	if admitted && usesHostChatAdmission(ctx, info) {
 		canWait := msgOpt.QueuedItemID != "" || msgOpt.NetworkContinuation || (msgOpt.QueueIfBusy && b.queue != nil)
-		switch b.ledgerAdmission(ctx, info.AgentID, chatID, canWait) {
+		switch verdict := b.ledgerAdmission(ctx, info.AgentID, chatID, canWait); verdict {
 		case ledgerOpen:
 		case ledgerSessionBusy:
 			// The chat's own previous turn still holds its session
@@ -1723,8 +1750,8 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			// mailbox; a direct send goes on, and BeginHostChat refuses it
 			// with the explicit session message below (create durable run).
 			admitted = msgOpt.QueuedItemID == "" && !msgOpt.NetworkContinuation
-		case ledgerServerFull:
-			admitted, serverFull = false, true
+		case ledgerServerFull, ledgerCrewFull:
+			admitted, full = false, verdict
 		default:
 			admitted = false
 		}
@@ -1778,8 +1805,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		// The agent is free but the server or its crew has no run place
 		// (F11): say so, since waiting for the agent would not help. The
 		// refusal still matches ErrAgentBusy for callers that only retry.
-		if serverFull {
-			refusal, _ := keepNotRun(fmt.Errorf("agent %s: %w: %w: %w", info.AgentID, ws.ErrServerCapacity, ErrAgentBusyElsewhere, ws.ErrAgentBusy), ws.ServerCapacityCode, notRunServerCapacityReason)
+		if full != ledgerOpen {
+			cause, reason := capacityRefusal(full)
+			refusal, _ := keepNotRun(fmt.Errorf("agent %s: %w: %w: %w", info.AgentID, cause, ErrAgentBusyElsewhere, ws.ErrAgentBusy), ws.ServerCapacityCode, reason)
 			return refusal
 		}
 		// A work item parked for reconciliation does not free the agent on
@@ -1813,6 +1841,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// chat's queue continues (B4, afterQueuedTurn).
 	turn.claimed = true
 	turn.agentID = info.AgentID
+	if turn.itemStarted != nil {
+		turn.itemStarted()
+	}
 	// A turn that won its agent ends the chat's mailbox wait before it is
 	// saved: the rest of the queue now waits for this chat's run, and a
 	// restart after the save pauses it like any queue behind an interrupted
@@ -2458,15 +2489,19 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 				streamFn(ws.ChatEvent{Type: "error", Content: sessionNotice, Metadata: withNotRun(eventMeta, kept)})
 				return refusal
 			}
-			serverFull := verdict == ledgerServerFull
 			b.waitInMailbox(info.AgentID, chatID)
 			turn.mailboxAgent = info.AgentID
-			if serverFull {
-				refusal, kept := keepNotRun(fmt.Errorf("create durable run: %w: %w: %w", err, ws.ErrServerCapacity, ws.ErrAgentBusy), ws.ServerCapacityCode, notRunServerCapacityReason)
+			if verdict == ledgerServerFull || verdict == ledgerCrewFull {
+				cause, reason := capacityRefusal(verdict)
+				refusal, kept := keepNotRun(fmt.Errorf("create durable run: %w: %w: %w", err, cause, ws.ErrAgentBusy), ws.ServerCapacityCode, reason)
 				if errors.Is(refusal, ErrArtifactConsentStale) {
 					return refusal
 				}
-				streamFn(ws.ChatEvent{Type: "error", Content: "The server has no free place to run agents right now, so this message did not run. Send it again in a moment.", Metadata: withNotRun(map[string]any{"code": ws.ServerCapacityCode}, kept)})
+				notice, eventMeta := "The server has no free place to run agents right now, so this message did not run. Send it again in a moment.", map[string]any{"code": ws.ServerCapacityCode}
+				if verdict == ledgerCrewFull {
+					notice, eventMeta[ws.CapacityScopeKey] = reason, ws.CapacityScopeCrew
+				}
+				streamFn(ws.ChatEvent{Type: "error", Content: notice, Metadata: withNotRun(eventMeta, kept)})
 				return refusal
 			}
 			busyReason := busyMessageReason(notRunAgentBusyReason, hasArtifactRefs)
@@ -2516,6 +2551,8 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	var observedTerminalAfterStop bool
 	req.ObservedTerminalAfterStop = func() { observedTerminalAfterStop = true }
 	req.CapturedExit = func(at string) { capturedCompletedAt = at }
+	var observedEnd string
+	req.ObservedEnd = func(at string) { observedEnd = at }
 	// OnExecStarted runs only after a successful provider exec. This measures
 	// transport startup, not the CLI inside a possible shell wrapper.
 	req.OnExecStarted = func(string) { launch.mark("exec_started", "run_id", runID) }
@@ -2564,14 +2601,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 
 	updateRun := func(ctx context.Context, id, status string, exitCode *int, message *string, metadata map[string]interface{}) error {
 		ctx = chatWork.completionContext(ctx, runErr)
-		if capturedCompletedAt == "" {
-			return b.resolver.UpdateRun(ctx, id, status, exitCode, message, metadata)
-		}
-		updater, ok := b.resolver.(CompletionTimeUpdater)
-		if !ok {
-			return errors.New("resolver cannot retain captured completion time")
-		}
-		return updater.UpdateRunWithCompletion(ctx, id, status, exitCode, message, metadata, capturedCompletedAt)
+		return UpdateEndedRun(ctx, b.resolver, id, status, exitCode, message, metadata, capturedCompletedAt, observedEnd)
 	}
 
 	// Bill the ledger before branching on runErr, the way the scheduler does.
@@ -2765,6 +2795,10 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ledgerWriteTimeout)
 			defer cancel()
 			status, message, fields := chatOutputFailure(outputErr)
+			if errors.Is(runErr, orchestrator.ErrStoppedCommandMayFinish) {
+				message += leftCommandNote
+				fields["command_may_finish"] = true
+			}
 			if auditIncomplete || logErr != nil || errors.Is(runErr, orchestrator.ErrRunOutputIncomplete) {
 				fields["audit_incomplete"] = true
 			}
@@ -2990,6 +3024,13 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 // at most one turn per saved message (the id is derived from the trigger id),
 // however many times the failure is reported.
 func (b *Bridge) RecordNotRun(ctx context.Context, chatID, triggerMessageID, reason string) {
+	noted, err := b.endKeptPromise(ctx, chatID, triggerMessageID, reason)
+	if err != nil {
+		b.logger.Error("failed to end a kept message", "error", err, "chat_id", chatID)
+	}
+	if noted {
+		return
+	}
 	if err := b.recordNotRun(ctx, chatID, triggerMessageID, reason, nil); err != nil {
 		b.logger.Error("failed to record not-run turn", "error", err, "chat_id", chatID)
 	}
@@ -3071,6 +3112,9 @@ func (b *Bridge) persistInBandFailureTurn(
 		message.Role = conversation.RoleSystem
 		message.RunResults = nil
 		message.Content = orchestrator.ErrRunOutputIncomplete.Error()
+		if reason != message.Content {
+			message.Content = reason + " " + message.Content // why it ended is not lost with the text
+		}
 		message.Parts = []conversation.Part{{Type: "error", Content: message.Content}}
 		err = b.convStore.Append(ctx, chatID, message)
 	}

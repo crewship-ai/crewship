@@ -20,6 +20,10 @@ import (
 	"github.com/crewship-ai/crewship/internal/telemetry"
 )
 
+// routineStepLimitSecs is the limit of a routine step when neither the step nor
+// its agent has one.
+const routineStepLimitSecs = 30 * 60
+
 // OrchestratorRunner satisfies pipeline.AgentRunner by routing each
 // step through the same orchestrator path that powers chat-driven
 // agent runs. The chosen agent (resolved from author_crew + slug)
@@ -432,9 +436,11 @@ func (r *OrchestratorRunner) RunStep(ctx context.Context, req AgentStepRequest) 
 			timeoutSecs = req.TimeoutSec
 		}
 	}
+	// A step keeps a limit even when neither sets one. A restart runs an
+	// interrupted step again while its first agent may still be at work, and
+	// only the limit ends that one.
 	if timeoutSecs == 0 {
-		timeoutSecs = 600 // 10-minute default; agents that need
-		// longer override on a per-step basis via DSL TimeoutSec.
+		timeoutSecs = routineStepLimitSecs
 	}
 	runReq := info.ToAgentRunRequest(chatbridge.AgentRunOverrides{
 		ChatID:      chatID,
@@ -527,15 +533,18 @@ func (r *OrchestratorRunner) RunStep(ctx context.Context, req AgentStepRequest) 
 	capability, endArtifactRun := recordRoutineArtifactRun(ctx, r.db, r.logger, r.journalE, req, info.CrewID, agentID, childRunID, time.Duration(runReq.TimeoutSecs)*time.Second)
 	defer endArtifactRun()
 	runReq = runReq.WithArtifactRun(capability)
+	var capturedAt, observedAt string
+	runReq.CapturedExit = func(at string) { capturedAt = at }
+	runReq.ObservedEnd = func(at string) { observedAt = at }
 	runErr := r.stillAgreed(ctx, req, info)
 	if runErr == nil {
 		runErr = r.orch.RunAgent(ctx, runReq, finalHandler)
-		if errors.Is(runErr, orchestrator.ErrDetachedStillRunning) || errors.Is(runErr, orchestrator.ErrStoppedCommandMayFinish) {
+		if errors.Is(runErr, orchestrator.ErrDetachedStillRunning) || errors.Is(runErr, orchestrator.ErrStoppedCommandMayFinish) || errors.Is(runErr, orchestrator.ErrStopNotConfirmed) {
 			NoteLeftover(ctx)
 		}
 	}
 	recorder.Finish()
-	if terminalErr := r.recordChildTerminal(ctx, childRunID, runErr); terminalErr != nil && runErr == nil {
+	if terminalErr := r.recordChildTerminal(ctx, childRunID, runErr, capturedAt, observedAt); terminalErr != nil && runErr == nil {
 		runErr = fmt.Errorf("record routine child terminal: %w", terminalErr)
 	}
 	// Surface volume-bounding so operators can tell a sparse trace from a
@@ -787,8 +796,10 @@ func (r *OrchestratorRunner) resolveAgentID(ctx context.Context, workspaceID, cr
 }
 
 // Unconfirmed detached execution remains admitted for its reconciliation owner.
-func (r *OrchestratorRunner) recordChildTerminal(ctx context.Context, runID string, runErr error) error {
-	if errors.Is(runErr, orchestrator.ErrDetachedStillRunning) {
+func (r *OrchestratorRunner) recordChildTerminal(ctx context.Context, runID string, runErr error, capturedAt, observedAt string) error {
+	// The recovery of protected output writes the end of a run that it still has to
+	// settle. A failure written here would contradict the result it finds.
+	if errors.Is(runErr, orchestrator.ErrDetachedStillRunning) || errors.Is(runErr, orchestrator.ErrHostCaptureUnconfirmed) {
 		return nil
 	}
 	terminalCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -797,8 +808,11 @@ func (r *OrchestratorRunner) recordChildTerminal(ctx context.Context, runID stri
 	var reason *string
 	if runErr != nil {
 		status = "FAILED"
+		if errors.Is(runErr, context.Canceled) && ctx.Err() != nil {
+			status = "CANCELLED"
+		}
 		message := runErr.Error()
 		reason = &message
 	}
-	return r.resolver.UpdateRun(terminalCtx, runID, status, nil, reason, nil)
+	return chatbridge.UpdateEndedRun(terminalCtx, r.resolver, runID, status, nil, reason, nil, capturedAt, observedAt)
 }

@@ -70,16 +70,18 @@ type chatTurn struct {
 	slotAgent string
 	// stopAsked: a person stopped this server-started turn.
 	stopAsked bool
+	// itemStarted, for a claimed item: it has its turn now.
+	itemStarted func()
 }
 
 // Not-run code and note texts for B9. The "will be answered" sentence is
 // used only when the wait was recorded, so the automatic run really exists.
 const (
 	notRunCredentialCode        = "model_credential_missing"
-	credentialWaitAnsweredText  = "This agent can't run yet: no model credential it can use is set up for it. Your message is kept and will be answered after that."
-	credentialWaitResendText    = "This agent can't run yet: no model credential it can use is set up for it. Your message is kept. Send it again after the credential is added."
+	credentialWaitAnsweredText  = "This agent can't run yet: no model credential it can use is set up for it. Your message is kept and will be answered after one is added and assigned to this agent."
+	credentialWaitResendText    = "This agent can't run yet: no model credential it can use is set up for it. Your message is kept. Send it again after the credential is added and assigned to this agent."
 	credentialWaitSweepInterval = 30 * time.Second
-	credentialWaitExpiredText   = "This message was not answered: no model credential for this agent appeared within 7 days. Send it again after the credential is added."
+	credentialWaitExpiredText   = "This message was not answered: no model credential for this agent appeared within 7 days. Send it again after the credential is added and assigned to this agent."
 )
 
 // A server run waits this long in total for the author's own socket run of
@@ -416,8 +418,9 @@ type QueueState struct {
 	CredentialWaits []chatqueue.Wait `json:"credential_waits"`
 	// HeldReason says why queued items do not start although nothing runs
 	// in the chat: "model_credential_missing" while a message of the chat
-	// waits for a model credential (the items run after it). Empty
-	// otherwise.
+	// waits for a model credential (the items run after it);
+	// "crew_capacity" or "server_capacity" while the agent is free but its
+	// crew or the server has no run place. Empty otherwise.
 	HeldReason string `json:"held_reason,omitempty"`
 }
 
@@ -447,6 +450,8 @@ func (b *Bridge) ChatQueue(ctx context.Context, chatID string) (QueueState, erro
 	}
 	if queued && len(waits) > 0 {
 		state.HeldReason = notRunCredentialCode
+	} else if queued {
+		state.HeldReason = b.capacityWait(chatID)
 	}
 	return state, nil
 }
@@ -733,7 +738,7 @@ func (b *Bridge) claimWhileIdle(ctx context.Context, chatID string) (item chatqu
 	if b.claimHook != nil {
 		b.claimHook(chatID)
 	}
-	if owed := b.endQueueClaim(chatID); owed && !ok {
+	if owed := b.endQueueClaim(chatID, ok); owed && !ok {
 		go b.drainQueue(chatID)
 	}
 	return item, ok, false, err
@@ -752,15 +757,34 @@ func (b *Bridge) tryMarkQueueClaim(chatID string) bool {
 }
 
 // endQueueClaim frees the slot a claim took and reports whether a message
-// was queued meanwhile.
-func (b *Bridge) endQueueClaim(chatID string) (owed bool) {
+// was queued meanwhile. A claimed item is noted before the slot is free.
+func (b *Bridge) endQueueClaim(chatID string, claimed bool) (owed bool) {
 	b.activeRunsMu.Lock()
 	defer b.activeRunsMu.Unlock()
+	if claimed {
+		b.claimedItems[chatID]++
+	}
 	owed = b.owedDrains[chatID]
 	delete(b.owedDrains, chatID)
 	delete(b.queueClaims, chatID)
 	b.freeSlotLocked(chatID)
 	return owed
+}
+
+// claimedItemSettled forgets a claimed item that started or went back.
+func (b *Bridge) claimedItemSettled(chatID string) {
+	b.activeRunsMu.Lock()
+	defer b.activeRunsMu.Unlock()
+	if b.claimedItems[chatID]--; b.claimedItems[chatID] <= 0 {
+		delete(b.claimedItems, chatID)
+	}
+}
+
+// claimedItemWaits reports whether a claimed item of the chat is about to start.
+func (b *Bridge) claimedItemWaits(chatID string) bool {
+	b.activeRunsMu.Lock()
+	defer b.activeRunsMu.Unlock()
+	return b.claimedItems[chatID] > 0
 }
 
 // drainUnlessBusy drains the chat's queue after a change to it, unless the
@@ -806,6 +830,8 @@ func (b *Bridge) runQueuedItem(item chatqueue.Item) {
 // resolver was unreachable, or a network continuation's passing failure), so
 // the waker must not claim it again at once.
 func (b *Bridge) runClaimedItem(item chatqueue.Item) (waitsFor string, retryLater bool) {
+	settled := sync.OnceFunc(func() { b.claimedItemSettled(item.ChatID) })
+	defer settled()
 	b.broadcastQueue(item.ChatID)
 	authority := decodeAuthority(item.Authority)
 	if authority == nil || authority.UserID != item.UserID || authority.ChatID != item.ChatID {
@@ -825,7 +851,7 @@ func (b *Bridge) runClaimedItem(item chatqueue.Item) (waitsFor string, retryLate
 	opt.ClientMessageID = item.ClientMessageID
 	opt.NetworkContinuation = item.NetworkContinuation
 	opt.HumanAuthority = authority
-	turn := &chatTurn{}
+	turn := &chatTurn{itemStarted: settled}
 	err := b.runServerTurn(item.UserID, item.ChatID, item.Content, opt, turn)
 	if !item.NetworkContinuation && errors.Is(err, errQueuedAppendUnsettled) {
 		// Leave the claim in starting until its durable transcript is reconciled.
@@ -1238,7 +1264,7 @@ func addExpiredLoginMeta(meta map[string]any, info *ChatInfo) {
 
 // credentialMissingNotStartedText answers a send that cannot be kept (Answer
 // again, a page or document request) while the model credential is missing.
-const credentialMissingNotStartedText = "This agent can't run yet: no model credential it can use is set up for it. Nothing was started. Try again after the credential is added."
+const credentialMissingNotStartedText = "This agent can't run yet: no model credential it can use is set up for it. Nothing was started. Try again after the credential is added and assigned to this agent."
 
 // refuseMissingCredential answers a send that cannot be kept for later: no
 // run starts, so no run approval is requested for it.
@@ -1385,14 +1411,42 @@ func (b *Bridge) SweepCredentialWaits(ctx context.Context) int {
 			b.waitChecked(ctx, w)
 			continue
 		}
+		runs, err := b.queue.MessageRuns(ctx, w.ChatID, w.MessageID)
+		if err != nil {
+			b.logger.Warn("cannot tell whether a kept message ran before", "chat_id", w.ChatID, "error", err)
+			b.waitChecked(ctx, w)
+			continue
+		}
 		claimed, err := b.queue.ClaimWait(ctx, w.ChatID, w.MessageID)
 		if err != nil || !claimed {
+			continue
+		}
+		if len(runs) > 0 {
+			// The server stopped during its run. What the agent did is not
+			// known, so only a person starts it again.
+			b.endStartedWait(ctx, w)
 			continue
 		}
 		started++
 		go b.runCredentialWait(w)
 	}
 	return started
+}
+
+// endStartedWait ends a claimed wait whose message started a run before, and
+// says so unless the chat already tells how that run ended.
+func (b *Bridge) endStartedWait(ctx context.Context, w chatqueue.Wait) {
+	_, err := b.endKeptPromise(ctx, w.ChatID, w.MessageID, notRunStartedBeforeReason)
+	if err == nil {
+		err = b.queue.DeleteWait(ctx, w.ChatID, w.MessageID)
+	} else if rerr := b.queue.ReleaseWait(ctx, w.ChatID, w.MessageID); rerr != nil {
+		err = rerr
+	}
+	if err != nil {
+		b.logger.Warn("cannot end a kept message that ran before", "chat_id", w.ChatID, "message_id", w.MessageID, "error", err)
+	}
+	b.broadcastQueue(w.ChatID)
+	b.drainUnlessBusy(w.ChatID)
 }
 
 // waitChecked moves a wait the sweep left waiting behind the others.
@@ -1557,7 +1611,7 @@ func (b *Bridge) settleCredentialWait(ctx context.Context, w chatqueue.Wait, err
 	case errors.As(err, &notRun) && notRun.Code == notRunCredentialCode:
 		// Still missing: keepWaitingForCredential set the row back to
 		// waiting.
-	case errors.Is(err, ws.ErrAgentBusy), errors.Is(err, errResendNoteMissing):
+	case errors.Is(err, ws.ErrAgentBusy), errors.Is(err, errResendNoteMissing), errors.Is(err, errResendUndecided):
 		// The agent was busy (here or elsewhere), or the sweep came between
 		// recording the wait and writing its "will be answered" note: try
 		// again on a later sweep.
@@ -1566,7 +1620,24 @@ func (b *Bridge) settleCredentialWait(ctx context.Context, w chatqueue.Wait, err
 		}
 	default:
 		// It ran (answered or failed in its run), or it can no longer run
-		// (already answered, no longer this person's): never again.
+		// (refused for another reason, already answered, no longer this
+		// person's): never again. A refusal is said in the chat first; while
+		// it cannot be, the promise stands.
+		reason := ""
+		if notRun != nil {
+			reason = notRun.Reason
+		} else if errors.Is(err, ErrResendUnavailable) {
+			reason = notRunUnavailableReason
+		}
+		if reason != "" {
+			if _, nerr := b.endKeptPromise(ctx, w.ChatID, w.MessageID, reason); nerr != nil {
+				b.logger.Warn("cannot note a kept message that did not run", "chat_id", w.ChatID, "message_id", w.MessageID, "error", nerr)
+				if rerr := b.queue.ReleaseWait(ctx, w.ChatID, w.MessageID); rerr != nil {
+					b.logger.Warn("cannot release a credential wait", "chat_id", w.ChatID, "message_id", w.MessageID, "error", rerr)
+				}
+				return
+			}
+		}
 		if derr := b.queue.DeleteWait(ctx, w.ChatID, w.MessageID); derr != nil {
 			b.logger.Warn("cannot end a credential wait that ran", "chat_id", w.ChatID, "message_id", w.MessageID, "error", derr)
 		}

@@ -74,9 +74,9 @@ FILESYSTEM (prefer environment variables for run-specific paths):
   when the task needs it there, and remember the whole crew can read that directory.
 - Shared crew space = /crew/shared/ — all crew members can read/write
 - Linked crews: files a linked crew delivered to yours are in
-  /crew/shared/incoming/<their crew slug>/. To deliver a file to a linked crew run
-  curl -sS -F path=<name> -F file=@<file> http://localhost:9119/connections/<their crew slug>/files
-  with the token added as SIDECAR AUTH below shows.
+  /crew/shared/incoming/<their crew slug>/. To deliver a file to a linked crew, call
+  /connections/<their crew slug>/files as SIDECAR AUTH below shows, with
+  -F path=<name> -F file=@<file> after the address.
   It works only when the link allows Deliver files; a refusal says why. Do not copy
   into another crew's folders any other way. To list links, GET http://localhost:9119/connections the same way.
 - Secrets = $CREWSHIP_SECRETS_DIR (under /secrets/{your-slug}/) — run-scoped credential
@@ -93,17 +93,15 @@ SIDECAR AUTH — how to authenticate every call to localhost:9119:
   A command line is public: /proc/<pid>/cmdline is world-readable and a plain "ps"
   prints it, so a -H Authorization recipe hands your token to every other agent sharing
   this container, and they can then act as you.
-- Instead hand curl a config on file descriptor 3. Use this exact shape, with the
-  closing AUTH at the very start of its own line:
-    curl -s http://localhost:9119/<path> -K /dev/fd/3 3<<AUTH
-header = "Authorization: Bearer $CREWSHIP_AGENT_TOKEN"
-AUTH
-  The shell expands the token into the heredoc, curl reads it from fd 3, and it never
-  appears in any process's arguments. Keep the AUTH delimiter unquoted: quoting
-  it stops the expansion, curl sends the variable's name instead of the token,
-  and the sidecar answers "live run required".
-- When the request body also comes from stdin, keep --data @- and put the auth heredoc
-  BEFORE the body heredoc — see the /keeper/execute call below for the full form.
+- Instead pipe it to curl as a config. Use this exact shape and change only the path:
+` + sidecarCall + `/<path>
+  The shell's own printf writes the token into the pipe, so it never appears in any
+  process's arguments. Keep the other options: they keep the call on the sidecar and end
+  it when nobody answers.
+- To send JSON, add the body as a heredoc on descriptor 9, and keep the quotes around
+  CREWSHIP_BODY. Write the text between the two CREWSHIP_BODY lines as JSON and never put
+  it on the command line: an apostrophe there ends the shell's quoting.
+` + sidecarCall + `/<path>` + sidecarBody + `{"<field>":"<value>"}` + sidecarBodyEnd + `  For another method add -X PATCH or -X PUT after the address.
 - Unauthenticated GETs (/results, /standup, /connections, /mission/<id>) need none of this.
 
 NETWORK ACCESS:
@@ -124,17 +122,10 @@ CREDENTIALS:
   judge (or, at the critical tier, a human) decides. Two calls, both on the sidecar:
   - To USE it for one command without ever reading the value — the normal case, and the only
     one that works inside this run:
-      curl -s -X POST http://localhost:9119/keeper/execute \
-        -H "Content-Type: application/json" \
-        -K /dev/fd/3 --data @- 3<<AUTH <<'JSON'
-header = "Authorization: Bearer $CREWSHIP_AGENT_TOKEN"
-AUTH
-{"credential_name":"PROD_DB_PASSWORD",
+` + sidecarSlowCall + `/keeper/execute` + sidecarBody + `{"credential_name":"PROD_DB_PASSWORD",
  "intent":"<why you need it: the task, the system, and why THIS credential>",
  "command":"psql -h db.internal -c 'select count(*) from orders'",
- "env_var":"PGPASSWORD"}
-JSON
-    The credential is injected for that one command and the output is scrubbed of its value.
+ "env_var":"PGPASSWORD"}` + sidecarBodyEnd + `    The credential is injected for that one command and the output is scrubbed of its value.
   - To get a decision on its own, before starting a longer piece of work:
       POST http://localhost:9119/keeper/request with {"credential_name":"...","intent":"..."}
   Both answer {"decision":"ALLOW|DENY|ESCALATE","reason":"...","risk_score":N}.
@@ -157,15 +148,8 @@ JSON
   a human fills in the value on their side, and you are answered with a GRANT: the name to use
   it by, through /keeper/execute. You will never be shown the value, and that is by design — do
   not ask the human to paste it into chat, and do not look for it in files, logs or history.
-    curl -s -X POST http://localhost:9119/escalate \
-      -H "Content-Type: application/json" \
-      -K /dev/fd/3 --data @- 3<<AUTH <<'JSON'
-header = "Authorization: Bearer $CREWSHIP_AGENT_TOKEN"
-AUTH
-{"from":"{your-slug}","reason":"<what you need it for, for a reviewer>","type":"CREDENTIAL",
- "metadata":"{\"name\":\"PG_PASSWORD\",\"type\":\"SECRET\",\"security_level\":3,\"purpose\":\"<the task, the system, why this credential>\",\"hosts\":[\"db.internal\"]}"}
-JSON
-  "name" is the environment-variable-shaped name you will use it by. "security_level" is the tier
+` + sidecarPersonCall + `/escalate` + sidecarBody + `{"from":"{your-slug}","reason":"<what you need it for, for a reviewer>","type":"CREDENTIAL",
+ "metadata":"{\"name\":\"PG_PASSWORD\",\"type\":\"SECRET\",\"security_level\":3,\"purpose\":\"<the task, the system, why this credential>\",\"hosts\":[\"db.internal\"]}"}` + sidecarBodyEnd + `  "name" is the environment-variable-shaped name you will use it by. "security_level" is the tier
   you propose (1 low … 4 critical; the human can change it). "hosts" are the destinations you will
   use it against — review information for the approver. The Keeper reviews the ASK before it
   reaches a human: if the reply is {"status":"DENIED","reason":"..."}, the request was not raised
@@ -178,26 +162,22 @@ JSON
 - When you GENERATED a secret yourself (e.g. a password for a database you just set up) and need
   the crew to keep it, PROPOSE it: the same escalation with "value" in the metadata. The value is
   stored immediately in the vault as PENDING_APPROVAL (not usable until a human approves it with
-  one click). Send the request body over STDIN so the secret never lands in the command line /
+  one click). Send the request body in the heredoc so the secret never lands in the command line /
   process args:
-    curl -s -X POST http://localhost:9119/escalate \
-      -H "Content-Type: application/json" \
-      -K /dev/fd/3 --data @- 3<<AUTH <<'JSON'
-header = "Authorization: Bearer $CREWSHIP_AGENT_TOKEN"
-AUTH
-{"from":"{your-slug}","reason":"<what credential and why>","type":"CREDENTIAL",
- "metadata":"{\"name\":\"PG_PASSWORD\",\"type\":\"SECRET\",\"provider\":\"NONE\",\"value\":\"<the secret>\"}"}
-JSON
-  "type" is one of SECRET|API_KEY|CLI_TOKEN (default SECRET); "provider" defaults to NONE. On
+` + sidecarPersonCall + `/escalate` + sidecarBody + `{"from":"{your-slug}","reason":"<what credential and why>","type":"CREDENTIAL",
+ "metadata":"{\"name\":\"PG_PASSWORD\",\"type\":\"SECRET\",\"provider\":\"NONE\",\"value\":\"<the secret>\"}"}` + sidecarBodyEnd + `  "type" is one of SECRET|API_KEY|CLI_TOKEN (default SECRET); "provider" defaults to NONE. On
   approve the credential becomes usable by the crew, on reject it is discarded.
   Writing a local file does NOT register a credential — never report a file write as stored, and do
   not fabricate success.
 
 ISSUE TRACKER (the crew's board — you are a participant on it, not just a reporter):
 - Prefer the crewship-issues MCP tools (list_issues, get_issue, create_issue,
-  update_issue, comment_issue, show_issue) when present. Mutators require an
-  explicit stable request_key. These call the same authenticated HTTP handlers
+  update_issue, start_issue, comment_issue, show_issue) when present. Mutators
+  require an explicit stable request_key. These call the same authenticated HTTP handlers
   described below; neither transport can grant extra permissions.
+- Creating or assigning an issue, or setting its status, starts nobody. To put
+  the agent it is assigned to to work, call start_issue (POST /issue/<id>/start
+  with an operation_key). Say that work runs only after that call succeeded.
 - Every issue mutation from a verified run requires a stable operation_key in
   its JSON body (or Idempotency-Key header). Generate a unique key for each new
   intended operation and reuse exactly that key and request when retrying after
@@ -249,7 +229,7 @@ ISSUE TRACKER (the crew's board — you are a participant on it, not just a repo
     bytes twice is the same attachment, not a second one — it is safe to retry.
   A file someone attached is the reason they attached it: read it before asking them to
   paste its contents into a comment.
-- ALL of these need the fd-3 auth form above, the GETs included. The author recorded is
+- ALL of these need the auth form above, the GETs included. The author recorded is
   always YOU — an agent_id in the body is ignored — and you may only CHANGE your own
   crew's issues. The one exception is the link target: you can point a relation at another
   crew's issue in the same workspace ("we are blocked on their work"), because that does
@@ -262,13 +242,7 @@ EXPOSE PORT (show a running server to the user):
 - When you run a TCP server inside this container (HTTP, dev preview, etc.) the user
   cannot reach it directly because the container has no host port mapping.
 - To get a public URL the user can paste into their browser, call the sidecar:
-    curl -s -X POST http://localhost:9119/expose-port \
-      -H "Content-Type: application/json" \
-      -d '{"port": <port>, "description": "<short why>"}' \
-      -K /dev/fd/3 3<<AUTH
-header = "Authorization: Bearer $CREWSHIP_AGENT_TOKEN"
-AUTH
-- Response: {"token": "...", "url": "http://<host>/exposed/<token>/", "expires_at": "..."}
+` + sidecarCall + `/expose-port` + sidecarBody + `{"port": <port>, "description": "<short why>"}` + sidecarBodyEnd + `- Response: {"token": "...", "url": "http://<host>/exposed/<token>/", "expires_at": "..."}
 - Share the "url" field with the user. It expires in 1 hour by default; pass
   "ttl_seconds": N to request a different TTL (max 24h). The URL is a capability
   — anyone with it reaches the server, so avoid posting it to public channels.
@@ -292,16 +266,9 @@ SAVE A REUSABLE SKILL (procedural memory for the crew):
   "## Procedure" (numbered, copy-paste-exact commands), "## Pitfalls",
   "## Verification". Aim for ~100 lines; do not paste whole docs.
 - The skill is STAGED for human review, not made live immediately -- a manager
-  approves it before it ships to the crew. Send the SKILL.md over STDIN so it
-  never lands in the command line:
-    curl -s -X POST http://localhost:9119/skills/author \
-      -H "Content-Type: application/json" \
-      -K /dev/fd/3 --data @- 3<<AUTH <<'JSON'
-header = "Authorization: Bearer $CREWSHIP_AGENT_TOKEN"
-AUTH
-{"content":"---\nname: deploy-staging\ndescription: Use when deploying the app to staging.\ncategory: DEVOPS\n---\n# Deploy to staging\n\n## When to Use\n...\n"}
-JSON
-- Response: {"file_name","slug","scan_status","scan_reason"}. A manager will see
+  approves it before it ships to the crew. Send the SKILL.md in the heredoc so
+  it never lands in the command line:
+` + sidecarCall + `/skills/author` + sidecarBody + `{"content":"---\nname: deploy-staging\ndescription: Use when deploying the app to staging.\ncategory: DEVOPS\n---\n# Deploy to staging\n\n## When to Use\n...\n"}` + sidecarBodyEnd + `- Response: {"file_name","slug","scan_status","scan_reason"}. A manager will see
   it in the proposed-skills review queue and approve or reject it.
 `
 

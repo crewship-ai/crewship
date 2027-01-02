@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -198,55 +197,38 @@ func TestAcceptance_NothingRevokedReturnsWithAnOldDatabase(t *testing.T) {
 		}
 	}
 
-	free, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := free.Addr().(*net.TCPAddr).Port
-	_ = free.Close()
-	base := fmt.Sprintf("http://127.0.0.1:%d", port)
+	var base string             // of the server running now
+	var people []*upgradePerson // they come back after a restart
 	// serve runs the server on what is in place and stops it again.
 	serve := func(what string, use func()) {
 		t.Helper()
-		server := exec.CommandContext(t.Context(), binary, "start", "--no-docker", "--data-dir", data)
-		server.Dir = root
-		server.Env = append(append([]string{}, env...), "CREWSHIP_HOME="+data, "CREWSHIP_HOST=127.0.0.1", fmt.Sprintf("CREWSHIP_PORT=%d", port), "CREWSHIP_ENV=dev", "CREWSHIP_SKIP_SIDECAR=1")
-		if err := server.Start(); err != nil {
-			t.Fatal(err)
+		server := startOwnServer(t, func(port int) *exec.Cmd {
+			cmd := exec.CommandContext(t.Context(), binary, "start", "--no-docker", "--data-dir", data)
+			cmd.Dir = root
+			cmd.Env = append(append([]string{}, env...), "CREWSHIP_HOME="+data, "CREWSHIP_HOST=127.0.0.1", fmt.Sprintf("CREWSHIP_PORT=%d", port), "CREWSHIP_ENV=dev", "CREWSHIP_SKIP_SIDECAR=1")
+			return cmd
+		})
+		base = server.base
+		for _, p := range people {
+			p.base = base
 		}
-		ended := make(chan error, 1)
-		go func() { ended <- server.Wait() }()
 		defer func() {
 			if t.Failed() {
 				logRC5BackupActivity(t, dbPath)
 			}
-			_ = server.Process.Signal(os.Interrupt)
-			select {
-			case <-ended:
-			case <-time.After(60 * time.Second):
-				_ = server.Process.Kill()
-				<-ended
+			if !server.stop(os.Interrupt, 60*time.Second) {
 				t.Errorf("%s: the server did not stop", what)
 			}
 		}()
-		for deadline := time.Now().Add(90 * time.Second); ; time.Sleep(200 * time.Millisecond) {
-			if resp, err := http.Get(base + "/healthz"); err == nil {
-				resp.Body.Close()
-				if resp.StatusCode == http.StatusOK {
-					break
-				}
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("%s: the server did not start", what)
-			}
-		}
 		use()
 	}
 
 	const email, password = "demo@crewship.ai", "password123"
 	person := func() *upgradePerson {
 		jar, _ := cookiejar.New(nil)
-		return &upgradePerson{t: t, name: "owner", base: base, client: &http.Client{Jar: jar, Timeout: 60 * time.Second}}
+		p := &upgradePerson{t: t, name: "owner", base: base, client: &http.Client{Jar: jar, Timeout: 60 * time.Second}}
+		people = append(people, p)
+		return p
 	}
 	secret := func() string {
 		raw := make([]byte, 32)

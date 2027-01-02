@@ -40,7 +40,7 @@ func TestIssuesMCPToolSchemaAndHandshake(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	if len(response.Result.Tools) != 8 {
+	if len(response.Result.Tools) != 11 {
 		t.Fatalf("catalog %s", rec.Body.String())
 	}
 	for _, tool := range response.Result.Tools {
@@ -60,7 +60,7 @@ func TestIssuesMCPToolSchemaAndHandshake(t *testing.T) {
 				t.Fatalf("spoofable schema %s", tool.InputSchema)
 			}
 		}
-		if tool.Name != "list_issues" && tool.Name != "get_issue" {
+		if tool.Name != "list_issues" && tool.Name != "get_issue" && tool.Name != "get_assignment_result" {
 			found := false
 			for _, required := range schema.Required {
 				found = found || required == "request_key"

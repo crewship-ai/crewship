@@ -40,7 +40,9 @@ func TestChatMessagesSupersedesOnlyExactlyRetriedNotRun(t *testing.T) {
 	messages := []conversation.Message{
 		{ID: "saved", Role: conversation.RoleUser},
 		{ID: "notrun-saved", Role: conversation.RoleSystem},
+		{ID: "credwait-notrun-saved", Role: conversation.RoleSystem},
 		{ID: "notrun-still-failed", Role: conversation.RoleSystem},
+		{ID: "credwait-notrun-still-failed", Role: conversation.RoleSystem},
 		{ID: "notrun-wrong-ws", Role: conversation.RoleSystem},
 		{ID: "notrun-wrong-chat", Role: conversation.RoleSystem},
 		{ID: "notrun-fake", Role: conversation.RoleSystem},
@@ -65,10 +67,10 @@ func TestChatMessagesSupersedesOnlyExactlyRetriedNotRun(t *testing.T) {
 		Messages []conversation.Message `json:"messages"`
 	}
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &history))
-	require.Len(t, history.Messages, len(messages)-1)
+	require.Len(t, history.Messages, len(messages)-2)
 	require.Equal(t, "saved", history.Messages[0].ID)
 	for i, message := range history.Messages[1:] {
-		require.Equal(t, messages[i+2].ID, message.ID)
+		require.Equal(t, messages[i+3].ID, message.ID)
 	}
 	stored, err := store.ReadTranscript(t.Context(), "chat")
 	require.NoError(t, err)

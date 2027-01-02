@@ -114,6 +114,7 @@ func sweepSeed(t *testing.T, db *sql.DB, root string, ten *fenceTenant) {
 		{"agent_operations", map[string]any{"id": id("operation"), "workspace_id": ws, "operation_key": mark, "request_hash": "h", "actor_type": "human", "actor_id": ten.userID, "provenance": "human", "kind": "issue", "verb": "created", "entity_id": ten.ids["issueId"], "status": "completed", "created_at": now}},
 		{"crew_network_request_runs", map[string]any{"request_id": ten.ids["network"], "run_id": ten.ids["runId"], "chat_id": chat, "agent_id": agent}},
 		{"assignments", map[string]any{"id": id("issueRun"), "workspace_id": ws, "chat_id": chat, "assigned_by_id": agent, "assigned_to_id": agent, "mission_id": ten.ids["issueId"], "task": mark, "status": "COMPLETED", "result_summary": mark}},
+		{"assignments", map[string]any{"id": id("handedRun"), "workspace_id": ws, "chat_id": chat, "assigned_by_id": agent, "assigned_to_id": agent, "task": mark, "status": "PENDING"}},
 		{"chat_run_audits", map[string]any{"chat_id": chat, "run_id": ten.ids["runId"], "status": "omitted"}},
 		{"pipeline_versions", map[string]any{"id": id("routineVersion"), "pipeline_id": ten.ids["pipelineId"], "version": 1, "definition_json": sweepRecipe(mark), "definition_hash": "v-" + ten.tag, "author_type": "user", "author_id": ten.userID}},
 		{"pipeline_signal_waits", map[string]any{"id": id("signal"), "workspace_id": ws, "run_id": ten.ids["pipelineRun"], "step_id": "s", "event_type": "go", "created_at": now}},
@@ -282,6 +283,11 @@ func sweepValue(ten *fenceTenant, path, name string) string {
 		if has("/pages/") {
 			key = "pageWebhook"
 		}
+	case "assignmentId":
+		key = "assignment" // the credential of an agent
+		if strings.HasPrefix(path, "/api/v1/assignments/") {
+			key = "handedRun"
+		}
 	case "fieldKey":
 		return "region"
 	case "stepId":
@@ -331,7 +337,7 @@ func sweepValue(ten *fenceTenant, path, name string) string {
 	case "userId", "subject_id":
 		return ten.userID
 	default:
-		key = map[string]string{"identifier": "issueIdent", "routineId": "pipelineId", "taskId": "task", "linkId": "link", "relationId": "relation", "folderId": "credentialFolder", "bindingId": "binding", "assignmentId": "assignment", "poolId": "pool", "invitationId": "invitation", "page": "pageSlug", "pendingId": "pending", "deliveryId": "delivery", "receiptId": "receipt", "workItemId": "work", "conversationId": "conversation", "shareId": "share", "fileId": "projectFile", "trashId": "trash", "request": "network", "versionId": "fileVersion", "rotationId": "rotation", "saveId": "memorySave", "operationId": "operation", "commentId": "comment", "templateId": "oldTemplate"}[name]
+		key = map[string]string{"identifier": "issueIdent", "routineId": "pipelineId", "taskId": "task", "linkId": "link", "relationId": "relation", "folderId": "credentialFolder", "bindingId": "binding", "poolId": "pool", "invitationId": "invitation", "page": "pageSlug", "pendingId": "pending", "deliveryId": "delivery", "receiptId": "receipt", "workItemId": "work", "conversationId": "conversation", "shareId": "share", "fileId": "projectFile", "trashId": "trash", "request": "network", "versionId": "fileVersion", "rotationId": "rotation", "saveId": "memorySave", "operationId": "operation", "commentId": "comment", "templateId": "oldTemplate"}[name]
 		if key == "" {
 			key = name
 		}
