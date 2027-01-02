@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -138,6 +139,55 @@ func TestInterruptedAssignment_ClosesWorkAndRecordInOneRound(t *testing.T) {
 	require.NoError(t, c.s.closeInterruptedWork(t.Context()))
 	require.Equal(t, work.StateFailed, c.state(t))
 	require.NotEqual(t, "running", c.record(t).Status)
+}
+
+// A container that was started again has lost the file that names the agent's
+// process: the run cannot be looked up, with or without tmux there. Its proven
+// end then counts once a look finds nothing of it, also for a record an earlier
+// server left behind. A start that may still come and open work keep theirs.
+func TestInterruptedAssignment_EndsARecordThatCannotBeLookedUp(t *testing.T) {
+	for _, answer := range []string{"NOTMUX", "UNKNOWN"} {
+		for _, tried := range []bool{false, true} { // a person had tried to stop the agent
+			t.Run(answer+map[bool]string{false: "", true: " after an unconfirmed stop"}[tried], func(t *testing.T) {
+				c, box := newUnprotectedCut(t)
+				box.answer = answer
+				pass := func() {
+					c.s.recoverOrphanedRuns(t.Context())
+					c.s.reconcileRecoveredRuntimes(t.Context())
+				}
+				pass()
+				require.Equal(t, "running", c.record(t).Status, "its work is open")
+				box.state = "stopped"
+				require.NoError(t, c.s.settleInterruptedAssignments(t.Context()))
+				require.Equal(t, work.StateFailed, c.state(t))
+				box.state = "running"
+				if tried {
+					c.run.StopRequest = &orchestrator.RunStopRequest{Origin: "agent_stop", State: "unconfirmed"}
+				}
+				c.run.StartingExecID = "starting"
+				c.saveRecord(t)
+				pass()
+				require.Equal(t, "running", c.record(t).Status, "its start is not ruled out")
+				c.run.StartingExecID = ""
+				c.saveRecord(t)
+				for _, left := range []string{"LEFT", "UNKNOWN"} {
+					box.left = left
+					pass()
+					require.Equal(t, "running", c.record(t).Status, left)
+				}
+				box.left, box.err = "", errors.New("runtime unavailable")
+				pass()
+				require.Equal(t, "running", c.record(t).Status, "nobody can look")
+				box.err = nil
+				pass()
+				require.NotEqual(t, "running", c.record(t).Status)
+				require.NoError(t, c.s.flushRecoveredStops(t.Context()))
+				require.Equal(t, work.StateFailed, c.state(t), "the work keeps its outcome")
+				require.Zero(t, recoveryTerminalCount(t, c.s, c.run.ID), "the dispatcher writes the end")
+				require.NoError(t, c.s.orchestrator.VerifyRuntimeIdle(t.Context(), "crew", "runtime"))
+			})
+		}
+	}
 }
 
 // Work that still waits for its outcome keeps the record as it is.
