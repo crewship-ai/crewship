@@ -58,6 +58,9 @@ func reconciliationNextStep(h *work.ReconciliationHold, userID string) string {
 		return "Ask a workspace admin to check work item " + h.WorkID + "."
 	}
 	step := fmt.Sprintf("Check it with `crewship work get %s`", h.WorkID)
+	if h.Assignment {
+		return step + ". If nothing of it works any more, stop the crew, wait until this work is closed, and only then start the crew. That also ends what else works in it."
+	}
 	if !h.HostChat || h.SessionID == "" {
 		return step + "."
 	}

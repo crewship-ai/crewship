@@ -190,6 +190,76 @@ func TestInterruptedAssignment_EndsARecordThatCannotBeLookedUp(t *testing.T) {
 	}
 }
 
+// The work also ends in a container that runs on, once neither the agent nor a
+// command it had started is left, and with it the record of the run.
+func TestInterruptedAssignment_EndsWithTheCommandOfItsRun(t *testing.T) {
+	for name, stopped := range map[string]bool{"cut off": false, "stopped by a person": true} {
+		t.Run(name, func(t *testing.T) {
+			c, box := newUnprotectedCut(t)
+			want := work.StateFailed
+			if stopped {
+				mustExec(t, c.s.db, `UPDATE work_attempts SET cancel_requested_at=datetime('now')`)
+				mustExec(t, c.s.db, `UPDATE assignments SET cancel_requested_at=datetime('now')`)
+				want = work.StateCancelled
+			}
+			c.s.recoverOrphanedRuns(t.Context())
+			for _, held := range []struct {
+				state, identity, answer, left string
+				err                           error
+			}{
+				{answer: "PRESENT"},
+				{answer: "ABSENT", left: "LEFT"},
+				{answer: "ABSENT", left: "UNKNOWN"},
+				{answer: "no answer"},
+				{err: errors.New("runtime unavailable")},
+				{state: "creating", answer: "ABSENT"},
+				{state: "stopping", answer: "ABSENT"},
+				{identity: "replacement", answer: "ABSENT"},
+			} {
+				box.state, box.identity, box.answer, box.left, box.err = held.state, held.identity, held.answer, held.left, held.err
+				for range 2 {
+					c.s.reconcileRecoveredRuntimes(t.Context())
+					_ = c.s.settleInterruptedAssignments(t.Context())
+				}
+				require.Equal(t, work.StateNeedsReconciliation, c.state(t), "%+v", held)
+				require.Equal(t, "running", c.record(t).Status, "%+v", held)
+			}
+			box.state, box.identity, box.answer, box.left, box.err = "", "", "ABSENT", "", nil
+			require.NoError(t, c.s.settleInterruptedAssignments(t.Context()))
+			require.Equal(t, want, c.state(t))
+			c.s.reconcileRecoveredRuntimes(t.Context())
+			require.NotEqual(t, "running", c.record(t).Status)
+			require.NoError(t, c.s.flushRecoveredStops(t.Context()))
+			var attempts int
+			require.NoError(t, c.s.db.QueryRow(`SELECT count(*) FROM work_attempts`).Scan(&attempts))
+			require.Equal(t, 1, attempts, "nothing is started again")
+			c.accept(t, "next")
+			_, err := c.store.Claim(t.Context(), work.ClaimOptions{LeaseOwner: "next"})
+			require.NoError(t, err, "the agent is free")
+		})
+	}
+}
+
+// A record with output of another version, or without a proven start, is no proof.
+func TestInterruptedAssignment_KeepsAnUnclearRecord(t *testing.T) {
+	for name, change := range map[string]func(*orchestrator.RunState){
+		"other output": func(r *orchestrator.RunState) {
+			r.Output = &orchestrator.RunOutputState{Version: 1, Directory: "/runs/x/output"}
+		},
+		"start not known":  func(r *orchestrator.RunState) { r.StartingExecID = "starting" },
+		"no agent to find": func(r *orchestrator.RunState) { r.AgentSlug = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, box := newUnprotectedCut(t)
+			change(&c.run)
+			c.saveRecord(t)
+			box.answer = "ABSENT"
+			_ = c.s.settleInterruptedAssignments(t.Context())
+			require.Equal(t, work.StateNeedsReconciliation, c.state(t))
+		})
+	}
+}
+
 // Work that still waits for its outcome keeps the record as it is.
 func TestInterruptedAssignment_KeepsTheRecordOfOpenWork(t *testing.T) {
 	c, box := newUnprotectedCut(t)

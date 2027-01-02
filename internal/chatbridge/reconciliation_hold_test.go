@@ -190,6 +190,17 @@ func TestRuntimeStartFailureReachesChatAndJournal(t *testing.T) {
 // The hint names only what its reader can run: the sender of the held turn
 // may stop it, anyone else is told who can, and a restricted workflow's item,
 // which only admins can read, names an admin instead of `work get`.
+func TestHeldNoticeTellsHowToFreeAnAgentFromAnIssue(t *testing.T) {
+	const advice = "stop the crew, wait until this work is closed"
+	got := heldNotice(&work.ReconciliationHold{WorkID: "w-issue", Assignment: true}, "user-1", false, false)
+	if !strings.Contains(got, "crewship work get w-issue") || !strings.Contains(got, advice) {
+		t.Errorf("notice = %q", got)
+	}
+	if other := heldNotice(&work.ReconciliationHold{WorkID: "w-bg"}, "user-1", false, false); strings.Contains(other, advice) {
+		t.Errorf("the end of the container does not close other work: %q", other)
+	}
+}
+
 func TestHeldNoticeNamesOnlyCommandsTheReaderCanRun(t *testing.T) {
 	turn := &work.ReconciliationHold{WorkID: "w1", SessionID: "c1", HostChat: true, AuthorizedBy: "author"}
 	own := heldNotice(turn, "author", false, true)

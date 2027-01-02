@@ -137,8 +137,35 @@ func (s *Server) interruptedRunEnded(ctx context.Context, runID string, since ti
 func (s *Server) noProcessLeft(ctx context.Context, run orchestrator.RunState, captured bool) (gone bool, why string, err error) {
 	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	if gone, err := orchestrator.RunRuntimeEnded(probe, s.container, run); err != nil || gone || !captured {
-		return gone && err == nil, "its container still runs", err
+	if gone, err := orchestrator.RunRuntimeEnded(probe, s.container, run); err != nil || gone {
+		return gone && err == nil, "", err
 	}
-	return s.orchestrator.RunEndedLeavingNothing(ctx, run)
+	if captured {
+		return s.orchestrator.RunEndedLeavingNothing(ctx, run)
+	}
+	return s.unprotectedRunEnded(probe, run)
+}
+
+// unprotectedRunEnded is for a host that keeps no record of its executions: the
+// agent is not among the processes of its container, and neither is anything it
+// could have left.
+func (s *Server) unprotectedRunEnded(ctx context.Context, run orchestrator.RunState) (gone bool, why string, err error) {
+	if run.Output != nil || run.AgentSlug == "" {
+		return false, "its record does not tell how to find its agent", nil
+	}
+	status, err := s.container.ContainerStatus(ctx, run.ContainerID)
+	if err != nil {
+		return false, "", err
+	}
+	if status == nil || status.ID != run.ContainerID || status.State != "running" && status.State != "idle" {
+		return false, "its container does not answer for it", nil
+	}
+	alive, err := s.orchestrator.RunIsAliveAt(ctx, orchestrator.RunLocation{ContainerID: run.ContainerID, AgentSlug: run.AgentSlug, RunID: run.ID, Managed: run.ManagedLaunch != nil})
+	if err != nil || alive {
+		return false, "its agent still runs", err
+	}
+	if !s.orchestrator.RunLeftNothing(ctx, run) {
+		return false, "a look into its container did not rule out that something of it still runs", nil
+	}
+	return true, "", nil
 }
