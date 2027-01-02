@@ -45,10 +45,13 @@ func TestBodyCapExemptsOnlyTheRoutesWithTheirOwnLimit(t *testing.T) {
 		{"POST", "/api/v1/memory/import", true},
 		{"POST", "/api/v1/memory/importx", false},
 		{"POST", "/api/v1/pages/artifacts", true},
-		{"PUT", "/api/v1/pages/@book/project", true},
-		{"POST", "/api/v1/pages/@book/project", false},
-		{"PUT", "/api/v1/pages/a/b/project", false},
-		{"PUT", "/api/v1/pages/@book/project/share", false},
+		{"POST", "/api/v1/pages/@book/artifact/versions", true},
+		{"GET", "/api/v1/pages/@book/artifact/versions", false},
+		{"POST", "/api/v1/pages/a/b/artifact/versions", false},
+		{"POST", "/api/v1/pages//artifact/versions", false},
+		{"POST", "/api/v1/pages/@book/artifact/versions/2", false},
+		{"POST", "/api/v1/pages/@book/artifact/comments", false},
+		{"PUT", "/api/v1/pages/@book/project", false}, // its own limit is 4 MiB
 	} {
 		if got := bodyCapExempt(httptest.NewRequest(c.method, c.path, nil)); got != c.exempt {
 			t.Errorf("%s %s: exempt=%v want %v", c.method, c.path, got, c.exempt)
