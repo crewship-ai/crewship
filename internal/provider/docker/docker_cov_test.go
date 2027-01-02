@@ -493,7 +493,7 @@ func TestEnsureImage_DrainErrorSurfaces(t *testing.T) {
 	})
 
 	_, err := p.ensureImage(context.Background(), ref)
-	if err == nil || !strings.Contains(err.Error(), "drain pull stream") {
+	if err == nil || !strings.Contains(err.Error(), "unexpected EOF") {
 		t.Fatalf("expected drain error, got %v", err)
 	}
 }

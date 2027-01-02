@@ -1107,8 +1107,7 @@ func (p *Provider) ensureImage(ctx context.Context, ref string) (imageProvenance
 		action = "local runtime image stale, re-pulling"
 	}
 	p.logger.Info(action, "image", ref, "pull_ref", pullRef, "pinned", pinned, "remote_digest", remoteDigest)
-	reader, err := p.client.ImagePull(ctx, pullRef, client.ImagePullOptions{})
-	if err != nil {
+	if err := dockerutil.PullImage(ctx, p.client, pullRef, p.logger); err != nil {
 		if localPresent {
 			// THE DECISION (#1825). Until this change this whole branch was a
 			// Warn and a `return nil`: a failed pull silently ran whatever was
@@ -1156,10 +1155,6 @@ func (p *Provider) ensureImage(ctx context.Context, ref string) (imageProvenance
 			})
 		}
 		return imageProvenance{}, fmt.Errorf("pull image %s: %w", pullRef, err)
-	}
-	defer reader.Close()
-	if _, err := io.Copy(io.Discard, reader); err != nil {
-		return imageProvenance{}, fmt.Errorf("drain pull stream for %s: %w", pullRef, err)
 	}
 	p.logger.Info("agent runtime image pulled", "image", ref, "digest", remoteDigest, "pinned", pinned)
 

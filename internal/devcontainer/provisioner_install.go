@@ -10,7 +10,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"path"
 	"sort"
 	"strings"
@@ -153,8 +152,7 @@ func (p *Provisioner) ensureImage(ctx context.Context, ref string) error {
 		action = "local image stale, re-pulling"
 	}
 	p.logger.Info(action, "ref", ref, "remote_digest", remoteDigest)
-	rc, err := p.docker.ImagePull(ctx, ref, client.ImagePullOptions{})
-	if err != nil {
+	if err := dockerutil.PullImage(ctx, p.docker, ref, p.logger); err != nil {
 		// If pull fails but image exists locally, proceed with stale copy and
 		// warn. Otherwise surface the error.
 		if localPresent {
@@ -162,11 +160,6 @@ func (p *Provisioner) ensureImage(ctx context.Context, ref string) error {
 			return nil
 		}
 		return fmt.Errorf("pull image %q: %w", ref, err)
-	}
-	defer rc.Close()
-	// Docker requires the stream to be fully read for the pull to complete.
-	if _, err := io.Copy(io.Discard, rc); err != nil {
-		return fmt.Errorf("read pull stream: %w", err)
 	}
 	// New or updated image may now be present locally — drop the cached list.
 	p.invalidateImageListCache()

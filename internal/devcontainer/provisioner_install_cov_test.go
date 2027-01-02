@@ -1,10 +1,14 @@
 package devcontainer
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -108,6 +112,7 @@ func (c *covExecClient) execCmd(n int) string {
 type covCommitClient struct {
 	*mockCommitClient
 	pullErr   error
+	pullBody  string
 	pullCalls int
 }
 
@@ -116,7 +121,7 @@ func (c *covCommitClient) ImagePull(_ context.Context, _ string, _ client.ImageP
 	if c.pullErr != nil {
 		return nil, c.pullErr
 	}
-	return nopImagePullResponse{io.NopCloser(strings.NewReader("pull-log"))}, nil
+	return nopImagePullResponse{io.NopCloser(strings.NewReader(cmp.Or(c.pullBody, `{"status":"pulled"}`)))}, nil
 }
 
 // --- harness -----------------------------------------------------------------
@@ -241,6 +246,28 @@ func TestEnsureImage_PullFailsLocalPresent_ProceedsStale(t *testing.T) {
 	}
 	if mock.pullCalls != 1 {
 		t.Errorf("expected a pull attempt, got %d", mock.pullCalls)
+	}
+}
+
+// The engine accepts the pull and tells of its failure in the answer.
+func TestEnsureImage_FailureWithinThePullAnswer(t *testing.T) {
+	t.Parallel()
+	const answer = `{"errorDetail":{"message":"toomanyrequests: pull rate limit"},"error":"toomanyrequests: pull rate limit"}`
+	p := NewProvisioner(&covCommitClient{mockCommitClient: &mockCommitClient{}, pullBody: answer}, nil, nil, testLogger())
+	err := p.ensureImage(t.Context(), covUnresolvableRef)
+	if err == nil || setupfail.From(err).Kind != setupfail.Limited {
+		t.Fatalf("no image here: %v", err)
+	}
+
+	host := covStartRegistry(t)
+	ref, _ := covPushFeature(t, host, "base/img:1", map[string]string{"install.sh": "x", "devcontainer-feature.json": `{"id":"x"}`})
+	var log bytes.Buffer
+	p = NewProvisioner(&covCommitClient{mockCommitClient: &mockCommitClient{
+		existingImages: []string{ref},
+		inspectDigests: map[string][]string{ref: {"base/img@sha256:" + strings.Repeat("0", 64)}},
+	}, pullBody: answer}, nil, nil, slog.New(slog.NewTextHandler(&log, nil)))
+	if err := p.ensureImage(t.Context(), ref); err != nil || !strings.Contains(log.String(), "possibly stale") {
+		t.Fatalf("an older image here: err %v, log %s", err, log.String())
 	}
 }
 
