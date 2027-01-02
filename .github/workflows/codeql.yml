@@ -1,0 +1,158 @@
+name: CodeQL
+
+# Static analysis for Go and JavaScript/TypeScript. CodeQL is GitHub-native
+# (no external account, no extra cost) and complements the existing
+# security.yml suite: gitleaks catches committed secrets, govulncheck
+# catches vulnerable dependencies, grype catches OS-package vulns,
+# and CodeQL closes the SAST gap — code-level injection, taint, hard-
+# coded crypto material, untrusted-input flows that the others miss.
+#
+# Findings land in the Security tab (Code scanning alerts) as SARIF.
+# CodeQL Result proves execution. The reviewed native code_scanning ruleset
+# can block eligible new High/Critical findings independently of historical
+# alerts. Native findings protection excludes merge queue groups; their
+# CodeQL Result remains execution evidence (see the CI/CD policy runbook).
+
+on:
+  workflow_dispatch: {}
+  merge_group:
+    types: [checks_requested]
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    # Re-scan main weekly even without a code change so CodeQL's own
+    # query updates surface new findings on stable branches. Sunday
+    # 06:00 UTC = low-traffic window for both EU and US contributors.
+    - cron: '0 6 * * 0'
+
+# PR runs supersede each other; `main` runs never do. `github.ref` is the
+# constant `refs/heads/main` on a merge, so one shared group meant each merge
+# cancelled the previous merge's analysis (#1998) — and a cancelled CodeQL run
+# uploads no SARIF, so the Security tab silently kept stale results. Keying
+# `main` on the SHA gives every commit its own group; merely turning
+# cancellation off would queue the newcomer and cancel the previously PENDING
+# run instead. See the long-form note in ci.yml.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+  # security-events: write is what lets the action upload SARIF to the
+  # repository's Code scanning alerts.
+  security-events: write
+  # actions: read is needed by the CodeQL upload step to associate
+  # alerts back to the workflow run.
+  actions: read
+
+jobs:
+  # Native required-tool merge protection needs current-PR analysis evidence.
+  # Run both languages even for docs-only PRs; a skipped scan cannot establish
+  # that evidence. This deliberately spends extra analysis time on small PRs.
+  changes:
+    name: Plan required languages
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      include: ${{ steps.matrix.outputs.include }}
+    steps:
+      - id: matrix
+        run: |
+          set -euo pipefail
+          include='[{"language":"go","build-mode":"manual"},{"language":"javascript-typescript","build-mode":"none"}]'
+          echo "include=$include" >> "$GITHUB_OUTPUT"
+          echo "analyze matrix: $include"
+
+  analyze:
+    name: Analyze
+    runs-on: ubuntu-latest
+    #
+    # Was 30, with no step-level bound on any of the three long steps below.
+    # `Analyze (go, manual)` was observed hitting that cap mid-build and
+    # passing on a rerun (#1998, item 3) — i.e. the work fits, but not always
+    # on a loaded runner, and when it did not fit the only thing that could
+    # fire was the job budget, which GitHub reports as `cancelled`.
+    #
+    # 45 with per-step caps below, so the job budget is the outermost bound and
+    # not the first one to fire. This is headroom on one observed reap, not a
+    # measurement: if this job starts routinely needing more than ~20 minutes,
+    # find out why rather than raising it again.
+    timeout-minutes: 45
+    needs: changes
+    # Fail-safe guard for malformed/empty planning output; the plan includes both languages.
+    if: needs.changes.outputs.include != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.include) }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Set up Go BEFORE initializing CodeQL so the `go build` step inside
+      # the analyze phase finds the right toolchain.
+      - if: matrix.language == 'go'
+        uses: ./.github/actions/setup-go-embed
+        with:
+          go-version: "1.27.5"
+
+      - name: Initialize CodeQL
+        # Downloads the CodeQL bundle — third-party network, so it gets a bound
+        # of its own rather than sharing the job's.
+        timeout-minutes: 15
+        uses: github/codeql-action/init@3b1a19a80ab047f35cbb237b5bd9bdc1e14f166c # v3
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          # Query suite (security-extended) and repo-specific query filters
+          # (go/log-injection excluded — sanitized centrally in
+          # internal/logging, see #954) live in the config file so they are
+          # versioned together.
+          config-file: ./.github/codeql/codeql-config.yml
+
+      # For Go, we build the main binary so CodeQL sees the actual code
+      # paths the release artifact will compile. This workflow runs no
+      # `pnpm build`, so web/out/ holds only the tracked placeholder —
+      # enough for `//go:embed all:out` to resolve (#1567), and CodeQL
+      # analyzes Go source, not the embedded JS bundle. No stub step
+      # needed; the checkout already satisfies the embed.
+      - if: matrix.language == 'go'
+        name: Build for CodeQL
+        # The step that was observed being reaped: under manual build-mode the
+        # extractor traces this compile, so it is far slower than the same
+        # `go build` in ci.yml.
+        timeout-minutes: 20
+        run: go build ./cmd/crewship
+
+      - name: Perform CodeQL Analysis
+        timeout-minutes: 25
+        uses: github/codeql-action/analyze@3b1a19a80ab047f35cbb237b5bd9bdc1e14f166c # v3
+        with:
+          category: "/language:${{ matrix.language }}"
+          # upload: defaults to true; explicit for clarity. SARIF results
+          # go to the Security tab for native ruleset evaluation; the
+          # workflow aggregate below checks execution, not finding severity.
+          upload: always
+
+  result:
+    name: CodeQL Result
+    if: always()
+    needs: [changes, analyze]
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Require planned security checks
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          IS_PR: ${{ github.event_name == 'pull_request' }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          n = json.loads(os.environ['RESULTS'])
+          assert n['changes']['result'] == 'success', 'language detection failed'
+          plan = json.loads(n['changes']['outputs']['include'])
+          assert sorted((p['language'], p['build-mode']) for p in plan) == [('go', 'manual'), ('javascript-typescript', 'none')], 'both required CodeQL languages must run'
+          assert n['analyze']['result'] == 'success', f"CodeQL analyses did not succeed: {n['analyze']['result']}"
+          PY

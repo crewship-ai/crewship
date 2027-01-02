@@ -1,0 +1,1 @@
+- **New FigCraft and CAD documents from an agent.** An agent can edit a FigCraft document it just created; the save is no longer refused over the document's name or its thumbnail. A drawing an agent makes opens on what was drawn instead of an empty canvas.

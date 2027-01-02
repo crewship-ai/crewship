@@ -1,0 +1,1 @@
+- **Every artifact opens under one header.** Version, comments, full screen, status and Share sit in the header, and the rest is in one menu. Full screen shows only the App page, and the source editor previews an App as people will see it. The Share dialog says which version readers see.

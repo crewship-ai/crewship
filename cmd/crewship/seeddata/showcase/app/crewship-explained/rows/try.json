@@ -1,0 +1,35 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "page": "Live container monitor",
+        "source": "A script in the container measures its memory every five seconds, for fifteen minutes",
+        "do": "Start live monitor"
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "page": "Crewship Lab",
+        "source": "A routine measures the containers each time you ask",
+        "do": "Refresh metrics"
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "page": "Shop this morning",
+        "source": "Made-up rows, stored with the App",
+        "do": "Nothing, just look around"
+      }
+    }
+  ]
+}

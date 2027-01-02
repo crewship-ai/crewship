@@ -1,0 +1,1 @@
+- **Deleting a key says what stays.** The confirmation and the guides now say that older backups and upgrade snapshots may still contain the value, and that a leaked key must be revoked at the issuing service.

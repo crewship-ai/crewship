@@ -1,0 +1,1 @@
+- **A failed WordCraft upgrade check could make the next test open the old editor.** The browser gate now activates the current package once even when the retained editor fails to open, preserves the first failure and reports which startup requests completed.

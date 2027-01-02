@@ -1,0 +1,1 @@
+- **An unsaved name, description, icon or colour of a page is given back after you sign in again.** It stays in the open tab until you close or reload it, and only the person who typed it sees it. When the page was saved by somebody meanwhile, the edit is offered instead of replacing the newer version.

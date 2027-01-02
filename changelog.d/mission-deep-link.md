@@ -1,0 +1,1 @@
+- **"Open mission" opens the mission.** A link to a mission's timeline from a notification, the Inbox or the command palette showed the home page when it was opened directly or reloaded.

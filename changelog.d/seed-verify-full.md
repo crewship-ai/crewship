@@ -1,0 +1,1 @@
+- `crewship seed verify --dataset full` reads the selected workspace and reports demo coverage, including missing samples, archived inbox items and unavailable prerequisites. It can be repeated without starting agents or applying demo actions.

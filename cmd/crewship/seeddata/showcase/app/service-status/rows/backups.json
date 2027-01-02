@@ -1,0 +1,49 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "service": "Web shop",
+        "at": "2027-04-14T02:14:00Z",
+        "size": 38.2,
+        "restore": "2027-03-28"
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "service": "Accounting",
+        "at": "2027-04-14T02:31:00Z",
+        "size": 12.7,
+        "restore": "2027-03-28"
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "service": "Files",
+        "at": "2027-04-13T03:05:00Z",
+        "size": 412,
+        "restore": "2027-02-28"
+      }
+    },
+    {
+      "id": "r04",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "service": "Mail",
+        "at": "2027-04-14T02:40:00Z",
+        "size": 54.9,
+        "restore": "2027-03-28"
+      }
+    }
+  ]
+}

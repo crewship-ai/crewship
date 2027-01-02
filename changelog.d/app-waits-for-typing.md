@@ -1,0 +1,2 @@
+- **An App waits for what you are typing.** When the agent saves a new version while a form has something unsaved in it, the version you are in stays and **New version ready** appears below it. The new one opens when your answers are saved or cleared, or when you press **Show**.
+- **An App or a deck stays in view while its next version loads,** instead of an empty frame. A running presentation keeps its slide.

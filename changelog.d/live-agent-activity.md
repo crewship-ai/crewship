@@ -1,0 +1,1 @@
+- **Editors can follow agent changes in Word and App.** Word shows the current editing step. App names the screen being updated when it can identify it from the visible version. Activity clears when the chat disconnects. Readers see only the displayed version.

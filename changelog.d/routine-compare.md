@@ -1,0 +1,1 @@
+- **Compare two archived routine versions on the same cases.** `crewship routine compare` runs each case against both versions. Resume with the same private checkpoint to keep accepted run IDs and avoid duplicate charges.

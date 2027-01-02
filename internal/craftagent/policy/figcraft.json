@@ -1,0 +1,24 @@
+{
+  "app": "figcraft",
+  "flag": "craft_agent_tools_figcraft",
+  "handoff": "lease_handoff",
+  "tools": [
+    {"name": "node.find", "access": "read", "class": "read", "note": "layers by name, type, text or main component, without selecting"},
+    {"name": "node.get", "access": "read", "class": "read", "note": "one layer with its children, fills, strokes, layout, component links"},
+    {"name": "page.list", "access": "read", "class": "read"},
+    {"name": "component.list", "access": "read", "class": "read"},
+    {"name": "component.properties", "access": "read", "class": "read"},
+    {"name": "style.list", "access": "read", "class": "read"},
+    {"name": "variable.list", "access": "read", "class": "read"},
+    {"name": "text.set", "access": "write", "class": "content", "formats": ["figcraft"]},
+    {"name": "instance.setProperties", "access": "write", "class": "content", "formats": ["figcraft"]},
+    {"name": "node.set", "access": "write", "class": "format", "formats": ["figcraft"], "note": "fills, strokes, position, size, opacity, corner radius, auto layout keys, text style"},
+    {"name": "layout.add", "access": "write", "class": "format", "formats": ["figcraft"]},
+    {"name": "node.create", "access": "write", "class": "structure", "formats": ["figcraft"]},
+    {"name": "edit.delete", "access": "write", "class": "structure", "formats": ["figcraft"]},
+    {"name": "component.create", "access": "write", "class": "structure", "formats": ["figcraft"]},
+    {"name": "component.addProperty", "access": "write", "class": "structure", "formats": ["figcraft"]},
+    {"name": "instance.create", "access": "write", "class": "structure", "formats": ["figcraft"]},
+    {"name": "command.batch", "access": "write", "class": "structure", "formats": ["figcraft"], "note": "steps limited to the write tools above; one undo step, all or nothing"}
+  ]
+}

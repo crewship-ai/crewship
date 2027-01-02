@@ -1,0 +1,1 @@
+- **An agent can no longer swap day and month in a Sheet formula without anyone noticing.** A date written as text, such as `VALUE("5.6.2026")`, `"5/6/2026"+0` or `COUNTIF(A:A,">5.6.2026")`, was read with the month first, as 6 May. Such a formula is now refused and the agent is told to use `DATE(2026,6,5)`. A date written as `2026-06-05` still works.

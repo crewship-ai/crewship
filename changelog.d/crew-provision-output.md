@@ -1,0 +1,1 @@
+- **Crew builds mixed progress text into machine output.** Provision and rebuild now return one final status record or an acknowledgement with the crew ID when you use `--no-watch`.

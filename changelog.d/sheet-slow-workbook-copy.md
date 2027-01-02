@@ -1,0 +1,1 @@
+- **A browser crash takes less work from a large Sheet.** A workbook that is slow to export got no copy in the browser while you typed without a pause, so a crash could take everything since the last one. It is now copied about every half a minute, and less often when a single copy takes longer than 1.5 seconds.

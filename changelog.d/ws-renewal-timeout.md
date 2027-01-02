@@ -1,0 +1,1 @@
+- **The live connection recovers when its renewal gets no answer.** After the sign-in was renewed, a connection that opened but never answered left the page at "connecting" for good, and Retry did nothing. It is now given up after eight seconds and the page reconnects as usual.

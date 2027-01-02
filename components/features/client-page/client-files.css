@@ -1,0 +1,7 @@
+/* The window of an attached file, on the page of a client and in the preview of the owner. */
+/* A PDF is a sheet of paper: its window is light in every theme. */
+.client-pdf { --background: #ffffff; --foreground: #12151c; --card: #ffffff; --muted: #e9ebef; --muted-foreground: #4b5363; --border: #d5d8de; --ring: #12151c; --primary: #12151c; --primary-foreground: #ffffff; display: flex; min-height: 0; flex: 1; flex-direction: column; background: #e9ebef; color: #12151c; }
+.app-zoom .client-pdf :focus-visible { outline-color: #12151c; }
+.client-file-failed { display: grid; margin: auto; max-width: 32rem; gap: 1rem; padding: 1.5rem; text-align: center; }
+.app-zoom .client-file-again { display: block; width: auto; margin: 0 auto; padding: 0 1rem; border: 1px solid #ffffff; }
+.client-file-problem { position: absolute; inset: auto 0.75rem 0.75rem; z-index: 10; border: 1px solid var(--border); border-radius: 8px; background: var(--background); padding: 0.5rem 0.75rem; font-size: 0.875rem; }

@@ -1,0 +1,1 @@
+- **Set up a first crew with provider access already saved in the workspace.** `crewship setup --existing-access` skips the token prompt and ignores adapter environment variables. Use `-f json` for the deployment receipt and `--crew-name` to resolve a name conflict.

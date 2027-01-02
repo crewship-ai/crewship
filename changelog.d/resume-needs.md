@@ -1,0 +1,2 @@
+- **An approved step that acts in Crewship is carried out also in a routine whose steps use `needs`.** After the approval such a run went on but still said it was waiting, so filing an issue, a comment or an assignment was refused with `run_authority_unavailable` and the run failed.
+- **A run that waited goes on once.** If somebody cancelled or continued it meanwhile, nothing more runs and their result stays. If Crewship cannot record it, no step runs and it is tried again.

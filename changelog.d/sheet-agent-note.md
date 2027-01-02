@@ -1,0 +1,1 @@
+- **A Sheet says how an agent can change it.** The Agent panel of a Sheet now explains that an agent edits a Sheet from a chat and how to get there, where it used to leave the choice out without a word.

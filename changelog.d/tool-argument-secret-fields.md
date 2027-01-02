@@ -1,0 +1,1 @@
+- **Secrets are redacted in more places.** Tool arguments in chat history and agent logs, notification delivery errors and the server log. A field named as a password, token, API key, secret or authorization header is shown as `[REDACTED]`; counts such as `max_tokens` stay readable.

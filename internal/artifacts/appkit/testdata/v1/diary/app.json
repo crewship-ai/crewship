@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "title": "Lake garden",
+  "theme": { "style": "vivid" },
+  "screens": [{
+    "id": "diary", "title": "Diary",
+    "blocks": [
+      { "id": "new-entry", "type": "form", "title": "New entry", "collection": "diary", "submit": "Add", "author": true,
+        "fields": [{ "name": "what", "label": "What happened", "kind": "text", "required": true }, { "name": "note", "label": "Details", "kind": "long_text" }] },
+      { "id": "entries", "type": "cards", "title": "Entries", "source": { "collection": "diary", "sort": "-sent_at", "limit": 50 }, "fields": { "title": "what", "date": "sent_at", "text": "note" }, "photos": true },
+      { "id": "quiet", "type": "form", "title": "Note", "collection": "notes", "author": false, "fields": [{ "name": "note", "label": "Note", "kind": "text" }] }
+    ]
+  }]
+}

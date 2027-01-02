@@ -1,0 +1,68 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "night": "Wed",
+        "minutes": 41
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "night": "Thu",
+        "minutes": 42
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "night": "Fri",
+        "minutes": 44
+      }
+    },
+    {
+      "id": "r04",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "night": "Sat",
+        "minutes": 43
+      }
+    },
+    {
+      "id": "r05",
+      "ifVersion": 0,
+      "value": {
+        "order": 5,
+        "night": "Sun",
+        "minutes": 47
+      }
+    },
+    {
+      "id": "r06",
+      "ifVersion": 0,
+      "value": {
+        "order": 6,
+        "night": "Mon",
+        "minutes": 52
+      }
+    },
+    {
+      "id": "r07",
+      "ifVersion": 0,
+      "value": {
+        "order": 7,
+        "night": "Tue",
+        "minutes": 61
+      }
+    }
+  ]
+}

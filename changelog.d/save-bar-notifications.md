@@ -1,0 +1,2 @@
+- **Notifications in the corner covered the Save button of a page with unsaved changes.** They now sit above the save bar, also when a panel is open under the page.
+- **When the answer to creating an agent broke off, the same sentence was shown three times.** It is now shown once, above the buttons of the dialog.

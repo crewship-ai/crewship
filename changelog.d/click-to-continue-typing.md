@@ -1,0 +1,1 @@
+- **Word and Sheet say when to click before you type on.** After you chose to stay in a document with unsaved changes, what you typed next could go nowhere until you clicked in it. A line over the document now says so, and goes away once you type again.

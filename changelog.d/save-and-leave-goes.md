@@ -1,0 +1,1 @@
+- **Save and leave now leaves.** After saving the environment of a crew, and on a few other pages, it stored the edits but stayed where you were.

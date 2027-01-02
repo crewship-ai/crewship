@@ -1,0 +1,2 @@
+- **Artifact Projects are on by default (#4994).** Existing administrator changes and workspace overrides are preserved. To turn Projects off in one workspace, run `crewship feature-flag disable artifact_projects`. Existing projects are kept. Check for a server override if Projects remain enabled.
+- **Project links open in Artifacts (#4995).** Older Pages links still work. A link to a shared version opens that version.

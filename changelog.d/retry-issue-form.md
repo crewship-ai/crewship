@@ -1,0 +1,1 @@
+- **New issue keeps track of an unconfirmed submission.** If the connection drops, retrying with the same details in the open form returns the issue already created.
