@@ -10,11 +10,12 @@ func TestFinalCoreRequestCatalogCoversAllRemainingGenericBodies(t *testing.T) {
 	// is a ratchet on top of it — adding a route here should be a deliberate
 	// act, not something that rides along in a diff.
 	//
-	// Bump it when you add one. 32 including PUT /issues/{identifier}/review-policy
-	// and POST /agents/{agentId}/webhook-secret/confirm
+	// Bump it when you add one. 33 including PUT /issues/{identifier}/review-policy,
+	// POST /agents/{agentId}/webhook-secret/confirm and
+	// POST /assignments/{assignmentId}/stop
 	// (the tools/refresh body moved to the auth/integrations catalog, #1849).
-	if len(routes) != 32 {
-		t.Fatalf("catalog has %d routes, want 32 — if you added a no-body POST here, bump this; "+
+	if len(routes) != 33 {
+		t.Fatalf("catalog has %d routes, want 33 — if you added a no-body POST here, bump this; "+
 			"if you did not, a route lost its concrete request schema", len(routes))
 	}
 	for route, contract := range routes {
