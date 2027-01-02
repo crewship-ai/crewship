@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
@@ -76,6 +77,9 @@ func probeExactProcessSupport(output io.Writer) error {
 	if err := unix.PidfdSendSignal(fd, 0, nil, 0); err != nil {
 		return err
 	}
+	if err := probePeerSignal(); err != nil {
+		return err
+	}
 	if _, err := os.Stat("/proc/self/ns/pid"); err != nil {
 		return err
 	}
@@ -93,6 +97,46 @@ func probeExactProcessSupport(output io.Writer) error {
 	}
 	_, err = fmt.Fprintf(output, "crewship-run-stop-process-v1 %x\n", hash.Sum(nil))
 	return err
+}
+
+// sendProbeSignal is replaced by tests that stand in for a refusing kernel.
+var sendProbeSignal = func(fd int) error { return unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0) }
+
+// probePeerSignal ends another process of this container, as a stop would.
+// The signal 0 to itself above has passed on rootful Podman whose AppArmor
+// profile then refused the stop, and a run captured there could not be ended.
+func probePeerSignal() error {
+	peer := exec.Command("/proc/self/exe", probePeerFlag)
+	hold, err := peer.StdinPipe()
+	if err != nil {
+		return err
+	}
+	if err := peer.Start(); err != nil {
+		return err
+	}
+	defer func() {
+		_ = hold.Close() // it ends by itself where no signal reaches it
+		_ = peer.Wait()
+	}()
+	fd, err := unix.PidfdOpen(peer.Process.Pid, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	// A stop first identifies its target by these, which a profile can refuse too.
+	if _, err := os.Stat(fmt.Sprintf("/proc/%d/ns/pid", peer.Process.Pid)); err != nil {
+		return fmt.Errorf("identify another process: %w", err)
+	}
+	if _, err := processStartTicks(peer.Process.Pid); err != nil {
+		return err
+	}
+	if err := sendProbeSignal(fd); err != nil {
+		return fmt.Errorf("signal another process: %w", err)
+	}
+	if !waitPidfdExit(fd, 2*time.Second) {
+		return errors.New("the signalled process did not end")
+	}
+	return nil
 }
 
 // stopBudget bounds the whole stop, so it finishes inside the provider's
