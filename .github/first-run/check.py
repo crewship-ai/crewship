@@ -315,6 +315,36 @@ def settle(what, act, mark=97):
     free = wait(lambda: not busy(), 240, 2); result(what + ': the agent is free', free is not None, 'work ended after %ss, free %ss later, issue %s' % (gone, free, js('issue', 'get', n).get('status') if n else '-'))
     hosts(what + ' after', 'after.example.com'); rc, out = send('one', new_chat('one'), 'SAY<<AGAIN>>'); result(what + ': the agent works again', 'AGAIN' in out, repr(out[-160:])); hosts(what + ' after the next reply', 'later.example.com')
     if t: t.join()
+NOTE = 'may still finish'
+def told(name, mark, texts, agent, chat):
+    """After the end was asked for: does the command go on, is the person told, and is the agent usable?"""
+    at = time.time(); gone = wait(lambda: not alive(mark), 12); seen_ = {k: v for k, v in texts().items()}
+    for k, v in seen_.items(): log(name + ': text of', k, repr(v[-900:]))
+    where = [k for k, v in seen_.items() if NOTE in v]; log(name + ': command', 'ended after %ss' % gone if gone is not None else 'goes on', '| told in', where or 'nowhere')
+    result(name + ': told that the command may finish', bool(where) or gone is not None, 'command goes on=%s told in=%s' % (gone is None, where))
+    for c, w in ((chat, 'the same chat'), (new_chat(agent), 'a new chat')):
+        if not c: continue
+        s = time.time(); rc, out = send(agent, c, 'SAY<<NEXT>>', t=90); result(name + ': %s is usable at once' % w, 'NEXT' in out, '%.1fs command alive=%s %r' % (time.time() - s, alive(mark), out[-300:]))
+    end = wait(lambda: not alive(mark), 170, 1); log(name + ': command over', end is not None, '%.0fs after the end was asked for' % (time.time() - at))
+def spoken(c): return ' || '.join(m['content'] for m in turns(c) if m['role'] != 'user')
+def told_stop():
+    c = new_chat('one'); box = []; t = bg(lambda: box.append(send('one', c, 'RUN<<sleep 151; echo NEVER>>')))
+    if wait(lambda: alive(151), 90) is None: return result('stop: work started', False)
+    time.sleep(3); rc, out = cli('chat', 'stop', c, '--wait', '--timeout', '60s', js=False); log('stop: rc', rc); result('stop: confirmed', rc == 0, repr(out[-300:])); t.join()
+    told('stop', 151, lambda: {'the stop command': out, 'chat state': cli('chat', 'state', c, js=False)[1], 'chat state json': cli('chat', 'state', c)[1], 'the chat': spoken(c), 'the waiting client': box[0][1]}, 'one', c)
+def told_limit():
+    c = new_chat('brief'); rc, out = send('brief', c, 'RUN<<sleep 181; echo NEVER>>'); log('limit: client rc', rc, 'run', last_run(c).get('status')); result('limit: the run ended as failed', last_run(c).get('status') == 'FAILED')
+    told('limit', 181, lambda: {'the waiting client': out, 'the chat': spoken(c), 'chat state': cli('chat', 'state', c, js=False)[1], 'run list': json.dumps(last_run(c))}, 'brief', c)
+def told_routine():
+    for name, step, mark in (('routine, agent step', {'id': 'w', 'type': 'agent_run', 'agent_slug': 'two', 'prompt': 'RUN<<sleep 153; echo NEVER>>'}, 153), ('routine, script step', {'id': 'w', 'type': 'script', 'script': {'path': 'long.sh', 'interpreter': 'bash'}}, 154)):
+        slug = 'r-agent' if mark == 153 else 'r-script'
+        if mark == 154: open('/tmp/long.sh', 'w').write('sleep 154\necho NEVER\n'); log(cli('crew', 'files', 'save', 'first', 'shared/long.sh', '--file', '/tmp/long.sh', js=False))
+        p = '/tmp/%s.json' % slug; json.dump({'dsl_version': '1.0', 'name': slug, 'description': 'cancel check', 'steps': [step]}, open(p, 'w'))
+        log(cli('routine', 'save', '--name', slug, '--definition', p, '--author-crew', 'first', '--author-agent', 'two', '--description', 'cancel check', '--trigger-manual', js=False))
+        rc, out = cli('routine', 'run', slug, '--async', js=False); m = re.search(r'(run_[A-Za-z0-9_]+|prun_[A-Za-z0-9_]+|[a-z]*run[_-][A-Za-z0-9]+)', out); rid = str(m and m.group(1)); log(name + ': run', rid)
+        if wait(lambda: alive(mark), 90) is None: result(name + ': work started', False, out[-200:]); continue
+        time.sleep(3); rc, out = cli('routine', 'cancel', rid, js=False); result(name + ': cancel accepted', rc == 0, repr(out[-300:])); time.sleep(5)
+        told(name, mark, lambda: dict([('the cancel command', out)] + [(k, cli('routine', k, rid, js=False)[1]) for k in ('logs', 'report', 'result', 'executions')] + [('records', cli('routine', 'records', slug)[1])]), 'two', None)
 def issue_crash():
     """A crash during an issue, with a detached process that outlives its command. Nobody stops the crew."""
     name = 'issue, crash, crew left alone'; cmd, bg_ = 97, 233; first_reply(); hosts(name + ' before', 'before.example.com')
@@ -474,5 +504,5 @@ def big_stop():
     sh("sudo pkill -f '^sleep 301$'")
 def lines_few(): lines(100); lines(20000)
 def lines_many(): lines(80000)
-GROUPS = {'lines20': (first_reply, lines_few), 'lines80': (first_reply, lines_many), 'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output), 'biglong': (first_reply, big_long), 'bigrestart': (first_reply, big_restart), 'bigshort': (first_reply, big_short), 'bigstop': (first_reply, big_stop), 'live': (first_reply, restart_live), 'orphan': (first_reply, restart_orphan), 'rc6': (from_release,), 'netissue': (lambda: settle('issue, restart', None),), 'issuecrash': (issue_crash,), 'chatcrash': (chat_crash,), 'chatcrashstop': (chat_crash_stop,), 'crewstopnow': (lambda: stop_start('crew stop, start at once', False),), 'crewstopwait': (lambda: stop_start('crew stop, wait, start', True),), 'netchat': (lambda: settle('chat, restart', None),), 'netcrash': (lambda: settle('issue, crash', crash),), 'netupissue': (lambda: settle('issue, upgrade', upgrade, 260),), 'netupchat': (lambda: settle('chat, upgrade', upgrade, 260),), 'goneboot': (first_reply, lambda: restart_live(False, gone_at_start)), 'liveold': (other_helper, first_reply, restart_live), 'upgrade': (first_reply, upgrade_live), 'issue': (first_reply, restart_issue), 'issue2': (first_reply, restart_issue), 'issue3': (first_reply, restart_issue), 'issue4': (first_reply, restart_issue), 'issue5': (first_reply, restart_issue), 'held': (first_reply, restart_in_work, stop_lost_run)}
+GROUPS = {'lines20': (first_reply, lines_few), 'lines80': (first_reply, lines_many), 'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output), 'biglong': (first_reply, big_long), 'bigrestart': (first_reply, big_restart), 'bigshort': (first_reply, big_short), 'bigstop': (first_reply, big_stop), 'live': (first_reply, restart_live), 'orphan': (first_reply, restart_orphan), 'rc6': (from_release,), 'netissue': (lambda: settle('issue, restart', None),), 'issuecrash': (issue_crash,), 'toldstop': (first_reply, told_stop), 'toldlimit': (first_reply, told_limit), 'toldroutine': (first_reply, told_routine), 'chatcrash': (chat_crash,), 'chatcrashstop': (chat_crash_stop,), 'crewstopnow': (lambda: stop_start('crew stop, start at once', False),), 'crewstopwait': (lambda: stop_start('crew stop, wait, start', True),), 'netchat': (lambda: settle('chat, restart', None),), 'netcrash': (lambda: settle('issue, crash', crash),), 'netupissue': (lambda: settle('issue, upgrade', upgrade, 260),), 'netupchat': (lambda: settle('chat, upgrade', upgrade, 260),), 'goneboot': (first_reply, lambda: restart_live(False, gone_at_start)), 'liveold': (other_helper, first_reply, restart_live), 'upgrade': (first_reply, upgrade_live), 'issue': (first_reply, restart_issue), 'issue2': (first_reply, restart_issue), 'issue3': (first_reply, restart_issue), 'issue4': (first_reply, restart_issue), 'issue5': (first_reply, restart_issue), 'held': (first_reply, restart_in_work, stop_lost_run)}
 for f in GROUPS[os.environ['TRIALS']]: safe(f)

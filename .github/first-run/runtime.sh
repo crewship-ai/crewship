@@ -35,3 +35,4 @@ fi
 sudo systemctl enable --now crewship; sleep 5
 systemctl show crewship -p KillMode
 sudo systemctl status crewship --no-pager -n 15 || true
+if [ "$RUNTIME_KIND" = podman-rootless ]; then bash .github/first-run/rootless.sh; fi
