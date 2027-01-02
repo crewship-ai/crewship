@@ -1347,6 +1347,10 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		// evidence belongs to recovery; it is never a cancellation receipt.
 		if hostStop {
 			transferHostHold(result.ExecID, false)
+			if stopErr != nil {
+				// As text only: what it wraps must not change what this end means.
+				return fmt.Errorf("%w: explicit stop outcome requires recovery: %v", ErrHostCaptureUnconfirmed, stopErr)
+			}
 			return fmt.Errorf("%w: explicit stop outcome requires recovery", ErrHostCaptureUnconfirmed)
 		}
 		transferHostHold(result.ExecID, stopErr != nil)

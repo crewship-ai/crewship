@@ -202,9 +202,10 @@ func TestExactTreeStopRefusesChangedIdentityAndTouchesNothing(t *testing.T) {
 
 func TestNonLeaderStopKillsOnlyTheExactProcessWithoutConfirmation(t *testing.T) {
 	target, start := startStopFixture(t) // shares the test's session: not a leader
-	confirmed, err := stopExactTree(target.Process.Pid, start, &bytes.Buffer{})
-	if err != nil || confirmed {
-		t.Fatalf("non-leader: confirmed=%v err=%v", confirmed, err)
+	var diagnostics bytes.Buffer
+	confirmed, err := stopExactTree(target.Process.Pid, start, &diagnostics)
+	if err != nil || confirmed || !strings.Contains(diagnostics.String(), "leads no session") {
+		t.Fatalf("non-leader: confirmed=%v err=%v %s", confirmed, err, diagnostics.String())
 	}
 	done := make(chan error, 1)
 	go func() { done <- target.Wait() }()

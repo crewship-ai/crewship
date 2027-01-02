@@ -390,3 +390,24 @@ func TestHostRunAgentCallersLimitIsNamed(t *testing.T) {
 		t.Fatalf("stopped=%v held=%v status=%s", r.stopped(), r.held(), r.status(t))
 	}
 }
+
+// A person's stop that fails is settled later, from the record. Why it failed is
+// known only now, and the log said nothing of it.
+func TestHostRunAgentUnconfirmedStopSaysWhy(t *testing.T) {
+	r := newProtectedCancelRun(t, "host-stop-why")
+	r.o.protectedStopWait = 300 * time.Millisecond
+	r.p.stopsToFail.Store(1000)
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	r.req.OnExecStarted = func(string) { cancel(ws.ErrExplicitStopRequested) }
+	err := r.o.RunAgent(ctx, r.req, nil)
+	if !errors.Is(err, ErrHostCaptureUnconfirmed) || !strings.Contains(err.Error(), "the runtime did not take the stop") {
+		t.Fatalf("the reason is lost: %v", err)
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.Is(err, ErrStopNotConfirmed) {
+		t.Fatalf("the reason changed what the run's end means: %v", err)
+	}
+	if !r.held() {
+		t.Fatal("an unconfirmed stop freed the agent")
+	}
+}

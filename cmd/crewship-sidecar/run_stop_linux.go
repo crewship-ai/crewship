@@ -220,6 +220,7 @@ func stopExactTree(pid int, start uint64, diagnostics io.Writer) (confirmed bool
 	}
 	if stat.session != pid {
 		// Not a session leader: only the exact process is ours to stop.
+		fmt.Fprintln(diagnostics, "the process leads no session of its own, so only it was ended")
 		return false, unix.PidfdSendSignal(leader, unix.SIGKILL, nil, 0)
 	}
 	members := map[int]treeMember{}

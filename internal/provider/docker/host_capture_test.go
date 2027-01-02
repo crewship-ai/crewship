@@ -1,8 +1,10 @@
 package docker
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -166,4 +168,17 @@ func TestHostCaptureRestoreTellsAForgottenExec(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The helper in the container says why a stop left the end unconfirmed, and
+// only the server can pass it on.
+func TestIncompleteStopSaysWhy(t *testing.T) {
+	var logs bytes.Buffer
+	e := &hostCaptureExecutor{logger: slog.New(slog.NewTextHandler(&logs, nil)), authority: hostCaptureAuthority{ContainerID: "c1"}, execID: "x1"}
+	e.noteStop(0, []byte("process survived the tree stop: 7\n"))
+	e.noteStop(hostStopConfirmedExit, nil)
+	if got := logs.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, "process survived the tree stop: 7") || !strings.Contains(got, "exec_id=x1") {
+		t.Fatal(got)
+	}
+	(&hostCaptureExecutor{}).noteStop(0, nil) // the detached helper has no log
 }
