@@ -253,6 +253,7 @@ def restart_issue():
     result('issue: not released while it works', not (at is not None and live), 'work survived the restart: %s, runs over after %ss, work ended after %ss' % (was, at, ended)); time.sleep(5)
     result('issue: run over after restart', at is not None, 'issue=%s runs=%r comments=%r' % (status(), runs(), cli('issue', 'comments', n, js=False)[1][-500:]))
     rc, out = send('one', new_chat('one'), 'SAY<<AFTER-ISSUE>>'); result('issue: agent free', 'AFTER-ISSUE' in out, repr(out[-260:]))
+    said = js('issue', 'comments', n); log('issue: what the person reads', repr([x.get('body') for x in (said if isinstance(said, list) else said.get('comments') or said.get('items') or [])])[:900] if isinstance(said, (list, dict)) else repr(said)[:600])
     log('issue: reopened', cli('issue', 'update', n, '--status', 'TODO', js=False)[1][-200:] if status() == 'FAILED' else 'not needed', status())
     rc, out = cli('issue', 'start', n, js=False); again = wait(lambda: sh('sudo true; ' + ENGINE + " exec $(" + ENGINE + " ps -q | head -1) sh -c 'wc -l < /tmp/count-i'") == '2', 60)
     log('issue: who ran the command', repr(inside('cat /tmp/count-i')), 'home', repr(inside('ls -d /home/*/* | head')))
