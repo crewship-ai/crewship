@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -124,9 +123,10 @@ func CraftNativeChatRun(ctx context.Context) bool {
 	return v
 }
 
-// craftNativeChatRunMaxAge bounds how long a chat run's registration lingers
-// after the run is gone, so finished runs never fill the 128-entry registry.
-const craftNativeChatRunMaxAge = 2 * time.Hour
+// craftNativeChatRunCheckAge is how old a chat run's registration is before it
+// is looked up whether the run has ended, so finished runs never fill the
+// registry. A run still at work keeps its registration however long it takes.
+const craftNativeChatRunCheckAge = 10 * time.Minute
 
 // craftNativeChatRunEngineWindow bounds one engine operation of a chat run, a
 // cold open of a large Sheet included (measured 27 to 105 s under load).
@@ -816,14 +816,17 @@ func (m *craftNativeAgentManager) attachChatRunDocument(ctx context.Context, a *
 	if err != nil || boot == "" || now < 0 {
 		return nil, chatRunDenied(14)
 	}
-	ttl := time.Hour
-	if !proof.expiry.IsZero() && time.Until(proof.expiry) < ttl {
-		ttl = time.Until(proof.expiry)
+	// The run itself ends the access (checkChatRun asks each time). Only a
+	// command line token brings an end of its own.
+	deadline := craftNativeAgentNoEnd
+	if source.Kind != AuthKindSession && !proof.expiry.IsZero() {
+		if ttl := time.Until(proof.expiry); ttl <= 0 {
+			return nil, chatRunDenied(15)
+		} else if now < craftNativeAgentNoEnd-ttl {
+			deadline = now + ttl
+		}
 	}
-	if ttl <= 0 || now > time.Duration(math.MaxInt64)-ttl {
-		return nil, chatRunDenied(15)
-	}
-	g := craftNativeAgentGrant{Scope: scope, Application: proof.application, Source: source, Original: *origin.HumanAuthority, MessageID: a.MessageID, AgentID: a.AgentID, CrewID: a.CrewID, Proof: proof, Boot: boot, Deadline: now + ttl, Instruction: instruction, ChatSheet: useChatPolicy}
+	g := craftNativeAgentGrant{Scope: scope, Application: proof.application, Source: source, Original: *origin.HumanAuthority, MessageID: a.MessageID, AgentID: a.AgentID, CrewID: a.CrewID, Proof: proof, Boot: boot, Deadline: deadline, Instruction: instruction, ChatSheet: useChatPolicy}
 	g.Mode, g.ModeExplicit = craftNativeAgentMode("", true)
 	if shared {
 		// Outside the personal space a direct change takes the owner's explicit
@@ -846,16 +849,17 @@ func (m *craftNativeAgentManager) attachChatRunDocument(ctx context.Context, a *
 	if made != "" {
 		e.workID += "|" + made
 	}
+	finished := m.finishedChatRuns(ctx)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.pruneChatRunsLocked()
+	m.pruneChatRunsLocked(finished)
 	if known := m.runs[a.RunID]; made == "" && known != nil {
 		return known, nil
 	}
 	if known := m.created[craftCreatedKey(a.RunID, made)]; made != "" && known != nil {
 		return known, nil
 	}
-	if len(m.entries) >= 128 || m.ctx.Err() != nil {
+	if len(m.entries) >= craftNativeAgentRoom || m.ctx.Err() != nil {
 		return nil, chatRunDenied(16)
 	}
 	if made != "" {
@@ -873,9 +877,9 @@ func chatRunReach(reach string, made bool) bool {
 	return reach == runReachReferenced || made && reach == runReachCreated
 }
 
-func (m *craftNativeAgentManager) pruneChatRunsLocked() {
+func (m *craftNativeAgentManager) pruneChatRunsLocked(finished map[*craftNativeAgentEntry]bool) {
 	for id, e := range m.entries {
-		if e.chat != nil && (e.closed || time.Since(e.chat.created) > craftNativeChatRunMaxAge) {
+		if e.chat != nil && (e.closed || finished[e]) {
 			if e.chat.made {
 				m.dropCreatedLocked(e)
 				continue
@@ -896,59 +900,62 @@ func (m *craftNativeAgentManager) checkChatRun(ctx context.Context, tx *sql.Tx, 
 		return err
 	}
 	if e.chat == nil || e.attempt.runID == "" {
-		return errCraftNativeAgentDenied
+		return chatRunDenied(50)
 	}
 	a := e.chat.authority
 	g := e.grant
 	origin, err := resolveCraftRun(ctx, tx, a.RunID, g.AgentID, g.Scope.WorkspaceID)
 	if err != nil || origin.HumanAuthority == nil || *origin.HumanAuthority != g.Original || origin.ChatID != g.Original.ChatID || origin.TriggerMessageID != g.MessageID {
-		return errCraftNativeAgentDenied
+		return chatRunDenied(51)
 	}
 	pages := m.human.pages
 	ctx = context.WithValue(ctx, pageAuthReaderKey{}, tx)
+	if pages.checkArtifactRunPrincipal(ctx, &a) != nil {
+		return chatRunDenied(52)
+	}
 	// Turning the flag off ends every chat run's access at its next call; so
 	// does turning the instance switch off when it alone opened this Sheet.
 	if !pages.craftAgentModesOn(ctx, g.Scope.WorkspaceID) {
 		if (e.chat.viaAgentFiles && !e.chat.messageDocument) || !chatSheetAgentsOpen(ctx, tx, pages.instanceAgents, g.Scope.WorkspaceID, g.Scope.ArtifactID) {
-			return errCraftNativeAgentDenied
+			return chatRunDenied(53)
 		}
 		ctx = withChatSheetRun(ctx, g.Scope.WorkspaceID)
 	}
 	rec, err := pages.loadPageForRead(ctx, g.Scope.WorkspaceID, "@"+g.Scope.ArtifactID)
 	if err != nil || rec.OwnerUserID != g.Source.UserID || rec.OwnerCrewID != "" {
-		return errCraftNativeAgentDenied
+		return chatRunDenied(54)
 	}
 	if e.chat.messageDocument {
 		if id, ok := messageCraftDocument(ctx, tx, pages.instanceAgents, &a); !ok || id != g.Scope.ArtifactID {
-			return errCraftNativeAgentDenied
+			return chatRunDenied(55)
 		}
 		return craftQuestionVersion(ctx, tx, &a, g.Scope.ArtifactID)
 	}
 	if e.chat.viaAgentFiles {
 		if id, ok := chatRunAgentFile(ctx, tx, &a); !ok || id != g.Scope.ArtifactID {
-			return errCraftNativeAgentDenied
+			return chatRunDenied(56)
 		}
 		return nil
 	}
 	if e.chat.shared {
 		if given, err := pages.craftSharedOfRun(ctx, &a, g.Scope.ArtifactID); err != nil || len(given) != 1 {
-			return errCraftNativeAgentDenied
+			return chatRunDenied(57)
 		}
 		if _, err = pages.authorizeScopedArtifactRun(ctx, tx, &a, g.Scope.WorkspaceID, rec, false, false); err != nil {
-			return errCraftNativeAgentDenied
+			return chatRunDenied(58)
 		}
 		return nil
 	}
 	if e.chat.made {
 		if created, err := craftCreatedOfRun(ctx, tx, &a, g.Scope.ArtifactID); err != nil || len(created) != 1 {
-			return errCraftNativeAgentDenied
+			return chatRunDenied(59)
 		}
 	}
 	if reach, _, reachErr := pages.artifactRunReach(ctx, &a, rec); reachErr != nil || !chatRunReach(reach, e.chat.made) {
-		return errCraftNativeAgentDenied
+		return chatRunDenied(60)
 	}
 	if _, err = pages.authorizeScopedArtifactRun(withScopedRunKind(ctx, scopedRunKind{AttachedWrites: true}), tx, &a, g.Scope.WorkspaceID, rec, true, false); err != nil {
-		return errCraftNativeAgentDenied
+		return chatRunDenied(61)
 	}
 	return nil
 }

@@ -59,14 +59,9 @@ func On(ctx context.Context, db featureflags.RowQuerier, workspaceID string) (bo
 // the agent itself, not by a routine's schedule.
 const SourceAgentSchedule = "schedule"
 
-// noEnd is the recorded expiry of a run without a time limit. Its access ends
-// with the run: when its end is reported, or, after a crash, when the lease of
-// its work attempt expires. A run without an attempt has no such end, so the
-// API refuses it (see NoEnd).
-var noEnd = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
-
-// NoEnd reports whether expires is the recorded expiry of a run without a limit.
-func NoEnd(expires time.Time) bool { return !expires.Before(noEnd) }
+// MaxTTL bounds a recorded run without a work item even when its end is never
+// reported (see AccessEnd).
+const MaxTTL = 2 * time.Hour
 
 // ttlSlack covers the time between recording a run and its agent starting,
 // and the run's own teardown, on top of the run's timeout.
@@ -96,6 +91,8 @@ type Run struct {
 	// Source names what started the run (pipeline step, webhook, schedule
 	// occurrence). Informational; it is copied into the audit.
 	Source string
+	// Bounded keeps the ttl also for a run that is at work: a routine step.
+	Bounded bool
 }
 
 // ErrInvalid refuses a run that cannot be recorded.
@@ -110,7 +107,8 @@ type Execer interface {
 // Record records run and returns its capability. It returns "" and no error
 // when the workspace did not turn the flag on itself, so nothing is minted and the run reaches
 // nothing through the artifact path, exactly as before. The capability is
-// returned once and never stored in clear. A ttl of 0 is a run without a limit.
+// returned once and never stored in clear. How long it lasts is
+// AccessEnd's to say; ttl is the bound of a run without a work item, MaxTTL if 0.
 func Record(ctx context.Context, db Execer, run Run, ttl time.Duration) (string, error) {
 	if run.WorkspaceID == "" || run.CrewID == "" || run.AgentID == "" || run.RunID == "" || len(run.Source) > 500 {
 		return "", ErrInvalid
@@ -133,14 +131,20 @@ func Record(ctx context.Context, db Execer, run Run, ttl time.Duration) (string,
 	}
 	capability := Prefix + hex.EncodeToString(secret)
 	now := time.Now().UTC()
-	expires := noEnd
-	if ttl > 0 {
-		expires = now.Add(ttl)
+	if ttl <= 0 {
+		ttl = MaxTTL
+	}
+	end, err := AccessEnd(ctx, db, run.RunID, now, ttl)
+	if err != nil {
+		return "", err
+	}
+	if bound := now.Add(ttl); run.Bounded && end.After(bound) {
+		end = bound
 	}
 	// A run id is recorded once. A second Record for the same id (a retry or
 	// a replay) is refused rather than handed a second live capability.
 	res, err := db.ExecContext(ctx, `INSERT INTO artifact_unattended_runs(run_id,workspace_id,crew_id,agent_id,trigger_type,source_ref,capability_sha256,created_at,expires_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(run_id) DO NOTHING`,
-		run.RunID, run.WorkspaceID, run.CrewID, run.AgentID, run.Trigger, run.Source, Digest(capability), tsformat.Format(now), tsformat.Format(expires))
+		run.RunID, run.WorkspaceID, run.CrewID, run.AgentID, run.Trigger, run.Source, Digest(capability), tsformat.Format(now), tsformat.Format(end))
 	if err != nil {
 		return "", err
 	}

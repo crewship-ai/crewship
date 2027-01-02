@@ -176,7 +176,7 @@ WHERE u.run_id=? AND u.workspace_id=? AND u.crew_id=? AND u.agent_id=? AND u.end
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if err != nil && artifactrun.NoEnd(limit) {
+	if err != nil && limit.Equal(artifactrun.NoEnd) {
 		// Nothing would end this access after a crash: no time and no lease.
 		return errUnattendedRun
 	}

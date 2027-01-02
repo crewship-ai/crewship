@@ -104,8 +104,9 @@ func TestPasswordMutationAtomicAudit(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if expired.RevokedAt != nil {
-						t.Error("password change unnecessarily revoked an expired sibling")
+					// A run started with it may still be working.
+					if expired.RevokedAt == nil {
+						t.Error("password change left an expired sibling to its running work")
 					}
 				}
 				if fault == "audit_new_session" {
@@ -129,10 +130,9 @@ func TestPasswordMutationAtomicAudit(t *testing.T) {
 				notifier.mu.Lock()
 				wantSignals := 0
 				if fault == "none" {
-					wantSignals = 1
-					if door == "reset" {
-						wantSignals = 2
-					}
+					// The sibling and, for a change, the expired one; for a reset
+					// the sibling and the current one.
+					wantSignals = 2
 				}
 				if len(notifier.sessions) != wantSignals || len(notifier.users) != 0 {
 					t.Errorf("session notifications=%v user notifications=%v want %d exact sessions", notifier.sessions, notifier.users, wantSignals)

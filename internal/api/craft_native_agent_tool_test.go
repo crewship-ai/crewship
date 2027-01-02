@@ -40,7 +40,17 @@ func nativeAgentToolFixture(t *testing.T) (*artifactPrincipalFixture, *craftNati
 // default for the document's location) after prepare has shaped the page.
 func nativeAgentToolFixtureFor(t *testing.T, mode string, prepare func(*artifactPrincipalFixture)) (*artifactPrincipalFixture, *craftNativeAgentManager, context.Context, func(string) *httptest.ResponseRecorder, *int) {
 	t.Helper()
+	return nativeAgentToolFixtureSignedIn(t, mode, prepare, nil)
+}
+
+// nativeAgentToolFixtureSignedIn also lets signIn change the credential the
+// task is started with.
+func nativeAgentToolFixtureSignedIn(t *testing.T, mode string, prepare func(*artifactPrincipalFixture), signIn func(*artifactPrincipalFixture, context.Context) context.Context) (*artifactPrincipalFixture, *craftNativeAgentManager, context.Context, func(string) *httptest.ResponseRecorder, *int) {
+	t.Helper()
 	f, m, human := nativeAgentAdmissionFixture(t)
+	if signIn != nil {
+		human = signIn(f, human)
+	}
 	mustExec(t, f.rig.db, `PRAGMA synchronous=FULL`)
 	m.human.agents = m
 	f.pages.artifactMasterToken = "synthetic-native-agent-master"

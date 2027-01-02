@@ -22,7 +22,12 @@ type craftConfirmRig struct {
 
 func newCraftConfirmRig(t *testing.T) *craftConfirmRig {
 	t.Helper()
-	r := &craftConfirmRig{craftCreateRig: newCraftCreateRig(t, nil)}
+	return newCraftConfirmRigFor(t, nil)
+}
+
+func newCraftConfirmRigFor(t *testing.T, before func(*artifactPrincipalFixture)) *craftConfirmRig {
+	t.Helper()
+	r := &craftConfirmRig{craftCreateRig: newCraftCreateRig(t, before)}
 	pdf, _ := craftapps.ByAlias("pdf")
 	r.fileApp(t, craftCreateFileApp{app: pdf.ID, tool: "page_add_text"})
 	r.files["upload.pdf"] = []byte("%PDF-1.7\n% somebody's\n%%EOF\n")

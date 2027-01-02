@@ -1,0 +1,1 @@
+- **Creating or joining a crew no longer interrupts an agent at work.** An agent working on your document lost it when you were added to a crew in the meantime, also by creating one. Leaving a crew, a lower role and a suspended account still end its access, even when they are reverted at once.
