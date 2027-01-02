@@ -195,7 +195,7 @@ func buildFailureAdvice(err error) string {
 		return "The server needs Linux on amd64 or arm64 to run this crew."
 	case setupfail.NoImage:
 		return "Rebuild the environment without cache." + again
-	case setupfail.Stopped, setupfail.Internal:
+	case setupfail.Stopped, setupfail.Internal, setupfail.Unread:
 		return "Send your message again."
 	case setupfail.Unknown:
 		return "Check the devcontainer configuration, and that the server can download images." + again

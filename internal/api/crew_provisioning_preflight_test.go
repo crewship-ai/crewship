@@ -222,6 +222,7 @@ func TestBuildFailureAdvice(t *testing.T) {
 		{"stored: denied", stored(setupfail.Denied), access},
 		{"stored: disk", stored(setupfail.Disk), storage},
 		{"stored: configuration", stored(setupfail.Config), config},
+		{"stored: CLI version not read", stored(setupfail.Unread), "Send your message again."},
 		{"no build slot", errors.New(setupfail.NoBuildSlot), "Send your message again."},
 		{"no error", nil, "Send your message again."},
 	}
