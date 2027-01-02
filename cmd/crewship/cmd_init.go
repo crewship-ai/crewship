@@ -95,9 +95,6 @@ Example:
 			if resp.StatusCode == http.StatusConflict || resp.StatusCode == http.StatusGone {
 				reason = "instance already initialized"
 			}
-			if resp.StatusCode == http.StatusForbidden {
-				reason = setupCodeRefused(code != "")
-			}
 			return cli.WithExitCode(fmt.Errorf("%s (HTTP %d)", reason, resp.StatusCode), (&cli.APIError{Status: resp.StatusCode}).ExitCode())
 		}
 

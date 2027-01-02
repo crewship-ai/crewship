@@ -646,7 +646,6 @@ func (h *OnboardingHandler) Setup(w http.ResponseWriter, r *http.Request) {
 		WorkspaceName:   workspaceName,
 		CrewName:        req.CrewName,
 		CrewSlug:        makeSlug(req.CrewName),
-		CrewIssuePrefix: newCrewIssuePrefix(makeSlug(req.CrewName)),
 		AgentName:       req.AgentName,
 		AgentSlug:       makeSlug(req.AgentName),
 		CliAdapter:      cliAdapter,

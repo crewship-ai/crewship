@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button"
 import { V5StateBlock } from "./v5-state-block"
 
 /** The neutral sentence: true whenever the message was kept, with or without a re-run mechanism. */
-export const CREDENTIAL_KEPT_SEND_AGAIN = "Your message is kept. Send it again after the credential is added and assigned to this agent."
+export const CREDENTIAL_KEPT_SEND_AGAIN = "Your message is kept. Send it again after the credential is added."
 /** Only with B9 (a kept message runs once the credential exists). */
 export const CREDENTIAL_KEPT_WILL_ANSWER = "Your message is kept and will be answered after that."
 

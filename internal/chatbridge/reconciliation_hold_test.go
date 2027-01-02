@@ -143,9 +143,6 @@ func TestRuntimeStartCause(t *testing.T) {
 		"ensure team runtime: crew runtime 0123456789ab is still stopping, try again once it has stopped":                            "still stopping",
 		"ensure team runtime: crew runtime 0123456789ab is still stopping, try again once it has stopped: context deadline exceeded": "still stopping",
 
-		// A socket this user may not open belongs to a runtime that runs.
-		"permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock: dial unix /var/run/docker.sock: connect: permission denied": "denied permission",
-
 		"something odd happened": "",
 	}
 	for raw, want := range cases {

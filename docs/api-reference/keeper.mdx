@@ -431,13 +431,10 @@ operator`. Optional `adjudicator` records a reference model instead of the
 authenticated user as the ledger adjudicator. The response is:
 
 ```json
-{"request_id":"req_...","request_type":"access","decision":"ALLOW",
+{"request_id":"req_...","decision":"ALLOW",
  "reason":"Release approved by the security owner",
  "decided_at":"2026-08-04T12:00:00Z"}
 ```
-
-For a command (`request_type` `execute`) the response also has a `notice`: the
-command is not shown, because it may quote a private chat.
 
 The request must belong to the session workspace. A missing request is `404`, an
 already terminal request is `409`, and an `ALLOW` is `403` where a

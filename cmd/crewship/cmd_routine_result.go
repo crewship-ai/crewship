@@ -82,7 +82,7 @@ Structured (JSON) output is pretty-printed. Pair with 'routine logs
 		}
 		fmt.Println()
 		if detail.ErrorMessage != "" {
-			fmt.Println(runErrorLine(detail.Status, detail.ErrorMessage))
+			fmt.Printf("Error: %s\n", detail.ErrorMessage)
 			if detail.FailedAtStep != "" {
 				fmt.Printf("Failed at step: %s\n", detail.FailedAtStep)
 			}

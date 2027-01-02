@@ -434,10 +434,6 @@ func fenceIssueObject(obj map[string]json.RawMessage) {
 // source label (a comment IS content read off the issue board, the same
 // ingress class fenceIssueText already names).
 func fenceObjectFields(obj map[string]json.RawMessage, fields []string) {
-	fenceObjectFieldsAs("issue", obj, fields)
-}
-
-func fenceObjectFieldsAs(source string, obj map[string]json.RawMessage, fields []string) {
 	for _, field := range fields {
 		raw, present := obj[field]
 		if !present {
@@ -447,7 +443,7 @@ func fenceObjectFieldsAs(source string, obj map[string]json.RawMessage, fields [
 		if err := json.Unmarshal(raw, &text); err != nil || text == "" {
 			continue
 		}
-		wrapped, err := json.Marshal(untrusted.Wrap(source, text))
+		wrapped, err := json.Marshal(untrusted.Wrap("issue", text))
 		if err != nil {
 			continue
 		}

@@ -332,14 +332,6 @@ func checkContainerRuntime(ctx context.Context) checkResult {
 	if host := os.Getenv("DOCKER_HOST"); networkDockerHost(host) {
 		return dockerHostUnreachable(host, dockerErr)
 	}
-	if socket := docker.DeniedSocket(ctx); socket != "" {
-		return checkResult{
-			name:   "container runtime",
-			status: "FAIL",
-			detail: fmt.Sprintf("no permission to open %s", socket),
-			hint:   preflight.AccessHint(socket, os.Getenv("USER")),
-		}
-	}
 	// No live runtime answered. Distinguish "installed but not running"
 	// (start it) from "not installed" (install one) — the fixes are
 	// opposites and a wrong hint sends the user reinstalling software

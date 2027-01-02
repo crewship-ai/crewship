@@ -107,9 +107,6 @@ var startCmd = &cobra.Command{
 			case preflight.RuntimeInstalledNotRunning:
 				fmt.Fprintln(os.Stderr, preflight.Guidance(goruntime.GOOS, pf))
 				return fmt.Errorf("container runtime installed but not running")
-			case preflight.RuntimeAccessDenied:
-				fmt.Fprintln(os.Stderr, preflight.Guidance(goruntime.GOOS, pf))
-				return fmt.Errorf("no permission to use the container runtime socket %s", pf.Socket)
 			default:
 				fmt.Fprintln(os.Stderr, preflight.Guidance(goruntime.GOOS, pf))
 				return fmt.Errorf("no container runtime found")
@@ -2159,9 +2156,6 @@ func initProviders(ctx context.Context, cfg *config.Config, gate provider.Admiss
 		fs, err := localfs.New(cfg.Storage.BasePath)
 		if err != nil {
 			return nil, fmt.Errorf("init localfs provider: %w", err)
-		}
-		if n, err := fs.RemoveUnfinishedSaves(); err != nil || n > 0 {
-			logger.Info("removed the temporary files of unfinished saves", "count", n, "error", err)
 		}
 		deps.Storage = fs
 	default:

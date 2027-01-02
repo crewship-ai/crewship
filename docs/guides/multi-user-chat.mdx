@@ -97,8 +97,6 @@ its own. The chat's queue state carries `held_reason`:
 | `held_reason` | Meaning |
 |---|---|
 | `model_credential_missing` | An earlier message in this chat is waiting for a model credential for the agent. The queued messages behind it stay queued (not paused) and run after it, once a credential that pays for the agent's model is added. |
-| `crew_capacity` | The agent is free, but its crew already runs as many agents as it can at once. The messages start when one of them finishes. More memory or a higher agent limit for the crew gives it more places. |
-| `server_capacity` | The agent is free, but the server has no free place to run agents. The messages start when one frees. |
 
 A message waiting only because **the agent is busy elsewhere** is neither
 paused nor held: it stays `queued` and starts when the agent is free.

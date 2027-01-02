@@ -19,8 +19,6 @@ const (
 	mcpRouteToken   = "route-token-of-this-run"
 	mcpImagePath    = "/usr/bin:/bin"
 
-	openCodeFixtureSkill = "---\nname: triage\ndescription: Sort the fixture tickets\n---\nBody\n"
-
 	// What a stdio server must receive exactly, from its own typed values.
 	mcpWindowsPath = `C:\temp\new "x" ${` // not a reference
 	mcpMultiLine   = "-----BEGIN-----\nline\n-----END-----\n"
@@ -114,9 +112,6 @@ type openCodeTestConfig struct {
 func readOpenCodeConfig(t *testing.T, req AgentRunRequest, env []string, files map[string]string) (string, openCodeTestConfig) {
 	t.Helper()
 	raw, _ := envValue(env, openCodeConfigEnv)
-	if project, ok := files["opencode.json"]; ok {
-		raw = project
-	}
 	if strings.Contains(raw, "{env:") {
 		t.Errorf("OpenCode would paste a value into the configuration: %s", raw)
 	}
@@ -197,13 +192,8 @@ func openCodeBreakout(provider json.RawMessage, address string) string {
 }
 
 // Values are passed verbatim, whatever they contain, and so are names.
-func TestOpenCodeRunsPassMCPValuesVerbatim(t *testing.T) {
-	t.Run("AWS_BEDROCK", func(t *testing.T) { testOpenCodeValuesVerbatim(t, bedrockRunFixture(t)) })
-	t.Run("OLLAMA", func(t *testing.T) { testOpenCodeValuesVerbatim(t, openCodeOllamaRun()) })
-}
-
-func testOpenCodeValuesVerbatim(t *testing.T, run AgentRunRequest) {
-	plain := openCodeMCPRequest(run)
+func TestBedrockRunPassesMCPValuesVerbatim(t *testing.T) {
+	plain := openCodeMCPRequest(bedrockRunFixture(t))
 	env, files := prepareOpenCodeMCP(t, plain)
 	_, want := readOpenCodeConfig(t, plain, env, files)
 
@@ -226,7 +216,7 @@ func testOpenCodeValuesVerbatim(t *testing.T, run AgentRunRequest) {
 			req.CrewMCPConfigJSON = string(config)
 			env, files := prepareOpenCodeMCP(t, req)
 			_, got := readOpenCodeConfig(t, req, env, files)
-			if got.Model != want.Model || len(got.Policies) != len(want.Policies) || string(got.Providers["amazon-bedrock"]) != string(want.Providers["amazon-bedrock"]) {
+			if got.Model != want.Model || len(got.Policies) != 2 || string(got.Providers["amazon-bedrock"]) != string(want.Providers["amazon-bedrock"]) {
 				t.Error("a value changed the provider configuration")
 			}
 			user, local := got.MCP[odd], got.MCP["local"]
@@ -253,54 +243,28 @@ func TestBedrockRunFailsWhenMCPValuesAreNotWritten(t *testing.T) {
 	}
 }
 
-// OpenCode finds skills in the project, which a Bedrock run ignores.
-func TestBedrockRunNamesItsSkillsFolder(t *testing.T) {
-	req := openCodeMCPRequest(bedrockRunFixture(t))
-	skills := func() []string {
-		env, files := prepareOpenCodeMCP(t, req)
-		raw, _ := envValue(env, openCodeConfigEnv)
-		var config struct{ Skills []string }
-		if err := json.Unmarshal([]byte(raw), &config); err != nil {
-			t.Fatal(err)
-		}
-		if _, written := files[openCodeSkillsDir+"/triage/SKILL.md"]; written != (len(req.Skills) > 0) {
-			t.Fatalf("skill file written = %v", written)
-		}
-		return config.Skills
-	}
-	if got := skills(); len(got) != 0 {
-		t.Fatalf("no skills assigned, config names %v", got)
-	}
-	req.Skills = []SkillBundle{{Slug: "triage", Content: openCodeFixtureSkill}}
-	want := "/output/ada/runs/run-1/" + openCodeSkillsDir
-	if got := skills(); len(got) != 1 || got[0] != want {
-		t.Fatalf("skills = %v, want %s", got, want)
-	}
-}
-
 func TestBedrockRunRefusesAnMCPConfigTooLargeToStart(t *testing.T) {
 	req := openCodeMCPRequest(bedrockRunFixture(t))
 	req.CrewMCPConfigJSON = `{"mcpServers":{"` + strings.Repeat("x", maxArgStrLen) + `":{"command":"true"}}}`
-	req.runEnv = BuildEnvVarsSidecar(req, true)
-	_, err := addOpenCodeProjectConfigToEnv(t.Context(), &adapterTestContainer{}, "ct", req, "/work")
+	_, err := addOpenCodeMCPToEnv(t.Context(), &adapterTestContainer{}, "ct", req, BuildEnvVarsSidecar(req, true), nil)
 	if err == nil || !strings.Contains(err.Error(), "too large") {
 		t.Fatalf("err = %v", err)
 	}
 }
 
-func openCodeOllamaRun() AgentRunRequest {
-	return AgentRunRequest{CLIAdapter: "OPENCODE", LLMProvider: "OLLAMA", LLMModel: "ollama/fixture", LocalModelBaseURL: "http://127.0.0.1:9119/v1"}
-}
-
 func TestOtherOpenCodeProvidersKeepTheProjectFile(t *testing.T) {
-	req := openCodeMCPRequest(openCodeOllamaRun())
+	req := openCodeMCPRequest(AgentRunRequest{CLIAdapter: "OPENCODE", LLMProvider: "OLLAMA", LLMModel: "ollama/fixture", LocalModelBaseURL: "http://127.0.0.1:9119/v1"})
 	env, files := prepareOpenCodeMCP(t, req)
 	if raw, _ := envValue(env, openCodeConfigEnv); strings.Contains(raw, `"mcp"`) {
 		t.Errorf("servers delivered twice: %s", raw)
 	}
-	raw, config := readOpenCodeConfig(t, req, env, files)
-	notify := config.MCP[NotifyMCPServerName]
-	if len(config.MCP) != 7 || notify.Codemode == nil || *notify.Codemode || notify.Headers["Authorization"] != "Bearer agent-run-token" {
-		t.Fatalf("opencode.json = %s", raw)
+	var file struct {
+		MCP map[string]struct{ Codemode *bool }
+	}
+	if err := json.Unmarshal([]byte(files["opencode.json"]), &file); err != nil {
+		t.Fatal(err)
+	}
+	if notify := file.MCP[NotifyMCPServerName]; len(file.MCP) != 7 || notify.Codemode == nil || *notify.Codemode {
+		t.Fatalf("opencode.json = %s", files["opencode.json"])
 	}
 }

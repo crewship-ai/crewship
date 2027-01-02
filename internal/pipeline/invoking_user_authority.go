@@ -14,12 +14,6 @@ import (
 // and future resource grants still need their own execution-time policies.
 var ErrInvokingUserNotMember = errors.New("routine invoking user is no longer a workspace member")
 
-// authorityCheckTimeout bounds the reads that decide whether a routine may go
-// on. It is as long as the database itself waits for a lock: with two seconds a
-// busy server ended the run for good although nobody had lost a right. A check
-// that does not answer still refuses, and a cancelled run ends the wait at once.
-const authorityCheckTimeout = 30 * time.Second
-
 // checkInvokingUser uses the persisted trigger identity, including deferred,
 // resumed and nested runs. No cached authorization is carried across waits.
 // Unattended triggers additionally retain the live human author account gate.
@@ -43,7 +37,7 @@ func (e *Executor) checkInvokingUser(ctx context.Context, in RunInput) error {
 		}
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, authorityCheckTimeout)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	if in.InvocationAuthority != "" && e.invocationCheck == nil {
 		return ErrInvocationAuthorityRevoked

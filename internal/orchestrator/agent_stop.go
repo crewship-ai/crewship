@@ -118,7 +118,6 @@ func (o *Orchestrator) trackAgentRun(ctx context.Context, req *AgentRunRequest) 
 	}
 	_, loaded := o.agentRuns.LoadOrStore(req.RunID, c)
 	o.runRecoveryMu.Unlock()
-	o.runHomeSweep.note(req.ContainerID)
 	if loaded {
 		cancel()
 		return ctx, nil, fmt.Errorf("%w: %s", ErrRunAlreadyOwned, req.RunID)

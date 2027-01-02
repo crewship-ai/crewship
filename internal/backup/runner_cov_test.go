@@ -334,7 +334,7 @@ func TestEnsureAgentsIdle_Branches(t *testing.T) {
 	})
 	t.Run("running agent blocks", func(t *testing.T) {
 		db := newRunnerCovDB(t, `CREATE TABLE agents (id TEXT PRIMARY KEY, crew_id TEXT, slug TEXT, status TEXT);
-			INSERT INTO agents VALUES ('a1','c1','alice','RUNNING');
+			INSERT INTO agents VALUES ('a1','c1','alice','running');
 			INSERT INTO agents VALUES ('a2','c2','bob','IDLE');`)
 		err := ensureAgentsIdle(ctx, db, target)
 		if !errors.Is(err, ErrAgentRunning) {
@@ -346,7 +346,7 @@ func TestEnsureAgentsIdle_Branches(t *testing.T) {
 	})
 	t.Run("agent in unrelated crew does not block", func(t *testing.T) {
 		db := newRunnerCovDB(t, `CREATE TABLE agents (id TEXT PRIMARY KEY, crew_id TEXT, slug TEXT, status TEXT);
-			INSERT INTO agents VALUES ('a1','c_elsewhere','zed','RUNNING');`)
+			INSERT INTO agents VALUES ('a1','c_elsewhere','zed','busy');`)
 		if err := ensureAgentsIdle(ctx, db, target); err != nil {
 			t.Fatalf("err = %v", err)
 		}

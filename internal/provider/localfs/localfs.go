@@ -428,6 +428,57 @@ func refuseGuarded(ctx context.Context, root *scopedRoot, f *os.File, names []st
 	})
 }
 
+// Write creates or overwrites the file at path with content from r.
+//
+// On a shared bind-mount where files may have been created by another
+// uid (e.g. the agent container at uid 1001 while crewshipd runs as
+// uid 1000), os.Create can fail with EACCES on an existing file even
+// though the calling process has group-write via the bind-mount setgid
+// + group-shared layout. The retry is unlink + create, which works when the
+// parent dir is writable for our uid/gid.
+//
+// The file written is the one path names: a symbolic link at path or on the
+// way to it is refused with safepath.ErrLink before anything changes.
+func (p *Provider) Write(_ context.Context, path string, r io.Reader) error {
+	dir, leaf, err := p.openParent(path, true)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	if st, statErr := dir.Lstat(leaf); statErr == nil {
+		if st.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refuse symlink target: %s: %w", path, safepath.ErrLink)
+		}
+		if !st.Mode().IsRegular() {
+			return fmt.Errorf("unsupported file type at %s", path)
+		}
+	}
+	f, existed, err := safepath.CreatePlainFile(dir, leaf, 0666)
+	if existed && errors.Is(err, fs.ErrPermission) {
+		// Last-resort: unlink and recreate. Works when the parent dir
+		// is group-writable to us. Files we recreate this way drop
+		// previous ownership; the entrypoint sets umask 0002 so
+		// future writes from agent-side land at 0664 instead of 0644.
+		// Neither step follows a link.
+		if rmErr := dir.Remove(leaf); rmErr == nil {
+			f, existed, err = safepath.CreatePlainFile(dir, leaf, 0666)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("create %s: %w", path, err)
+	}
+	defer f.Close()
+	if existed {
+		// Best-effort: keep the file writable for the agent's group. We may
+		// not own it.
+		_ = f.Chmod(0664)
+	}
+	if _, err := io.Copy(f, r); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return nil
+}
+
 // List returns file entries in the given directory (non-recursive).
 func (p *Provider) List(_ context.Context, dir string) ([]provider.FileInfo, error) {
 	root, rel, err := p.openRoot(dir, false)
@@ -457,9 +508,6 @@ func (p *Provider) List(_ context.Context, dir string) ([]provider.FileInfo, err
 
 	var files []provider.FileInfo
 	for _, e := range entries {
-		if safepath.IsUnfinishedSave(e.Name()) {
-			continue
-		}
 		info, err := e.Info()
 		if err != nil {
 			continue
@@ -498,12 +546,6 @@ func (p *Provider) ListRecursive(_ context.Context, dir string) ([]provider.File
 			return nil
 		}
 		if path == start {
-			return nil
-		}
-		if safepath.IsUnfinishedSave(d.Name()) {
-			if d.IsDir() {
-				return fs.SkipDir
-			}
 			return nil
 		}
 		info, infoErr := d.Info()
@@ -730,9 +772,6 @@ func (p *Provider) toFileEvent(event fsnotify.Event, baseDir string) *provider.F
 	if err != nil {
 		return nil
 	}
-	if safepath.IsUnfinishedSave(filepath.Base(rel)) {
-		return nil
-	}
 
 	var op string
 	switch {
@@ -777,9 +816,6 @@ func addRecursive(w *fsnotify.Watcher, dir string) error {
 			return nil
 		}
 		if d.IsDir() {
-			if path != dir && safepath.IsUnfinishedSave(d.Name()) {
-				return fs.SkipDir
-			}
 			return w.Add(path)
 		}
 		return nil

@@ -1,6 +1,0 @@
-- **Chat messages keep their order (#6208).** A message sent while an earlier one in the same chat still waited for a free run place could run first. It now waits its turn. "Send now" still goes first.
-- **Editing a queued message no longer loses it (#6208).** The text survives switching chats, a reload, a lost connection and a slow answer, and returns to its own chat's message box. Nothing is sent by itself.
-- **The chat says when only a background command is left (#6208).** Once the answer is finished, the status line says so and Stop stays available.
-- **First-run setup explains the one-time code (#6208).** `crewship init` and the DEB and RPM guide say where the code is and how to pass it.
-- **Clean issue prefixes for new crews (#6208).** A new crew such as `qa-noc` numbers its issues `QAN-1`, not `QA--1`. Existing crews and issues keep their numbers.
-- **A completed routine run is not shown as an error (#6208).** When the agent did not report an outcome, `routine logs` and `routine result` say that instead.

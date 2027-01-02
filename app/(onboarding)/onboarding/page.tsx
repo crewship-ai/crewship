@@ -1644,7 +1644,7 @@ export default function OnboardingPage() {
         open={skipDialogOpen}
         onOpenChange={setSkipDialogOpen}
         title="Skip setup?"
-        description="You land on an empty dashboard with no crew and no model token, and this setup does not open again. Start there with New crew, and add a model account in Credentials."
+        description="You land on an empty dashboard with no crew and no model token, and this setup does not open again. A checklist there walks you through it."
         cancelLabel="Keep going"
         confirmLabel="Skip anyway"
         onConfirm={handleSkip}

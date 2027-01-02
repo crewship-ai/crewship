@@ -4,15 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/crewship-ai/crewship/internal/dispatch"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/work"
-	"github.com/crewship-ai/crewship/internal/ws"
 )
 
 func assignmentProjectionFixture(t *testing.T) (*AssignmentRuntime, *work.Store, *work.Claimed) {
@@ -313,87 +310,6 @@ func TestAssignmentProjectionRetainedAnswer(t *testing.T) {
 				}
 			} else if result != "" || cp.Parsed || cp.Done != "" {
 				t.Fatal("partial text projected as assignment result or parsed checkpoint")
-			}
-		})
-	}
-}
-
-// A lead that could not wait has ended, so the chat is where its person reads
-// the result. Work asked for in another chat keeps that chat's readers.
-func TestFinishedWorkShowsItsResultInTheChatThatAskedForIt(t *testing.T) {
-	for origin, shown := range map[string]bool{"": true, "here": true, "elsewhere": false} {
-		t.Run("asked "+origin, func(t *testing.T) {
-			rt, store, a := assignmentProjectionFixture(t)
-			rt.h.hub = startedTestHub(t)
-			var chat string
-			if err := rt.h.db.QueryRow(`SELECT chat_id FROM assignments WHERE id='projection'`).Scan(&chat); err != nil {
-				t.Fatal(err)
-			}
-			if origin != "" {
-				from := chat
-				if origin == "elsewhere" {
-					from = "another-chat"
-				}
-				execOrFatal(t, rt.h.db, `INSERT INTO execution_origins(id,workspace_id,root_run_id,chat_id,trigger_message_id,human_authority,created_at) VALUES('asked-in',?,'root',?,'m','{}',datetime('now'))`, a.Item.WorkspaceID, from)
-				execOrFatal(t, rt.h.db, `UPDATE assignments SET chat_origin_id='asked-in' WHERE id='projection'`)
-			}
-			channel := "session:" + chat
-			observer := rt.h.hub.AddObserver(channel, "reader", 16)
-			defer rt.h.hub.RemoveObserver(channel, observer)
-			everybody := rt.h.hub.AddObserver("workspace:"+a.Item.WorkspaceID, "reader", 16)
-			defer rt.h.hub.RemoveObserver("workspace:"+a.Item.WorkspaceID, everybody)
-			// Every frame of the chat's channel goes to those who may read the chat.
-			execOrFatal(t, rt.h.db, `INSERT INTO users(id,email) VALUES('chat-author','chat-author@example.com'),('chat-stranger','chat-stranger@example.com')`)
-			execOrFatal(t, rt.h.db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('m-author',?1,'chat-author','MEMBER'),('m-stranger',?1,'chat-stranger','MEMBER')`, a.Item.WorkspaceID)
-			execOrFatal(t, rt.h.db, `UPDATE chats SET created_by='chat-author' WHERE id=?`, chat)
-			for user, may := range map[string]bool{"chat-author": true, "chat-stranger": false} {
-				if got, err := ws.NewDBChannelAuthorizer(rt.h.db).CanSubscribe(t.Context(), user, channel); err != nil || got != may {
-					t.Errorf("%s reads the chat's events: %v, %v", user, got, err)
-				}
-			}
-			code := 0
-			locator := "agent-run:" + a.RunID
-			token := "ghp_" + strings.Repeat("a1B2", 9)
-			for _, err := range []error{
-				store.StageRunResult(t.Context(), a.Item.ID, a.RunID, a.Generation, work.RunResult{ExitCode: &code, Metadata: map[string]any{"assignment_result": "PELICAN " + token + strings.Repeat(" é", 3000) + " END"}}),
-				store.MarkStarting(t.Context(), a.Item.ID, a.RunID, a.Generation, locator),
-				store.StartRunning(t.Context(), a.Item.ID, a.RunID, a.Generation, locator),
-				store.Transition(t.Context(), work.TransitionRequest{WorkID: a.Item.ID, RunID: a.RunID, Generation: a.Generation, To: work.StateSucceeded, Reason: "ended"}),
-				rt.Flush(t.Context()),
-			} {
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-			deadline := time.After(5 * time.Second)
-			for {
-				select {
-				case raw := <-observer.Frames():
-					if !strings.Contains(string(raw), "assignment_completed") {
-						continue
-					}
-					if got := strings.Contains(string(raw), "PELICAN"); got != shown {
-						t.Errorf("result shown %v, want %v: %.300s", got, shown, raw)
-					}
-					if text := string(raw); strings.Contains(text, token) || strings.Contains(text, " END") || strings.Contains(text, "shortened") != shown {
-						t.Errorf("the result is not masked and shortened: %.300s", text)
-					}
-					// The workspace learns only that the work ended.
-					for {
-						select {
-						case raw := <-everybody.Frames():
-							if strings.Contains(string(raw), "PELICAN") {
-								t.Errorf("the whole workspace reads the result: %.300s", raw)
-							}
-							continue
-						case <-time.After(200 * time.Millisecond):
-						}
-						break
-					}
-					return
-				case <-deadline:
-					t.Fatal("the chat is not told that the work ended")
-				}
 			}
 		})
 	}

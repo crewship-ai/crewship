@@ -128,7 +128,7 @@ runtime is busy, retry after active work finishes.`,
 // rescue.
 const crewStartTimeout = 20 * time.Minute
 
-// crewStopTimeout clears crewshipd's own 150s ceiling for the whole
+// crewStopTimeout clears crewshipd's own 60s ceiling for the whole
 // teardown (runtime container + every sidecar), with room to spare.
 const crewStopTimeout = 3 * time.Minute
 
@@ -182,7 +182,7 @@ Stopping an already-stopped crew succeeds.`,
 		}
 
 		// Same reasoning as start's timeout, one layer down. crewshipd
-		// allows 150s for the whole teardown, and StopCrewRuntime alone
+		// allows 60s for the whole teardown, and StopCrewRuntime alone
 		// hands Docker a 30s stop timeout — before sidecars, each of which
 		// gets its own. A crew whose agent ignores SIGTERM, or one with a
 		// couple of declared services, blows the CLI's 30s default; Go

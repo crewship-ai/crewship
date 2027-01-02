@@ -962,10 +962,6 @@ func TestStandup_WithConversationsAndEscalations(t *testing.T) {
 			t.Errorf("standup missing %q\nfull standup:\n%s", want, standup)
 		}
 	}
-	// An agent reads this: the question, the answer and the reason are fenced.
-	if got := strings.Count(standup, "</untrusted"); got != 3 {
-		t.Errorf("%d fenced texts, want 3:\n%s", got, standup)
-	}
 }
 
 func containsStr(s, substr string) bool {

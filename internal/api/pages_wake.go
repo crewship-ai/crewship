@@ -272,8 +272,8 @@ func buildWakeAutomation(wsID, pageID, pageSlug string, panel gatePlanPanel, g p
 	writes := ""
 	if g.Writes != "" {
 		writes = fmt.Sprintf("\n\nWrite your analysis back onto the page with one PUT to your sidecar: "+
-			"PUT http://localhost:9119/pages/%s/%s with the payload as the JSON body, in the form that "+
-			"SIDECAR AUTH in your instructions shows. The gate declares that panel as where the answer goes; it does NOT "+
+			"`curl -X PUT http://localhost:9119/pages/%s/%s` with the payload as the body, and the token "+
+			"from $CREWSHIP_AGENT_TOKEN. The gate declares that panel as where the answer goes; it does NOT "+
 			"grant you produce authority on it, so if the push is refused, that is the ACL and not a bug — "+
 			"the panel has to declare `producer: agent/<your slug>`, or a human has to grant you `produce` "+
 			"on it.", pageSlug, g.Writes)

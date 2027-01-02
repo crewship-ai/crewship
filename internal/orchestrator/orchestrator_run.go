@@ -76,42 +76,18 @@ func (o *Orchestrator) explicitStopCaused(ctx context.Context, runID string) boo
 //
 // The synchronous path already trusted ExecInspect's answer for exit codes;
 // a stream that ends while the exec lives (a detached session) is not a
-// terminal outcome, so the honest move is to keep asking until the process
-// ends, which resolves the run with the real exit code and no duplicate
-// execution. Only when the run's own time limit (limit is closed), a configured
-// budget or the context runs out first does this give up and leave `running`
-// true for the caller to stop the process.
-//
-// The runtime can lose the exec's record while the process works on. alive
-// then answers in its place; nil means nobody can. Once the process was seen
-// alive, only its proven absence ends the wait, not a question left unanswered.
-func (o *Orchestrator) awaitExecTerminalWithLogger(ctx context.Context, limit <-chan struct{}, execID string, logger *slog.Logger, alive func() (bool, error)) (running bool, exitCode int, inspErr error) {
-	recordLost := false
-	look := func() (bool, int, error) {
-		live, code, err := o.container.ExecInspect(ctx, execID)
-		if err == nil || alive == nil || ctx.Err() != nil {
-			return live, code, err
-		}
-		here, probeErr := alive()
-		if probeErr == nil && !here || probeErr != nil && !recordLost {
-			return false, 0, err
-		}
-		if !recordLost {
-			recordLost = true
-			logger.Warn("the exec's record is lost while its process is alive; watching the process", "exec_id", execID, "error", err)
-		}
-		return true, 0, nil
-	}
-	running, exitCode, inspErr = look()
+// terminal outcome, so the honest move is to keep asking — the exec's own
+// timeout is expected to settle it, which resolves the run with the real
+// exit code and no duplicate execution. Only when the budget, the run's own
+// time limit (limit is closed) or the context runs out first does this give up
+// and leave `running` true for the caller to stop the process.
+func (o *Orchestrator) awaitExecTerminalWithLogger(ctx context.Context, limit <-chan struct{}, execID string, logger *slog.Logger) (running bool, exitCode int, inspErr error) {
+	running, exitCode, inspErr = o.container.ExecInspect(ctx, execID)
 	if inspErr != nil || !running {
 		return running, exitCode, inspErr
 	}
-	var budget <-chan time.Time
-	if o.detachedWaitBudget > 0 || limit == nil {
-		timer := time.NewTimer(o.monitoringBudget())
-		defer timer.Stop()
-		budget = timer.C
-	}
+	budget := time.NewTimer(o.detachedWaitBudget)
+	defer budget.Stop()
 	interval := o.detachedPollInterval
 	if interval <= 0 {
 		interval = defaultDetachedPollInterval
@@ -119,42 +95,30 @@ func (o *Orchestrator) awaitExecTerminalWithLogger(ctx context.Context, limit <-
 	logger.Debug("exec stream ended while the process is alive; monitoring until it terminates",
 		"exec_id", execID)
 	for {
-		wait := interval
-		if recordLost {
-			wait *= 5 // each look is an exec of its own
-		}
 		select {
 		case <-ctx.Done():
 			return true, exitCode, nil
 		case <-limit:
 			return true, exitCode, nil
-		case <-budget:
+		case <-budget.C:
 			return true, exitCode, nil
-		case <-time.After(wait):
+		case <-time.After(interval):
 		}
-		running, exitCode, inspErr = look()
+		running, exitCode, inspErr = o.container.ExecInspect(ctx, execID)
 		if inspErr != nil || !running {
 			return running, exitCode, inspErr
 		}
 	}
 }
 
-// monitoringBudget bounds a wait that no time limit of a run bounds.
-func (o *Orchestrator) monitoringBudget() time.Duration {
-	if o.detachedWaitBudget > 0 {
-		return o.detachedWaitBudget
-	}
-	return defaultDetachedWaitBudget
-}
-
 // privateExecTerminalCode is the post-stream check for the private direct
 // exec. A cancelled observer must still supply provider termination proof
 // before its caller can release custody.
-func (o *Orchestrator) privateExecTerminalCode(ctx context.Context, limit <-chan struct{}, execID string, logger *slog.Logger) (int, error) {
+func (o *Orchestrator) privateExecTerminalCode(ctx context.Context, execID string, logger *slog.Logger) (int, error) {
 	if execID == "" {
 		return 0, ErrPrivateRunUnqualified
 	}
-	running, code, err := o.awaitExecTerminalWithLogger(ctx, limit, execID, logger, nil)
+	running, code, err := o.awaitExecTerminalWithLogger(ctx, nil, execID, logger)
 	if err != nil || running {
 		return 0, ErrPrivateRunUnqualified
 	}
@@ -1379,17 +1343,13 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		// Only inspection of this exact direct exec can release private
 		// custody. A cancellation racing the context check above can interrupt the
 		// inspection, but cannot let uninitialized results stand for proof.
-		exitCode, inspErr = o.privateExecTerminalCode(ctx, execCtx.Done(), result.ExecID, o.loggerForRun(req))
+		exitCode, inspErr = o.privateExecTerminalCode(ctx, result.ExecID, o.loggerForRun(req))
 		if inspErr != nil {
 			return inspErr
 		}
 		privateExecMayLive = false
 	} else if req.HostOutputDir == "" && ctx.Err() == nil && !guard.Tripped() {
-		running, exitCode, inspErr = o.awaitExecTerminalWithLogger(ctx, execCtx.Done(), result.ExecID, o.loggerForRun(req), func() (bool, error) {
-			probeCtx, probeCancel := context.WithTimeout(context.Background(), preflightExecTimeout)
-			defer probeCancel()
-			return o.RunIsAliveAt(probeCtx, RunLocation{ContainerID: req.ContainerID, AgentSlug: req.AgentSlug, RunID: req.RunID, Managed: req.managedLaunch != nil})
-		})
+		running, exitCode, inspErr = o.awaitExecTerminalWithLogger(ctx, execCtx.Done(), result.ExecID, o.loggerForRun(req))
 	}
 
 	// A Stop can arrive while the legacy exec is being inspected after EOF.
@@ -1485,9 +1445,6 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 			if req.OnExecTerminal != nil {
 				req.OnExecTerminal(stoppedExit)
 			}
-			if req.ObservedEnd != nil {
-				req.ObservedEnd(stoppedAt.Format(time.RFC3339Nano))
-			}
 			if streamErr != nil && streamErr.Reason == RunOutputDeadline && (endedByLimit || !limitReached) {
 				streamErr.FinishedAt = stoppedAt
 				streamErr.ExitCode = &stoppedExit
@@ -1566,6 +1523,17 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		}
 		exitCode = snapshot.Result.ExitCode
 	}
+	if inspErr != nil && req.HostOutputDir == "" && !req.strictContentPrivacy {
+		// The runtime can lose the exec's record while the agent works on.
+		// Its recorded process says so, and then the run is not over.
+		probeCtx, probeCancel := context.WithTimeout(context.Background(), preflightExecTimeout)
+		alive, probeErr := o.RunIsAliveAt(probeCtx, RunLocation{ContainerID: req.ContainerID, AgentSlug: req.AgentSlug, RunID: req.RunID, Managed: req.managedLaunch != nil})
+		probeCancel()
+		if probeErr == nil && alive {
+			o.loggerForRun(req).Warn("the exec's record is lost while its process is alive; holding the run", "exec_id", result.ExecID, "error", inspErr)
+			running, exitCode, inspErr = true, 0, nil
+		}
+	}
 	if inspErr != nil {
 		// ExecInspect itself failed — daemon unreachable, exec id already
 		// reaped, whatever — so `running` and `exitCode` above are their zero
@@ -1606,9 +1574,6 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		return fmt.Errorf("exec inspect failed, run outcome unknown: %w", inspErr)
 	}
 	finishedAt := time.Now().UTC()
-	if !running && req.HostOutputDir == "" && req.ObservedEnd != nil {
-		req.ObservedEnd(finishedAt.Format(time.RFC3339Nano))
-	}
 	o.loggerForRun(req).Info("exec finished", "run_id", req.RunID, "agent_id", req.AgentID, "running", running, "exit_code", exitCode)
 
 	// Crow's Nest: closing exec.command entry with exit code + duration
@@ -1695,7 +1660,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 				end["reason"] = streamErr.Reason
 			}
 			o.emitExecEnd(terminalCtx, req, result.ExecID, journalCmd, "warn",
-				fmt.Sprintf("%s: detached exec stopped after the monitoring budget (%s)", req.AgentSlug, o.monitoringBudget()),
+				fmt.Sprintf("%s: detached exec stopped after the monitoring budget (%s)", req.AgentSlug, o.detachedWaitBudget),
 				execStart, end)
 			o.markAgentOnline(terminalCtx, req, map[string]any{"reason": "detached_exec_stopped"})
 			if streamErr != nil && streamErr.Reason == RunOutputDeadline {
@@ -1735,7 +1700,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		if stopErr == nil && stopped {
 			return fmt.Errorf("%w: exec %s", ErrDetachedExecStopped, result.ExecID)
 		}
-		err := fmt.Errorf("%w: exec %s still running after %s", ErrDetachedStillRunning, result.ExecID, o.monitoringBudget())
+		err := fmt.Errorf("%w: exec %s still running after %s", ErrDetachedStillRunning, result.ExecID, o.detachedWaitBudget)
 		if outputErr != nil {
 			return errors.Join(err, outputErr)
 		}
@@ -1972,13 +1937,6 @@ func (o *Orchestrator) assembleSystemPrompt(ctx context.Context, req *AgentRunRe
 			}
 			volatile.WriteString(nudge)
 		}
-	}
-
-	o.mu.RLock()
-	crewshipTools := o.sidecarEnabled && !req.SkipSidecar
-	o.mu.RUnlock()
-	if crewshipTools {
-		promptBuf.WriteString(codexToolSearchNote(*req))
 	}
 
 	// The workspace preference controls conversation, independently of product copy.
@@ -2643,10 +2601,9 @@ func (o *Orchestrator) preparePreflightDirs(ctx context.Context, req AgentRunReq
 		o.reportUndeliveredMCPBindings(ctx, req)
 		o.reportMCPConfigNotices(ctx, req)
 		var err error
-		req.runEnv = env
 		if req.CLIAdapter == "OPENCODE" && bedrockRun(req) {
 			var withMCP []string
-			if withMCP, err = addOpenCodeProjectConfigToEnv(ctx, batch, req.ContainerID, req, workDir); err == nil {
+			if withMCP, err = addOpenCodeMCPToEnv(ctx, batch, req.ContainerID, req, env, o.loggerForRun(req)); err == nil {
 				env = withMCP
 			}
 		} else {

@@ -739,15 +739,16 @@ producer script always calls the same command wherever it runs.
   and never enters the agent process:
 
   ```bash
-  printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
-    curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/pages/fleet-201/rozbor -X PUT \
-    -H "Content-Type: application/json" --data-binary @/dev/fd/9 9<<'CREWSHIP_BODY'
-  {"blocks":[{"kind":"paragraph","text":"Dva restarty ve 03:12, oba se zvedly."}],"verdict":"Noc bez zásahu."}
-  CREWSHIP_BODY
+  curl -s -X PUT http://localhost:9119/pages/fleet-201/rozbor \
+    -H "Content-Type: application/json" \
+    -d '{"blocks":[{"kind":"paragraph","text":"Dva restarty ve 03:12, oba se zvedly."}],"verdict":"Noc bez zásahu."}' \
+    -K /dev/fd/3 3<<AUTH
+  header = "Authorization: Bearer $CREWSHIP_AGENT_TOKEN"
+  AUTH
   ```
 
-  The form is deliberate: a bearer token passed as `-H` is visible in the
-  container's process table. Put the last `CREWSHIP_BODY` at the start of its line.
+  The `fd-3` form is deliberate: a bearer token passed as `-H` is visible in
+  the container's process table.
 
   Note the panel: `rozbor`, not `sluzby`. `rozbor` declares `producer:
   agent/riley`, and the curl above runs inside riley's container. `sluzby`

@@ -78,9 +78,6 @@ Before the update:
 7. Save open Design canvases, check that they are saved, and close them.
    Check that browsers allow site data for Crewship so people can sign in again.
 8. If a reverse proxy logs request headers, leave out `Sec-WebSocket-Protocol`.
-9. **Let agents finish, or stop them, before you install the new version.**
-   `crewship work list --open` shows what is still running. An agent that is at
-   work during the upgrade loses that work, and the installation takes longer.
 
 To install this version, follow [Move to a release candidate](#move-to-a-release-candidate).
 
@@ -96,8 +93,7 @@ start until you [restore the snapshot](#rollback-/-downgrade).
 Check any automatic restart timeouts too.
 </Warning>
 
-After the update, run [`crewship doctor`](/cli/doctor). It names work whose end
-Crewship could not confirm. Then:
+After the update:
 
 1. **Reload open Crewship pages.** Sign in and check **Admin → People & workspaces**.
    An instance administrator should verify each suspended person's identity
@@ -794,10 +790,8 @@ fallback the guard will enforce for you.
 **An upgrade cannot be undone without the database copy from before it.** Every
 upgrade that migrates makes that copy by itself
 (`<database>.pre-migrate-v<from>-to-v<to>-<timestamp>.bak`). Keep it until you
-are sure you will stay on the new version. Issues, comments, chats and other
-records created after the upgrade are not in it. New messages in a chat that
-existed before the upgrade stay, because their text is kept in files. After the
-restore everybody signs in again.
+are sure you will stay on the new version. What people and agents wrote after
+the upgrade is not in it.
 
 Do it in this order — **restore the snapshot with your CURRENT binary first,
 then reinstall the older one**. `crewship db restore-snapshot` arrived on
@@ -916,11 +910,7 @@ the version-skew guard and snapshot naming.
 On a package install the server runs as the `crewship` user from
 `/usr/bin/crewship`, with its data in `/var/lib/crewship`. Run every database
 step as that user, with the current (newer) package still installed, then let
-the package manager install the older version.
-
-Let agents finish, or stop them, before you begin, as you do before an upgrade.
-On Podman an agent's process can outlive the service and keep its crew busy
-afterwards.
+the package manager install the older version:
 
 ```bash
 # 1. Stop the service, and keep it stopped until step 4.

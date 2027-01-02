@@ -48,7 +48,7 @@ func (o *Orchestrator) confirmLegacyRunStop(ctx context.Context, location RunLoc
 // run is gone. One attempt sends one signal, and only a later attempt goes from
 // TERM to KILL. ctx bounds it, and so does the monitoring budget that ran out.
 func (o *Orchestrator) stopDetachedRun(ctx context.Context, location RunLocation) (bool, error) {
-	budget := time.NewTimer(o.monitoringBudget())
+	budget := time.NewTimer(o.detachedWaitBudget)
 	defer budget.Stop()
 	for {
 		stopped, err := o.StopRunAt(ctx, location)

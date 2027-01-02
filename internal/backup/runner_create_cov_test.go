@@ -377,29 +377,18 @@ func TestCreateBackup_AgentRunningGuard(t *testing.T) {
 	ctx := context.Background()
 	db := openMigratedDBCov(t)
 	wsID, crewID := seedCovWorkspace(t, db, "agentbusy")
-	create := func() error {
-		_, err := CreateBackup(ctx, db, CreateOptions{
-			Scope: ScopeWorkspace, WorkspaceID: wsID,
-			OutputDir: t.TempDir(),
-			Actor:     covAdminActor(),
-			NoEncrypt: true,
-		})
-		return err
-	}
 	if _, err := db.ExecContext(ctx,
 		`INSERT INTO agents (id, crew_id, workspace_id, name, slug, status)
-		 VALUES ('a_busy', ?, ?, 'Busy', 'busy', 'RUNNING')`, crewID, wsID); err != nil {
+		 VALUES ('a_busy', ?, ?, 'Busy', 'busy', 'running')`, crewID, wsID); err != nil {
 		t.Fatal(err)
 	}
-	if err := create(); err != nil {
-		t.Fatalf("a status left behind without a run refused the backup: %v", err)
-	}
-	if _, err := db.ExecContext(ctx,
-		`INSERT INTO journal_entries (id, workspace_id, crew_id, agent_id, ts, entry_type, actor_type, summary, trace_id)
-		 VALUES ('started', ?, ?, 'a_busy', strftime('%Y-%m-%dT%H:%M:%fZ','now'), 'run.started', 'agent', 'x', 'run')`, wsID, crewID); err != nil {
-		t.Fatal(err)
-	}
-	if err := create(); !errors.Is(err, ErrAgentRunning) {
+	_, err := CreateBackup(ctx, db, CreateOptions{
+		Scope: ScopeWorkspace, WorkspaceID: wsID,
+		OutputDir: t.TempDir(),
+		Actor:     covAdminActor(),
+		NoEncrypt: true,
+	})
+	if !errors.Is(err, ErrAgentRunning) {
 		t.Fatalf("err = %v, want ErrAgentRunning", err)
 	}
 }

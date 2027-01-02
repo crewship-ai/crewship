@@ -47,7 +47,7 @@ func TestIssuesMCPAllSupportedWritersEmitAuthenticatedEndpoint(t *testing.T) {
 	for name, writer := range writers {
 		t.Run(name, func(t *testing.T) {
 			capture := &captureContainer{}
-			request := AgentRunRequest{AgentSlug: "agent-x", RunID: "issues-run", runEnv: []string{"CREWSHIP_AGENT_TOKEN=value of CREWSHIP_AGENT_TOKEN"}}
+			request := AgentRunRequest{AgentSlug: "agent-x", RunID: "issues-run"}
 			if err := writer(t.Context(), capture, "synthetic-container", request, "/output/agent-x", slog.Default()); err != nil {
 				t.Fatal(err)
 			}

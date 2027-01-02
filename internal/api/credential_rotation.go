@@ -411,7 +411,7 @@ func (h *CredentialHandler) ListRotations(w http.ResponseWriter, r *http.Request
 	}
 
 	rows, err := h.db.QueryContext(r.Context(), `
-		SELECT id, credential_id, grace_seconds, rotated_at, expires_at, COALESCE(rotated_by, ''), status,
+		SELECT id, credential_id, grace_seconds, rotated_at, expires_at, rotated_by, status,
 		       (CASE WHEN status IN ('EXPIRED','CANCELLED') THEN 1 ELSE 0 END) AS old_value_gone
 		FROM credential_rotations
 		WHERE credential_id = ?
@@ -428,15 +428,11 @@ func (h *CredentialHandler) ListRotations(w http.ResponseWriter, r *http.Request
 		var oldGone int
 		if err := rows.Scan(&rot.ID, &rot.CredentialID, &rot.GraceSeconds, &rot.RotatedAt,
 			&rot.ExpiresAt, &rot.RotatedBy, &rot.Status, &oldGone); err != nil {
-			replyInternalError(w, h.logger, "list rotations: scan", err)
-			return
+			h.logger.Error("scan rotation", "error", err)
+			continue
 		}
 		rot.OldValueGone = oldGone != 0
 		out = append(out, rot)
-	}
-	if err := rows.Err(); err != nil {
-		replyInternalError(w, h.logger, "list rotations: iterate", err)
-		return
 	}
 	writeJSON(w, http.StatusOK, out)
 }

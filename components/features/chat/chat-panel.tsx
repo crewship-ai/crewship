@@ -2766,7 +2766,10 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const v5QueueList = v5Queueing && queue ? <V5Queue state={queue.state} userId={currentUserId} agentName={agentName} editingItemId={queue.editingItemId}
     onRemove={(id) => { if (!queue.remove(id)) toast.error(NOT_CONNECTED_QUEUE) }} onSendNow={(id) => { if (!queue.sendNow(id)) toast.error(NOT_CONNECTED_QUEUE) }}
     onEdit={(item) => {
-      const result = queue.removeForEdit(item.id, item.content, () => focusComposer())
+      const result = queue.removeForEdit(item.id, () => {
+        setArtifactContext({ id: ++artifactContextNonce.current, text: item.content, scope: artifactScope })
+        focusComposer()
+      })
       if (result === "offline") toast.error(NOT_CONNECTED_QUEUE)
     }} /> : null
   // Chat v5 · B9: say "will be answered after that" only when the server recorded the wait.

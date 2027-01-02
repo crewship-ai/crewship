@@ -1390,11 +1390,8 @@ func (s *PipelineScheduler) fireOne(ctx context.Context, sched *Schedule) {
 	// next tick fires it again. That's the expected behaviour for
 	// short-interval crons; long-interval crons (daily, hourly)
 	// have plenty of headroom.
-	loc, zoneErr := time.LoadLocation(sched.Timezone)
-	if zoneErr != nil {
-		// Keep firing, but say so: the times are now UTC, not the schedule's.
-		s.logger.Warn("pipeline scheduler: unknown timezone, using UTC",
-			"schedule", sched.ID, "timezone", sched.Timezone, "error", zoneErr)
+	loc, _ := time.LoadLocation(sched.Timezone)
+	if loc == nil {
 		loc = time.UTC
 	}
 	parser := cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow | cron.Descriptor)
@@ -1419,7 +1416,7 @@ func (s *PipelineScheduler) fireOne(ctx context.Context, sched *Schedule) {
 	// single breadcrumb so an incident review can see it.
 	if sched.NextRunAt != nil {
 		localNow := now.In(loc)
-		if missed := countMissedOccurrences(cronSched, sched.NextRunAt.In(loc), localNow); missed > 0 {
+		if missed := countMissedOccurrences(cronSched, *sched.NextRunAt, localNow); missed > 0 {
 			s.emitMissedOccurrences(ctx, sched, missed, *sched.NextRunAt, localNow)
 		}
 	}
@@ -1437,7 +1434,7 @@ func (s *PipelineScheduler) fireOne(ctx context.Context, sched *Schedule) {
 	// the one occurrence is still counted and surfaced via
 	// notifyMissedOccurrences so it isn't silently invisible.
 	if sched.WakePipelineID != "" {
-		dueAt := scheduleDueAt(sched, now).In(loc) // cron reads the zone of the time it is given
+		dueAt := scheduleDueAt(sched, now)
 		missed := len(missedOccurrencesSince(cronSched, dueAt, now))
 		wake := s.runWakeCheck(ctx, sched)
 		if wake.unchecked != nil {
@@ -1464,7 +1461,7 @@ func (s *PipelineScheduler) fireOne(ctx context.Context, sched *Schedule) {
 	// (#1422 item 2). dueAt is the occurrence that made this row due;
 	// extra is every ADDITIONAL occurrence that also came due before now
 	// (scheduler downtime, a long disable/re-enable gap, …).
-	dueAt := scheduleDueAt(sched, now).In(loc) // cron reads the zone of the time it is given
+	dueAt := scheduleDueAt(sched, now)
 	extra := missedOccurrencesSince(cronSched, dueAt, now)
 	if len(extra) == 0 {
 		// Common case: on time. Behaviour is identical regardless of
@@ -1486,16 +1483,7 @@ func (s *PipelineScheduler) fireOne(ctx context.Context, sched *Schedule) {
 		}
 	case CatchupAll:
 		allDue := append([]time.Time{dueAt}, extra...)
-		for i, occ := range allDue {
-			// Somebody may have switched the schedule off, or removed it,
-			// while the run before was at work. Unread means not sure: the
-			// rest waits for the next tick.
-			if i > 0 {
-				if current, err := s.store.GetByID(ctx, sched.ID); err != nil || !current.Enabled {
-					s.logger.Info("pipeline scheduler: catch-up ends, the schedule is off or could not be read", "schedule", sched.ID, "error", err)
-					break
-				}
-			}
+		for _, occ := range allDue {
 			cursor := cronSched.Next(occ.In(loc))
 			if !s.fireSingleOccurrence(ctx, sched, occ, cursor, 0) {
 				break

@@ -1,3 +1,0 @@
-- **Files of a run that outlived its server are removed.** A server that died during a run left the run's HOME and secrets in the crew's container, among them login files and the values of MCP servers. Crewship now removes them once the run is proven over, and revoking a credential also removes the MCP values of OpenCode agents that could use it.
-- **OpenCode agents pass MCP values verbatim with every provider.** Values with quotes, backslashes or braces reach the server unchanged, as they already did on Amazon Bedrock.
-- **OpenCode agents on Amazon Bedrock see their assigned skills.** Their runs ignore the project folder where OpenCode looks for skills, so its `skill` tool listed none. Crewship now names the folder in the configuration it controls.

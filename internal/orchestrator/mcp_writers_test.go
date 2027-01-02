@@ -4,12 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log/slog"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -29,41 +25,7 @@ var scriptArgsRE = regexp.MustCompile(`echo (\S+) \| base64 -d > (\S+)`)
 // so tests can verify HOME-based vs cwd-based writers.
 type captureContainer struct {
 	calls []capturedWrite
-	// values are the files an OpenCode configuration names, by path. A captured
-	// body shows their content in place of the reference, as OpenCode does.
-	values map[string]string
 }
-
-// captureValues runs the script that writes those files, in a temporary folder.
-func (c *captureContainer) captureValues(script string) error {
-	dir := openCodeValueDirRE.FindString(script)
-	home, err := os.MkdirTemp("", "opencode-values")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(home)
-	cmd := exec.Command("/bin/sh", "-c", strings.ReplaceAll(script, dir, home))
-	cmd.Env = []string{"PATH=" + mcpImagePath}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("%w: %s", err, out)
-	}
-	entries, err := os.ReadDir(home)
-	if err != nil {
-		return err
-	}
-	c.values = map[string]string{}
-	for _, entry := range entries {
-		body, err := os.ReadFile(filepath.Join(home, entry.Name()))
-		if err != nil {
-			return err
-		}
-		escaped, _ := json.Marshal(string(body))
-		c.values["{file:"+dir+"/"+entry.Name()+"}"] = string(escaped[1 : len(escaped)-1])
-	}
-	return nil
-}
-
-var openCodeValueDirRE = regexp.MustCompile(`/crew/runs/[^']+/\.crewship-mcp`)
 
 type capturedWrite struct {
 	path       string
@@ -89,20 +51,10 @@ func (c *captureContainer) Exec(_ context.Context, cfg provider.ExecConfig) (*pr
 		}, nil
 	}
 	if cfg.Stdin != nil || (len(cfg.Cmd) == 3 && cfg.Cmd[0] == "sh" && cfg.Cmd[1] == "-c") {
-		script := covScript(cfg)
-		if strings.HasPrefix(script, "( umask 077; rm -rf ") {
-			if err := c.captureValues(script); err != nil {
-				return nil, err
-			}
-			return &provider.ExecResult{ExecID: "values", Reader: io.NopCloser(strings.NewReader(""))}, nil
-		}
-		matches := scriptArgsRE.FindStringSubmatch(script)
+		matches := scriptArgsRE.FindStringSubmatch(covScript(cfg))
 		if len(matches) == 3 {
 			b64 := strings.TrimSpace(matches[1])
 			body, err := base64.StdEncoding.DecodeString(b64)
-			for ref, value := range c.values {
-				body = []byte(strings.ReplaceAll(string(body), ref, value))
-			}
 			if err == nil {
 				c.calls = append(c.calls, capturedWrite{
 					path:       matches[2],
@@ -561,7 +513,7 @@ func TestWriteMCPGemini_RealOutput(t *testing.T) {
 
 // TestWriteMCPOpenCode_RealOutput pins opencode.json shape: mcp key (NOT
 // mcpServers), type:local|remote, command as array, environment field,
-// values in files (TestOpenCodeRunsPassMCPValuesVerbatim reads them).
+// {env:VAR} interpolation.
 func TestWriteMCPOpenCode_RealOutput(t *testing.T) {
 	cw := runWriter(t, writeMCPOpenCode)
 	if cw.path != "opencode.json" {
@@ -594,12 +546,12 @@ func TestWriteMCPOpenCode_RealOutput(t *testing.T) {
 	if !ok {
 		t.Fatalf("'environment' field missing: %v", parsed.MCP["fs"])
 	}
-	if value, _ := envMap["FOO"].(string); value != "" {
-		t.Errorf("a variable the run does not receive = %q", value)
+	if envMap["FOO"] != "{env:FOO}" {
+		t.Errorf("OpenCode {env:VAR} translation lost: %v", envMap["FOO"])
 	}
 	headers, _ := parsed.MCP["linear"]["headers"].(map[string]any)
-	if value, _ := headers["Authorization"].(string); value != "Bearer " && value != "Bearer" {
-		t.Errorf("header = %q", value)
+	if headers["Authorization"] != "Bearer {env:LINEAR_TOKEN}" {
+		t.Errorf("OpenCode header env-var translation lost: %v", headers["Authorization"])
 	}
 }
 

@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/chatbridge"
-	"github.com/crewship-ai/crewship/internal/chatentities"
 	"github.com/crewship-ai/crewship/internal/dispatch"
 	"github.com/crewship-ai/crewship/internal/hooks"
 	"github.com/crewship-ai/crewship/internal/journal"
@@ -36,10 +35,7 @@ type createAssignmentBody struct {
 	CrewID       string `json:"crew_id"`
 	WorkspaceID  string `json:"workspace_id"`
 	ChatID       string `json:"chat_id"`
-	// RequestKey is the caller's own key for this hand-over, unique within
-	// SourceRunID. A repeated call with it finds the assignment it created.
-	RequestKey string `json:"operation_key,omitempty"`
-	MissionID  string `json:"mission_id,omitempty"` // optional — mission this assignment belongs to; threaded into journal entries so Cartographer checkpoints can anchor on per-mission journal cursors.
+	MissionID    string `json:"mission_id,omitempty"` // optional — mission this assignment belongs to; threaded into journal entries so Cartographer checkpoints can anchor on per-mission journal cursors.
 	// ActorAgentID is the agent that actually made the call, as resolved by the
 	// sidecar from its per-agent bearer token (#1754). It is NOT the agent's own
 	// claim about itself: the sidecar derives it from a token it minted, the
@@ -103,14 +99,6 @@ func (h *AssignmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		body.ChatID = chat
-	}
-	if len(body.RequestKey) > 200 {
-		writeChatIssueError(w, chatentities.ErrInvalid)
-		return
-	}
-	if body.SourceRunID == "" {
-		// A key is unique within a proven run; without one it names nothing.
-		body.RequestKey = ""
 	}
 	if body.TargetSlug == "" || body.Task == "" || body.CrewID == "" || body.WorkspaceID == "" || body.ChatID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{
@@ -225,15 +213,6 @@ func (h *AssignmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 				"assigning chat or agent is outside the crew bound to the internal token")
 			return
 		}
-	}
-
-	// Before the caps: the first call already took its place under them, and a
-	// repeat creates nothing.
-	if answered, err := replayAssignment(w, r.Context(), h.db, body, assignedByID); err != nil {
-		replyInternalError(w, h.logger, "look up repeated assignment", err)
-		return
-	} else if answered {
-		return
 	}
 
 	// Delegation caps (#1754) — before anything is written, and before the
@@ -548,19 +527,6 @@ func (h *AssignmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if _, err := tx.ExecContext(r.Context(), `UPDATE assignments SET chat_origin_id=NULLIF(?, '') WHERE id=? AND workspace_id=?`, originID, assignmentID, body.WorkspaceID); err != nil {
 		replyInternalError(w, h.logger, "persist assignment origin", err)
 		return
-	}
-	if body.RequestKey != "" {
-		if _, err := tx.ExecContext(r.Context(), `UPDATE assignments SET request_run_id=?, request_key=?, request_hash=? WHERE id=? AND workspace_id=?`,
-			body.SourceRunID, body.RequestKey, assignmentRequestHash(body), assignmentID, body.WorkspaceID); err != nil {
-			if isAssignmentRequestKeyErr(err) {
-				_ = tx.Rollback()
-				if answered, replayErr := replayAssignment(w, r.Context(), h.db, body, assignedByID); replayErr == nil && answered {
-					return
-				}
-			}
-			replyInternalError(w, h.logger, "persist assignment request key", err)
-			return
-		}
 	}
 	if err := tx.QueryRowContext(r.Context(), `SELECT COUNT(*) FROM missions WHERE id=? AND workspace_id=?`, body.ChatID, body.WorkspaceID).Scan(&missionExists); err != nil {
 		replyInternalError(w, h.logger, "assignment issue scope", err)

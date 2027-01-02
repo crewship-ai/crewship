@@ -1977,8 +1977,7 @@ Without the field a busy agent is answered as before (`not_run` or
 `409 agent_busy`). When the agent is free but the server or its crew has no
 run place left (`max_concurrent_runs` or the crew limit), the request is
 refused with `429 server_capacity` instead, or, when the message was kept,
-answered `not_run` with a transcript note that names what is full. A `429` for a
-full crew also carries `capacity_scope: "crew"`. With
+answered `not_run` with a transcript note that names the full server. With
 `queue_if_busy: true` such a message is queued like one for a busy agent.
 
 **Response:** `{ "chat_id", "message_id", "state", "item_id", "replayed", "duplicate", "attachments" }`
@@ -2575,7 +2574,7 @@ ended. Work of an issue answers `409`; stop the issue instead.
 | `PUT /api/v1/agents/{agentId}/files/save` | PUT | Save/upload a file |
 | `GET /api/v1/agents/{agentId}/container-files` | GET | List files inside the running container (see below) |
 | `GET /api/v1/agents/{agentId}/git-log` | GET | Recent git commits from the container workspace (see below) |
-| `GET /api/v1/agents/{agentId}/logs` | GET | Get the agent's newest log lines, oldest first. `limit` sets how many (default 100, at most 500). With `offset`, the lines are counted from the beginning of the log instead: `offset=0` returns its first lines. A stored line over 1 MB is shortened and says so. `OWNER`/`ADMIN` only: the lines come from every chat the agent runs |
+| `GET /api/v1/agents/{agentId}/logs` | GET | Get agent logs. `OWNER`/`ADMIN` only: the lines come from every chat the agent runs |
 | `POST /api/v1/agents/{agentId}/stop` | POST | Stop a running agent |
 
 ### Container Files

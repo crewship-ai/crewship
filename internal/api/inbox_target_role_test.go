@@ -63,14 +63,6 @@ func TestInboxTargetRoleMatchesDecider(t *testing.T) {
 			requiredTier: "roleManage",
 		},
 		{
-			name:         "keeper command escalation",
-			writer:       "internal/api/keeper_execute.go",
-			targetRole:   "ADMIN",
-			routeFile:    "internal/api/router_internal.go",
-			routeFrag:    "/api/v1/admin/keeper/requests/{requestId}/resolve",
-			requiredTier: "roleManage",
-		},
-		{
 			name:         "routine proposal",
 			writer:       "internal/api/pipeline_governance.go",
 			targetRole:   "MANAGER",
@@ -101,9 +93,9 @@ func TestInboxTargetRoleMatchesDecider(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			// gofmt pads the value to the longest field of its literal.
-			writer := strings.Join(strings.Fields(readFile(t, filepath.Join(repo, tc.writer))), " ")
-			if !strings.Contains(writer, `TargetRole: "`+tc.targetRole+`"`) {
+			writer := readFile(t, filepath.Join(repo, tc.writer))
+			if !strings.Contains(writer, `TargetRole:  "`+tc.targetRole+`"`) &&
+				!strings.Contains(writer, `TargetRole: "`+tc.targetRole+`"`) {
 				t.Fatalf("%s: expected the inbox row to be addressed to %s; if the endpoint's tier changed, change both",
 					tc.writer, tc.targetRole)
 			}

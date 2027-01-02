@@ -137,18 +137,16 @@ func TestGeminiAdapter_WriteMCPConfig_InjectsMemoryMCPServer(t *testing.T) {
 // ----------------------------------------------------------------------
 
 func TestOpenCodeAdapter_WriteMCPConfig_InjectsMemoryMCPServer(t *testing.T) {
-	fake := &captureContainer{}
+	fake := &adapterTestContainer{}
 	a := opencodeAdapter{}
-	req := AgentRunRequest{AgentSlug: "delta", RunID: "run-1", MemoryEnabled: true}
+	req := AgentRunRequest{AgentSlug: "delta", MemoryEnabled: true}
 	if err := a.WriteMCPConfig(
 		context.Background(), fake, "ct-opencode", req, "/work", quietAdapterLogger(),
 	); err != nil {
 		t.Fatalf("WriteMCPConfig: %v", err)
 	}
-	if len(fake.calls) != 1 {
-		t.Fatalf("wrote %d files, want opencode.json", len(fake.calls))
-	}
-	body := fake.calls[0].body
+	script := findScriptForPath(t, fake.execScripts, "opencode.json")
+	body := decodeBase64FromShellScript(t, script)
 	if !strings.Contains(body, `"crewship-memory"`) {
 		t.Errorf("OpenCode opencode.json missing crewship-memory; body=%s", body)
 	}

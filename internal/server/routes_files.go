@@ -18,7 +18,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/api"
@@ -616,16 +615,6 @@ func (s *Server) handleFileSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// An agent can change the file while the upload runs, and it does not take
-	// the path lock. The same question is asked again right before the new
-	// content takes the name.
-	still := func() error {
-		if code, body := s.checkSavePrecondition(r.Context(), crewID, storageKey, r.Header); code != 0 {
-			return &savePreconditionError{code: code, body: body}
-		}
-		return nil
-	}
-
 	// Both crew trees are chowned to the agent UID 1001 when the crew is
 	// provisioned (#922) — the shared tree by the container entrypoint, the
 	// /output tree by prepareCrewDirs — so a host-side write by the server UID
@@ -643,13 +632,14 @@ func (s *Server) handleFileSave(w http.ResponseWriter, r *http.Request) {
 	limit := crewFileLimit(filePath, maxCrewFileSaveBytes)
 	if fence != containerCrewSharedRoot {
 		capture := &captureReader{r: r.Body, limit: limit}
-		werr := s.writeWhile(r.Context(), storageKey, capture, still)
+		werr := s.storage.Write(r.Context(), storageKey, capture)
 		if werr == nil {
 			s.dropStaged(r.Context(), crewID, storageKey)
 			writeJSON(w, http.StatusOK, map[string]string{"status": "saved", "path": filePath})
 			return
 		}
-		if replySaveRefused(w, werr) {
+		if errors.Is(werr, safepath.ErrLink) {
+			replyLinkedPath(w)
 			return
 		}
 		if !replayable || !errors.Is(werr, fs.ErrPermission) {
@@ -657,7 +647,7 @@ func (s *Server) handleFileSave(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to save file"})
 			return
 		}
-		s.saveViaContainer(r.Context(), w, crewID, filePath, storageKey, cpath, fence, capture.replay, still)
+		s.saveViaContainer(r.Context(), w, crewID, filePath, storageKey, cpath, fence, capture.replay)
 		return
 	}
 
@@ -700,8 +690,9 @@ func (s *Server) handleFileSave(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	werr := s.writeWhile(r.Context(), storageKey, bytes.NewReader(body), still)
-	if replySaveRefused(w, werr) {
+	werr := s.storage.Write(r.Context(), storageKey, bytes.NewReader(body))
+	if errors.Is(werr, safepath.ErrLink) {
+		replyLinkedPath(w)
 		return
 	}
 	if werr != nil {
@@ -712,7 +703,7 @@ func (s *Server) handleFileSave(w http.ResponseWriter, r *http.Request) {
 		// exec-as-1001 pattern the credential materializer uses.
 		if replayable && errors.Is(werr, fs.ErrPermission) {
 			s.saveViaContainer(r.Context(), w, crewID, filePath, storageKey, cpath, fence,
-				func() ([]byte, bool) { return body, true }, still)
+				func() ([]byte, bool) { return body, true })
 			return
 		}
 		s.logger.Error("file save failed", "path", sanitizeLogPath(filePath), "error", werr)
@@ -722,55 +713,6 @@ func (s *Server) handleFileSave(w http.ResponseWriter, r *http.Request) {
 
 	s.dropStaged(r.Context(), crewID, storageKey)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "saved", "path": filePath})
-}
-
-// savePreconditionError is the answer of checkSavePrecondition when it changed
-// while the content was on its way.
-type savePreconditionError struct {
-	code int
-	body map[string]string
-}
-
-func (e *savePreconditionError) Error() string { return "save refused: " + e.body["error"] }
-
-// writeWhile writes r to storageKey and asks still before the file is
-// replaced. Storage that cannot ask at that moment asks before it writes.
-func (s *Server) writeWhile(ctx context.Context, storageKey string, r io.Reader, still func() error) error {
-	if st, ok := s.storage.(interface {
-		WriteIf(ctx context.Context, path string, r io.Reader, still func() error) error
-	}); ok {
-		return st.WriteIf(ctx, storageKey, r, still)
-	}
-	if err := still(); err != nil {
-		return err
-	}
-	return s.storage.Write(ctx, storageKey, r)
-}
-
-// diskFullMsg says what a person needs to know first: nothing was lost.
-const diskFullMsg = "There is no free space left on the server's disk. The file was not saved. If it existed before, it is unchanged."
-
-func diskFull(err error) bool {
-	return errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT)
-}
-
-// replySaveRefused answers the ways a save can fail that a person can act on.
-// It reports false, and answers nothing, for any other error.
-func replySaveRefused(w http.ResponseWriter, err error) bool {
-	var changed *savePreconditionError
-	switch {
-	case errors.Is(err, safepath.ErrLink):
-		replyLinkedPath(w)
-	case errors.As(err, &changed):
-		writeJSON(w, changed.code, changed.body)
-	case errors.Is(err, fs.ErrExist):
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "name_taken", "detail": "A file with this name already exists."})
-	case diskFull(err):
-		writeJSON(w, http.StatusInsufficientStorage, map[string]string{"error": diskFullMsg})
-	default:
-		return false
-	}
-	return true
 }
 
 // dropStaged removes a staged copy of storageKey after the file was written
@@ -798,7 +740,7 @@ func (s *Server) dropStaged(ctx context.Context, crewID, storageKey string) {
 // remainder could not be read) — the one failure here that starting the crew
 // would not fix, so it gets its own status and its own sentence.
 func (s *Server) saveViaContainer(ctx context.Context, w http.ResponseWriter,
-	crewID, filePath, storageKey, containerPath, fence string, content func() ([]byte, bool), still func() error) {
+	crewID, filePath, storageKey, containerPath, fence string, content func() ([]byte, bool)) {
 	if s.container == nil {
 		s.logger.Error("file save failed: destination is owned by the crew runtime and no container runtime is configured",
 			"path", sanitizeLogPath(filePath))
@@ -812,11 +754,6 @@ func (s *Server) saveViaContainer(ctx context.Context, w http.ResponseWriter,
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{
 			"error": fmt.Sprintf("this file is owned by the crew runtime, so it has to be written through the "+
 				"crew container, which accepts at most %d bytes — the upload is larger", crewFileLimit(filePath, maxCrewFileSaveBytes))})
-		return
-	}
-	// Reading the rest of the request can take as long as the upload.
-	if err := still(); err != nil {
-		replySaveRefused(w, err)
 		return
 	}
 	if cerr := s.writeCrewFileViaContainer(ctx, crewID, containerPath, fence, body); cerr != nil {
@@ -1215,7 +1152,7 @@ func (s *Server) writeCrewFileViaContainer(ctx context.Context, crewID, containe
 	defer result.Reader.Close()
 	// Drain stdout/stderr to EOF so the exec has finished before we inspect
 	// its exit code.
-	out, _ := io.ReadAll(io.LimitReader(result.Reader, 64*1024))
+	_, _ = io.Copy(io.Discard, io.LimitReader(result.Reader, 64*1024))
 
 	// Only the exit code decides success. We deliberately do NOT gate on the
 	// ExecInspect "running" flag: after draining the attached stream to EOF the
@@ -1228,9 +1165,6 @@ func (s *Server) writeCrewFileViaContainer(ctx context.Context, crewID, containe
 	}
 	if code == stagedupload.LinkExit {
 		return safepath.ErrLink
-	}
-	if code != 0 && bytes.Contains(out, []byte("No space left on device")) {
-		return fmt.Errorf("container write exited %d: %w", code, syscall.ENOSPC)
 	}
 	if code != 0 {
 		return fmt.Errorf("container write exited %d", code)
@@ -1291,8 +1225,6 @@ func containerSaveErrorResponse(err error, fence string) (int, string) {
 		return http.StatusNotFound, "crew not found"
 	case errors.Is(err, safepath.ErrLink):
 		return http.StatusConflict, linkedPathMsg
-	case diskFull(err):
-		return http.StatusInsufficientStorage, diskFullMsg
 	case errors.Is(err, errCrewContainerUnavailable):
 		if fence == containerOutputRoot {
 			return http.StatusConflict,

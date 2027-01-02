@@ -153,9 +153,6 @@ type ChatAdmission struct {
 	// waits; the item's claim no longer yields to it, and the attempt's end
 	// wakes the mailbox again.
 	AgedWork bool
-	// CrewFull: the server has a place, but the agent's crew already runs as
-	// many agents as it can at once.
-	CrewFull bool
 }
 
 // HostChatAdmission reports, without writing, whether a chat turn for agentID
@@ -209,15 +206,7 @@ func (s *Store) HostChatAdmission(ctx context.Context, agentID, chatID string) (
 	if err != nil {
 		return ChatAdmission{}, err
 	}
-	if !ownLimit || crewID == "" {
-		return ChatAdmission{AgentBusy: !ownLimit}, nil
-	}
-	// The same turn without its crew: admitted means the crew alone refused.
-	crewFull, err := s.admitsTx(ctx, s.db, &Item{Class: ClassChat, AgentID: agentID}, lim, live)
-	if err != nil {
-		return ChatAdmission{}, err
-	}
-	return ChatAdmission{CrewFull: crewFull}, nil
+	return ChatAdmission{AgentBusy: !ownLimit}, nil
 }
 
 // agedBackground reports whether it is background work that has been

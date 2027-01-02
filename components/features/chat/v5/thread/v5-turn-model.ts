@@ -127,17 +127,6 @@ export function activityRows(turn: Pick<ChatTurn, "parts" | "isStreaming">): Act
   return rows
 }
 
-/**
- * How the server's own words begin for a start that can wait up to half an hour
- * (capacityHoldSink in internal/chatbridge/bridge.go; the test compares them).
- * Every other status is internal progress and stays hidden.
- */
-export const WAIT_STATUSES = [
-  "Waiting for host capacity",
-  "Waiting for existing work before updating the environment.",
-  "Preparing the updated environment.",
-]
-
 /** The one muted sentence under the sail while the agent works (V4). */
 export function liveStatusLabel(turn: Pick<ChatTurn, "parts" | "isStreaming"> | undefined): string {
   if (!turn) return "Working on it…"
@@ -148,24 +137,7 @@ export function liveStatusLabel(turn: Pick<ChatTurn, "parts" | "isStreaming"> | 
   if (current) return current
   const last = turn.parts[turn.parts.length - 1]
   if (last?.type === "thinking" && (last.isStreaming || safeThinking(last.thinking).state === "running")) return "Thinking…"
-  if (last?.type === "status" && WAIT_STATUSES.some((wait) => last.content.startsWith(wait))) return last.content
   return "Working on it…"
-}
-
-/** The line under a finished answer while a command the agent left running still is. */
-export const ANSWER_READY_LABEL = "The answer is ready. A command is still running in the background."
-
-/**
- * The agent has reported its result and the answer is the last thing it wrote,
- * but the run has not ended. Normally the end follows within a moment, so the
- * working line says so only after a pause (v5-turn.tsx).
- */
-export function answerReady(turn: Pick<ChatTurn, "parts" | "isStreaming">): boolean {
-  if (!turn.isStreaming) return false
-  const results = turn.parts.filter((part) => part.type === "result")
-  if (!results.length || results.some((part) => part.metadata?.is_error === true)) return false
-  const last = turn.parts.findLast((part) => part.type !== "result" && part.type !== "system_init" && part.type !== "status")
-  return last?.type === "text" && !!last.content.trim()
 }
 
 /** Tokens the run has reported so far, when it reported any. */

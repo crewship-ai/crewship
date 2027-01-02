@@ -61,7 +61,7 @@ const (
 	preflightStepClaudeConfig   = "claude-config"
 	preflightStepMCPConfig      = "mcp-config"
 	preflightStepSkillsPrune    = "skills-prune"
-	// preflightStepOpenCodeMCPValues writes what an OpenCode configuration names.
+	// preflightStepOpenCodeMCPValues writes what OPENCODE_CONFIG_CONTENT names.
 	preflightStepOpenCodeMCPValues = "opencode-mcp-values"
 	preflightStepCrewManifest      = "crew-manifest"
 

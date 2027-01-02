@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -92,10 +93,6 @@ type AssignmentHandler struct {
 	// against itself and never see chat-side runs at all — silently
 	// defeating the guard while looking wired up.
 	agentRunLock *chatbridge.AgentRunLock
-
-	// stopWaiting answers the calls that wait for a result (assignment_wait.go).
-	stopWaiting     chan struct{}
-	stopWaitingOnce sync.Once
 }
 
 // WaitDispatches blocks until every async dispatch goroutine spawned so
@@ -128,14 +125,7 @@ func NewAssignmentHandler(db *sql.DB, orch *orchestrator.Orchestrator, hub *ws.H
 		logger:        logger,
 		internalToken: internalToken,
 		journal:       noopEmitter{},
-		stopWaiting:   make(chan struct{}),
 	}
-}
-
-// StopWaiting answers every call that waits for a result, so that a server that
-// stops does not wait for them.
-func (h *AssignmentHandler) StopWaiting() {
-	h.stopWaitingOnce.Do(func() { close(h.stopWaiting) })
 }
 
 // SetMissionCallback registers the MissionEngine to receive assignment completion events.
@@ -453,29 +443,22 @@ func (h *AssignmentHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.replyWithAssignment(w, r, assignmentID, wsID)
-}
+	type assignmentResult struct {
+		ID            string  `json:"id"`
+		WorkspaceID   string  `json:"workspace_id"`
+		ChatID        string  `json:"chat_id"`
+		AssignedByID  string  `json:"assigned_by_id"`
+		AssignedToID  string  `json:"assigned_to_id"`
+		Task          string  `json:"task"`
+		Status        string  `json:"status"`
+		StartedAt     *string `json:"started_at"`
+		FinishedAt    *string `json:"finished_at"`
+		ResultSummary *string `json:"result_summary"`
+		ErrorMessage  *string `json:"error_message"`
+		QueuedReason  *string `json:"queued_reason,omitempty"`
+		CreatedAt     string  `json:"created_at"`
+	}
 
-type assignmentResult struct {
-	ID            string  `json:"id"`
-	WorkspaceID   string  `json:"workspace_id"`
-	ChatID        string  `json:"chat_id"`
-	AssignedByID  string  `json:"assigned_by_id"`
-	AssignedToID  string  `json:"assigned_to_id"`
-	Task          string  `json:"task"`
-	Status        string  `json:"status"`
-	StartedAt     *string `json:"started_at"`
-	FinishedAt    *string `json:"finished_at"`
-	ResultSummary *string `json:"result_summary"`
-	ErrorMessage  *string `json:"error_message"`
-	QueuedReason  *string `json:"queued_reason,omitempty"`
-	CreatedAt     string  `json:"created_at"`
-	// Next tells an agent whose wait ended before the work what to do.
-	Next string `json:"next,omitempty"`
-}
-
-// readAssignment reads the row with the rights its caller has at this moment.
-func (h *AssignmentHandler) readAssignment(r *http.Request, assignmentID, wsID string) (a assignmentResult, reader workReader, err error) {
 	query := `
 		SELECT id, workspace_id, chat_id, assigned_by_id, assigned_to_id, task, status,
 		       started_at, finished_at, result_summary, error_message, queued_reason, created_at
@@ -491,21 +474,32 @@ func (h *AssignmentHandler) readAssignment(r *http.Request, assignmentID, wsID s
 	}
 	// The task and the result repeat the chat they come from. They are read
 	// with it, and what the caller may not read does not exist for it.
-	reader, err = workReaderFor(r, h.db, wsID)
+	reader, err := workReaderFor(r, h.db, wsID)
 	if err != nil {
-		return a, reader, fmt.Errorf("resolve who reads the assignment: %w", err)
+		replyInternalError(w, h.logger, "resolve who reads the assignment", err)
+		return
 	}
 	readable, readArgs := reader.assignment()
 	query += ` AND ` + readable
 	args = append(args, readArgs...)
 
+	var a assignmentResult
 	err = h.db.QueryRowContext(r.Context(), query, args...).Scan(
 		&a.ID, &a.WorkspaceID, &a.ChatID, &a.AssignedByID, &a.AssignedToID,
 		&a.Task, &a.Status, &a.StartedAt, &a.FinishedAt,
 		&a.ResultSummary, &a.ErrorMessage, &a.QueuedReason, &a.CreatedAt,
 	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			replyError(w, http.StatusNotFound, "assignment not found")
+			return
+		}
+		replyInternalError(w, h.logger, "get assignment", err)
+		return
+	}
 	a.ErrorMessage = setupfail.Optional(a.ErrorMessage)
-	return a, reader, err
+
+	writeJSON(w, http.StatusOK, a)
 }
 
 // DispatchAssignment implements orchestrator.TaskDispatcher. It loads the

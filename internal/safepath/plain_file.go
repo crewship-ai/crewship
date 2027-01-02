@@ -150,6 +150,26 @@ func openPlainPart(dir *os.Root, part string, perm fs.FileMode) (*os.Root, error
 	return next, nil
 }
 
+// CreatePlainFile opens leaf in dir for writing and empties it, or creates it.
+// A symbolic link is refused with ErrLink before anything changes. existed
+// reports whether the file was there already.
+func CreatePlainFile(dir *os.Root, leaf string, perm fs.FileMode) (file *os.File, existed bool, err error) {
+	file, _, err = openPlainLeaf(dir, leaf, os.O_WRONLY)
+	if errors.Is(err, fs.ErrNotExist) {
+		// O_EXCL never follows a link that appeared meanwhile.
+		file, err = dir.OpenFile(leaf, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+		return file, false, err
+	}
+	if err != nil {
+		return nil, true, err
+	}
+	if err := file.Truncate(0); err != nil {
+		_ = file.Close()
+		return nil, true, err
+	}
+	return file, true, nil
+}
+
 // checkPlainEntry reports whether the open object is what name itself is in
 // dir, rather than what a link of that name leads to.
 func checkPlainEntry(dir *os.Root, name string, opened fs.FileInfo) error {

@@ -96,9 +96,7 @@ func covMissionDB(t *testing.T) *sql.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.Exec(string(workDDL) + `;
-		ALTER TABLE work_attempts ADD COLUMN cancel_requested_by TEXT NOT NULL DEFAULT '';
-		ALTER TABLE work_attempts ADD COLUMN run_result_json TEXT;`); err != nil {
+	if _, err = db.Exec(string(workDDL)); err != nil {
 		t.Fatal(err)
 	}
 	return db

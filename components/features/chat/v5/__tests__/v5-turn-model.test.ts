@@ -1,7 +1,6 @@
-import { readFileSync } from "node:fs"
 import { describe, expect, it } from "vitest"
 import type { ChatTurn, TurnPart } from "@/hooks/use-chat"
-import { activityRows, endOfTurnMeta, isInterruptedTurn, isStoppedTurn, liveMeta, liveStatusLabel, replyText, reportedTokens, WAIT_STATUSES } from "../thread/v5-turn-model"
+import { activityRows, endOfTurnMeta, isInterruptedTurn, isStoppedTurn, liveMeta, liveStatusLabel, replyText, reportedTokens } from "../thread/v5-turn-model"
 
 const at = new Date("2026-12-02T10:00:00Z")
 const part = (p: Partial<TurnPart> & Pick<TurnPart, "id" | "type">): TurnPart => ({ content: "", timestamp: at, ...p })
@@ -75,25 +74,6 @@ describe("v5 turn model", () => {
     expect(liveStatusLabel(live)).toBe("Reading notes.md…")
     expect(liveStatusLabel(undefined)).toBe("Working on it…")
     expect(liveStatusLabel(turn([part({ id: "x", type: "text", content: "Hi" })], { isStreaming: true }))).toBe("Working on it…")
-  })
-
-  it("says why a start waits, and stops saying it once the work begins", () => {
-    const status = (content: string) => part({ id: "s", type: "status", content })
-    const label = (...parts: TurnPart[]) => liveStatusLabel(turn(parts, { isStreaming: true }))
-    for (const wait of ["Waiting for host capacity — memory is in use; waiting 2m0s so far", ...WAIT_STATUSES.slice(1)]) {
-      expect(label(status(wait))).toBe(wait)
-      expect(label(status(wait), part({ id: "x", type: "text", content: "Hi" }))).toBe("Working on it…")
-      expect(label(status(wait), ...read("a", "notes.md", false))).toBe("Reading notes.md…")
-    }
-    for (const internal of ["Container ready", "Starting agent...", "thinking_tokens", "task_progress"]) {
-      expect(label(status(internal))).toBe("Working on it…")
-    }
-  })
-
-  it("uses the words the server sends", () => {
-    const server = readFileSync("internal/chatbridge/bridge.go", "utf8")
-    const sink = server.slice(server.indexOf("func capacityHoldSink("), server.indexOf("func (b *Bridge) crewStarter()"))
-    for (const wait of WAIT_STATUSES) expect(sink).toContain(`"${wait}`)
   })
 
   it("puts elapsed seconds and reported tokens on the working line", () => {

@@ -13,11 +13,6 @@ import (
 	"github.com/crewship-ai/crewship/internal/keeper"
 )
 
-// keeperCommandHidden is what a person who decides about a command is told, here
-// and beside the buttons of the Inbox card.
-const keeperCommandHidden = "The command is not shown here, because it may quote a private chat. " +
-	"Ask the person who works with this agent what it runs before you approve."
-
 // HandleResolve is POST /api/v1/admin/keeper/requests/{requestId}/resolve —
 // a person ruling on an escalation.
 //
@@ -278,12 +273,6 @@ func (h *KeeperHandler) HandleResolve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	callingRun, requestType, err := keeperStoredRun(r.Context(), tx, reqID)
-	if err != nil {
-		replyInternalError(w, h.logger, "keeper resolve: read original attribution", err)
-		return
-	}
-
 	// The third write, and the one that says WHO. keeper_requests is UPDATEd in
 	// place, so without a ledger entry the audit trail records a person's verdict
 	// as though the model had made it — `keeper history` showed PENDING → ESCALATE
@@ -297,7 +286,7 @@ func (h *KeeperHandler) HandleResolve(w http.ResponseWriter, r *http.Request) {
 		RequestID:    reqID,
 		WorkspaceID:  wsID,
 		State:        decision,
-		RequestType:  requestType,
+		RequestType:  string(keeper.RequestTypeAccess),
 		AgentID:      agentID,
 		CrewID:       crewID,
 		CredentialID: credentialID,
@@ -306,6 +295,12 @@ func (h *KeeperHandler) HandleResolve(w http.ResponseWriter, r *http.Request) {
 		ActorID:      ledgerActorID(actorID, adjudicator),
 	}); err != nil {
 		replyInternalError(w, h.logger, "keeper resolve: append ledger transition", err)
+		return
+	}
+
+	callingRun, requestType, err := keeperStoredRun(r.Context(), tx, reqID)
+	if err != nil {
+		replyInternalError(w, h.logger, "keeper resolve: read original attribution", err)
 		return
 	}
 
@@ -328,15 +323,10 @@ func (h *KeeperHandler) HandleResolve(w http.ResponseWriter, r *http.Request) {
 		Summary: fmt.Sprintf("credential escalation resolved as %s for agent %s", decision, agentID),
 	})
 
-	answer := map[string]any{
-		"request_id":   reqID,
-		"request_type": requestType,
-		"decision":     decision,
-		"reason":       reason,
-		"decided_at":   now,
-	}
-	if requestType == string(keeper.RequestTypeExecute) {
-		answer["notice"] = keeperCommandHidden
-	}
-	writeJSON(w, http.StatusOK, answer)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"request_id": reqID,
+		"decision":   decision,
+		"reason":     reason,
+		"decided_at": now,
+	})
 }

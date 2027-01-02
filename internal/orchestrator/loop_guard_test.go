@@ -3,7 +3,6 @@ package orchestrator
 import (
 	"encoding/json"
 	"testing"
-	"time"
 )
 
 // A run that never repeats a call the required number of times must not trip,
@@ -110,63 +109,5 @@ func TestLoopGuard_UnknownInputNeverCounts(t *testing.T) {
 				t.Fatal("an unknown call did not end the streak")
 			}
 		})
-	}
-}
-
-// Waiting for a colleague repeats one call until the work ends. Only calls that
-// took the time to wait are left out, whatever the call looks like.
-func TestLoopGuard_WaitingForAColleagueNeverTrips(t *testing.T) {
-	for tool, input := range map[string]map[string]any{
-		"mcp__crewship-issues__get_assignment_result": {"assignment_id": "a1"},
-		"execute": {"code": "return await tools.crewship_issues.get_assignment_result({assignment_id:'a1'})"},
-		"Bash":    {"command": sidecarCall + "'/results/a1?wait=20'"},
-		"Shell":   {"command": "make deploy # get_assignment_result"},
-	} {
-		at := time.Unix(1000, 0)
-		guard := func() *loopGuard { return &loopGuard{now: func() time.Time { return at }} }
-		g := guard()
-		for range 200 {
-			at = at.Add(20 * time.Second)
-			if g.observe(tool, input) {
-				t.Fatalf("%s: stopped while it waited", tool)
-			}
-		}
-		for i := range loopGuardThreshold {
-			if g.observe("Bash", map[string]any{"command": "ls"}) != (i == loopGuardThreshold-1) {
-				t.Fatalf("%s: another repeated call is no longer counted", tool)
-			}
-		}
-		// Answered at once and asked again at once.
-		g = guard()
-		for i := 1; i <= loopGuardThreshold+1; i++ {
-			at = at.Add(100 * time.Millisecond)
-			if g.observe(tool, input) != (i == loopGuardThreshold+1) {
-				t.Fatalf("%s: call %d of a loop that does not wait", tool, i)
-			}
-		}
-		// A short answer now and then does not add up over real waits.
-		g = guard()
-		for i := range 100 {
-			if i%3 == 0 {
-				at = at.Add(20 * time.Second)
-			}
-			if g.observe(tool, input) {
-				t.Fatalf("%s: stopped at call %d between waits", tool, i)
-			}
-		}
-	}
-}
-
-// An agent may wait for several colleagues at once.
-func TestLoopGuard_WaitingForSeveralColleagues(t *testing.T) {
-	at := time.Unix(1000, 0)
-	g := &loopGuard{now: func() time.Time { return at }}
-	for range 100 {
-		at = at.Add(20 * time.Second)
-		for _, id := range []string{"a1", "a2", "a3", "a4", "a5", "a6"} {
-			if g.observe("mcp__crewship-issues__get_assignment_result", map[string]any{"assignment_id": id}) {
-				t.Fatal("stopped while it waited for several colleagues")
-			}
-		}
 	}
 }

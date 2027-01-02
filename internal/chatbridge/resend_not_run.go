@@ -44,7 +44,6 @@ const (
 	notRunAgentBusyReason      = "Your message was saved but did not run: the agent is busy with another run. Send it again once the agent is free."
 	notRunSessionBusyReason    = "Your message was saved but did not run: the agent is still finishing or recovering a previous turn in this chat. Send it again shortly."
 	notRunServerCapacityReason = "Your message was saved but did not run: the server has no free place to run agents right now (its run limit is reached). Send it again in a moment."
-	notRunCrewCapacityReason   = "Your message was saved but did not run: this crew already runs as many agents as it can at once. Send it again when one of them finishes, or ask an admin to raise the crew's memory or agent limit."
 	notRunBusyChatReason       = "Your message was saved but did not run: the agent was still answering in this chat. Send it again once it has finished."
 	notRunPendingReviewReason  = "Your message was saved but did not run: the agent's hire is awaiting operator approval. Send it again once it is approved."
 	notRunRuntimeReason        = "Your message was saved but did not run: the agent's environment could not start. Send it again."

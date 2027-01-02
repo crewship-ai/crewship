@@ -29,15 +29,6 @@ describe("the queue says why queued messages wait (held_reason)", () => {
     expect(screen.queryByRole("button", { name: /send now/i })).toBeNull()
   })
 
-  it.each([
-    ["crew_capacity", "Waiting for a free place in the crew"],
-    ["server_capacity", "Waiting for a free place on the server"],
-  ])("%s does not blame the agent", (heldReason, text) => {
-    renderQueue(queue({ heldReason }))
-    expect(screen.getByRole("status")).toHaveTextContent(text)
-    expect(screen.getByRole("status")).not.toHaveTextContent("Sam")
-  })
-
   it("an unknown reason reads as waiting for the agent and wins over the run preflight", () => {
     render(<V5RunHeldContext.Provider value="budget_reached"><V5Queue state={queue({ heldReason: "something_new" })} userId="u1" agentName="Sam" onRemove={vi.fn()} onSendNow={vi.fn()} /></V5RunHeldContext.Provider>)
     expect(screen.getByRole("status")).toHaveTextContent("Waiting for Sam: these start on their own once Sam can run, in this order.")

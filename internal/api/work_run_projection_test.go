@@ -227,8 +227,8 @@ func TestWorkRunProjection_ConflictingHistoryIsSettledOnce(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if got := logs.String(); strings.Count(got, "both are kept as recorded") != 1 || !strings.Contains(got, "level="+tc.level) ||
-				!strings.Contains(got, a.RunID) || !strings.Contains(got, "history=FAILED work="+tc.status) || !strings.Contains(got, "Run history disagrees") {
+			if got := logs.String(); strings.Count(got, "disagree") != 1 || !strings.Contains(got, "level="+tc.level) ||
+				!strings.Contains(got, a.RunID) || !strings.Contains(got, "history=FAILED work="+tc.status) {
 				t.Fatalf("log: %s", got)
 			}
 			if ids, err := s.PendingRunProjections(t.Context(), 10); err != nil || len(ids) != 0 {
@@ -241,28 +241,6 @@ func TestWorkRunProjection_ConflictingHistoryIsSettledOnce(t *testing.T) {
 				t.Fatalf("immutable history rewritten: %d", n)
 			}
 		})
-	}
-}
-
-// A history with two ends, one of which is the work's, agrees with it. The
-// other one answered first and the run was sent again for good.
-func TestWorkRunProjection_OneOfTwoRecordedEndsAgrees(t *testing.T) {
-	h, s, a, writer := outcomeFixture(t)
-	settleOutcome(t, s, a, work.StateFailed)
-	for _, kind := range []journal.EntryType{journal.EntryRunCompleted, journal.EntryRunFailed} {
-		if _, err := writer.EmitSync(t.Context(), journal.Entry{WorkspaceID: a.Item.WorkspaceID, AgentID: a.Item.AgentID, Type: kind, Severity: journal.SeverityInfo, ActorType: journal.ActorSystem, Summary: "end", TraceID: a.RunID}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	rt := NewWebhookRuntime(&WebhookHandler{db: h.db, resolver: &outcomeProjectionResolver{handler: h}})
-	if err := rt.FlushRunOutcomes(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if ids, err := s.PendingRunProjections(t.Context(), 10); err != nil || len(ids) != 0 {
-		t.Fatalf("still pending: %v %v", ids, err)
-	}
-	if n := outcomeTerminalCount(t, h, a.RunID); n != 2 {
-		t.Fatalf("terminal entries = %d, want the 2 recorded", n)
 	}
 }
 

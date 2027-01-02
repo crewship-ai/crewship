@@ -75,18 +75,6 @@ func crewIssuePrefix(issuePrefix, crewSlug string) string {
 	return slug
 }
 
-// newCrewIssuePrefix is the issue_prefix stored with a NEW crew: NULL, unless
-// the prefix derived from its slug would contain a separator. `qa-noc` derives
-// "QA-" and its issues read QA--1, so such a crew is stored with the first three
-// letters and digits of its slug instead ("QAN"). Existing crews are not
-// touched: their numbering and the SQL that derives it stay as they are.
-func newCrewIssuePrefix(crewSlug string) any {
-	if !strings.ContainsAny(crewIssuePrefix("", crewSlug), "-_") {
-		return nil
-	}
-	return crewIssuePrefix("", strings.NewReplacer("-", "", "_", "").Replace(crewSlug))
-}
-
 // nextIssueIdentifierTx resolves the crew's effective prefix and allocates the
 // next number in that prefix's sequence, returning the human identifier (e.g.
 // "ENG-42") and the raw number that goes in missions.number. It is the single

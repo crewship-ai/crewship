@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,18 +29,21 @@ func exercisePageDaemonRestart(t *testing.T, db *sql.DB, binary, projects, ws, t
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(dir)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	listener.Close()
+	endpoint := fmt.Sprintf("http://127.0.0.1:%d", port)
 	cfg := filepath.Join(dir, "server.yaml")
+	config := fmt.Sprintf("server:\n  host: 127.0.0.1\n  port: %d\nipc:\n  socket_path: %s/ipc.sock\nstorage:\n  base_path: %s/storage\n  log_path: %s/logs\n  page_projects_path: %s\n  page_runtime_origin: https://pages.example.net\nstate:\n  bolt_path: %s/state.db\nauth:\n  nextjs_url: %s\nlogging:\n  level: error\n", port, dir, dir, dir, projects, dir, endpoint)
+	if err := os.WriteFile(cfg, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
 	cliCfg := filepath.Join(dir, "cli.yaml")
-	configure := func(port int) {
-		t.Helper()
-		endpoint := fmt.Sprintf("http://127.0.0.1:%d", port)
-		config := fmt.Sprintf("server:\n  host: 127.0.0.1\n  port: %d\nipc:\n  socket_path: %s/ipc.sock\nstorage:\n  base_path: %s/storage\n  log_path: %s/logs\n  page_projects_path: %s\n  page_runtime_origin: https://pages.example.net\nstate:\n  bolt_path: %s/state.db\nauth:\n  nextjs_url: %s\nlogging:\n  level: error\n", port, dir, dir, dir, projects, dir, endpoint)
-		if err := os.WriteFile(cfg, []byte(config), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(cliCfg, []byte("server: "+endpoint+"\nworkspace: "+ws+"\ntoken: "+token+"\nformat: json\n"), 0600); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(cliCfg, []byte("server: "+endpoint+"\nworkspace: "+ws+"\ntoken: "+token+"\nformat: json\n"), 0600); err != nil {
+		t.Fatal(err)
 	}
 	var cleanEnv []string
 	for _, entry := range os.Environ() {
@@ -48,28 +53,41 @@ func exercisePageDaemonRestart(t *testing.T, db *sql.DB, binary, projects, ws, t
 		}
 		cleanEnv = append(cleanEnv, entry)
 	}
+	client := &http.Client{Timeout: time.Second}
 	for boot := 0; boot < 2; boot++ {
 		func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 			defer cancel()
+			child := exec.CommandContext(ctx, binary, "start", "--no-docker", "--config", cfg, "--db", path)
+			child.Dir = dir
+			child.Env = append(append([]string{}, cleanEnv...), "CREWSHIP_DATA_DIR="+dir, "CREWSHIP_SKIP_SIDECAR=1")
 			log, err := os.Create(filepath.Join(dir, fmt.Sprintf("boot-%d.log", boot)))
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer log.Close()
-			defer func() {
-				if data, _ := os.ReadFile(log.Name()); t.Failed() {
-					t.Logf("daemon log of boot %d: %s", boot, data)
+			child.Stdout = log
+			child.Stderr = log
+			if err := child.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = child.Process.Kill(); _ = child.Wait() }()
+			ready := false
+			for deadline := time.Now().Add(25 * time.Second); time.Now().Before(deadline); {
+				response, err := client.Get(endpoint + "/api/health")
+				if err == nil {
+					response.Body.Close()
+					if response.StatusCode == 200 {
+						ready = true
+						break
+					}
 				}
-			}()
-			child := startOwnServer(t, func(port int) *exec.Cmd {
-				configure(port)
-				cmd := exec.CommandContext(ctx, binary, "start", "--no-docker", "--config", cfg, "--db", path)
-				cmd.Dir, cmd.Stdout, cmd.Stderr = dir, log, log
-				cmd.Env = append(append([]string{}, cleanEnv...), "CREWSHIP_DATA_DIR="+dir, "CREWSHIP_SKIP_SIDECAR=1")
-				return cmd
-			})
-			defer child.stop(os.Kill, time.Minute)
+				time.Sleep(100 * time.Millisecond)
+			}
+			if !ready {
+				data, _ := os.ReadFile(log.Name())
+				t.Fatalf("isolated daemon did not start: %s", data)
+			}
 			runCLI := func(args ...string) []byte {
 				cli := exec.CommandContext(ctx, binary, args...)
 				cli.Dir = dir

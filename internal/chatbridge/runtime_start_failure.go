@@ -36,10 +36,6 @@ func runtimeStartCause(err error) string {
 		return "the crew's container is still stopping, try again in a moment"
 	case strings.Contains(lower, "no such host"):
 		return "the server could not reach the container runtime (its host name does not resolve)"
-	case strings.Contains(lower, "permission denied"):
-		// Before the socket: a refused connection to it names it too, and the
-		// runtime is running.
-		return "the container runtime denied permission"
 	case strings.Contains(lower, "cannot connect to the docker daemon"),
 		// A request that ran out of time names the socket too, in its address:
 		// the runtime was reached and did not answer.
@@ -49,6 +45,8 @@ func runtimeStartCause(err error) string {
 		return "the container runtime refused the connection"
 	case strings.Contains(lower, "no space left on device"):
 		return "the disk is full (no space left on device)"
+	case strings.Contains(lower, "permission denied"):
+		return "the container runtime denied permission"
 	case strings.Contains(lower, "pull access denied"),
 		strings.Contains(lower, "manifest unknown"):
 		return "the container image could not be pulled"

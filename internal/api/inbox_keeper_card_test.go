@@ -21,7 +21,6 @@ func TestKeeperCardsCarryFactsOnly(t *testing.T) {
 	execOrFatal(t, db, `INSERT INTO agents(id,workspace_id,crew_id,name,slug) VALUES('atlas',?,?,'Atlas','atlas')`, ws, crew)
 	for id, c := range map[string]struct{ kind, source, sender, title, payload string }{
 		"access":   {"escalation", "kr-1", "keeper", "Keeper escalation: Atlas requested DEPLOY_KEY (risk 7)", `{"request_id":"kr-1","request_type":"access","agent_id":"atlas","agent_name":"Atlas","credential_id":"cr","credential_name":"DEPLOY_KEY","security_level":3,"intent":"MARK","reason":"MARK","risk_score":7}`},
-		"command":  {"escalation", "kr-7", "keeper", "Keeper escalation: Atlas wants to run a command with DEPLOY_KEY (risk 7)", `{"request_id":"kr-7","request_type":"execute","agent_id":"atlas","agent_name":"Atlas","credential_id":"cr","credential_name":"DEPLOY_KEY","security_level":3,"command":"MARK","intent":"MARK","risk_score":7}`},
 		"behavior": {"escalation", "kr-2", "keeper_behavior", "Behavior monitor: Atlas on mcp__MARK (WARN)", `{"request_id":"kr-2","request_type":"behavior","agent_id":"atlas","tool_name":"mcp__MARK","decision":"WARN","args":"MARK"}`},
 		"tool":     {"escalation", "kr-3", "keeper_behavior", "Behavior monitor: MARK", `{"request_id":"kr-3","request_type":"behavior","agent_id":"atlas","tool_name":"Bash","decision":"DENY"}`},
 		"skill":    {"escalation", "kr-4", "keeper_skill_review", "Skill review: MARK", `{"request_id":"kr-4","skill_id":"gone","reason":"MARK"}`},
@@ -55,7 +54,7 @@ func TestKeeperCardsCarryFactsOnly(t *testing.T) {
 		t.Errorf("search: %s", found.Body)
 	}
 	for id, title := range map[string]string{
-		"access": "Keeper escalation: Atlas requested DEPLOY_KEY (risk 7)", "command": "Keeper escalation: Atlas wants to run a command with DEPLOY_KEY (risk 7)", "behavior": "Behavior monitor: Atlas on a tool (WARN)", "tool": "Behavior monitor: Atlas on Bash (DENY)",
+		"access": "Keeper escalation: Atlas requested DEPLOY_KEY (risk 7)", "behavior": "Behavior monitor: Atlas on a tool (WARN)", "tool": "Behavior monitor: Atlas on Bash (DENY)",
 		"skill": "Skill review: a skill", "routine": "Skill review: a skill", "lesson": "Negative learning: Atlas", "memory": "Memory health: Night", "suggest": "Memory health: Night",
 		"broken": "The Keeper needs your attention", "test": "Keeper test finding", "health": "Keeper health: slow",
 	} {
@@ -67,13 +66,13 @@ func TestKeeperCardsCarryFactsOnly(t *testing.T) {
 		if id == "lesson" && !strings.Contains(got.BodyMD, "There is nothing to approve") {
 			t.Errorf("the card of a lesson does not say that it cannot be read or approved: %s", got.BodyMD)
 		}
-		if id == "access" || id == "command" {
+		if id == "access" {
 			for _, fact := range []string{"request_id", "request_type", "agent_name", "credential_name", "security_level", "risk_score"} {
 				if got.Payload[fact] == nil {
 					t.Errorf("the request for a credential does not say %s", fact)
 				}
 			}
-			if got.SourceID != map[string]string{"access": "kr-1", "command": "kr-7"}[id] {
+			if got.SourceID != "kr-1" {
 				t.Errorf("the request cannot be decided: %s", rec.Body)
 			}
 			continue

@@ -2,7 +2,6 @@ package devcontainer
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -10,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
@@ -158,51 +156,21 @@ func (p *Provisioner) inspectToolchain(ctx context.Context, image string, bins [
 	if len(bins) == 0 {
 		return nil
 	}
+	unknown := unknownToolchain(bins)
 	copier, ok := p.docker.(imageFileCopier)
 	if !ok {
-		return unknownToolchain(bins)
+		return unknown
 	}
-	// A busy engine may need long to open an image it has just stored. One
-	// slow answer must not pass for a wrong CLI version.
-	var inventory *ToolchainInventory
-	for attempt, limit := range toolchainReadLimits {
-		var err error
-		inventory, err = p.readToolchain(ctx, copier, image, bins, limit)
-		if err == nil {
-			break
-		}
-		inventory.Unread = !errors.Is(err, errToolchainRecord) && !cerrdefs.IsNotFound(err)
-		p.logger.Warn("installed CLI versions could not be read from the image", "image", image, "attempt", attempt+1, "limit", limit, "error", err)
-		if !inventory.Unread || ctx.Err() != nil {
-			break
-		}
-	}
-	return inventory
-}
-
-// errToolchainRecord is an image that will never give a version, however often
-// it is read. Only a new build helps.
-var errToolchainRecord = errors.New("the image holds no valid version record")
-
-// toolchainReadLimits are the first try and the only repeated one.
-var toolchainReadLimits = []time.Duration{20 * time.Second, time.Minute}
-
-// readToolchain returns an unavailable inventory together with any error.
-func (p *Provisioner) readToolchain(ctx context.Context, copier imageFileCopier, image string, bins []string, limit time.Duration) (*ToolchainInventory, error) {
-	unknown := unknownToolchain(bins)
-	ctx, cancel := context.WithTimeout(ctx, limit)
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	inspected, err := p.docker.ImageInspect(ctx, image)
-	if err != nil {
-		return unknown, fmt.Errorf("inspect image: %w", err)
-	}
 	inspected.ID = dockerutil.ConfigImageID(inspected.ID)
-	if inspected.ID == "" {
-		return unknown, fmt.Errorf("%w: no immutable identity", errToolchainRecord)
+	if err != nil || inspected.ID == "" {
+		return unknown
 	}
 	unknown.ImageID = inspected.ID
 	if cached := p.toolchainReads.lookup(unknown); cached != nil {
-		return cached, nil
+		return cached
 	}
 	created, err := dockerutil.CreateContainer(ctx, p.docker, client.ContainerCreateOptions{
 		Config:     &container.Config{Image: inspected.ID, User: "1001:1001", Entrypoint: []string{"/bin/true"}, Labels: map[string]string{TempContainerLabelKey: TempContainerLabelValue}},
@@ -210,7 +178,7 @@ func (p *Provisioner) readToolchain(ctx context.Context, copier imageFileCopier,
 		Name:       tempContainerName(),
 	})
 	if err != nil {
-		return unknown, fmt.Errorf("create inspection container: %w", err)
+		return unknown
 	}
 	defer func() {
 		cleanup, stop := context.WithTimeout(context.Background(), 10*time.Second)
@@ -221,15 +189,12 @@ func (p *Provisioner) readToolchain(ctx context.Context, copier imageFileCopier,
 	}()
 	copied, err := copier.CopyFromContainer(ctx, created.ID, client.CopyFromContainerOptions{SourcePath: toolchainDirectory})
 	if err != nil {
-		return unknown, fmt.Errorf("copy version record: %w", err)
+		return unknown
 	}
 	defer copied.Content.Close()
 	inventory, err := parseToolchainArchive(copied.Content, bins)
 	if err != nil {
-		if ctx.Err() != nil {
-			return unknown, fmt.Errorf("copy version record: %w", ctx.Err())
-		}
-		return unknown, fmt.Errorf("%w: %w", errToolchainRecord, err)
+		return unknown
 	}
 	inventory.ImageID = inspected.ID
 	for i := range inventory.Tools {
@@ -245,7 +210,7 @@ func (p *Provisioner) readToolchain(ctx context.Context, copier imageFileCopier,
 		artifactCopy.Content.Close()
 	}
 	p.toolchainReads.remember(inventory)
-	return inventory, nil
+	return inventory
 }
 
 // A host read of the stopped, immutable image supplies the hash. Version probe

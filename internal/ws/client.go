@@ -293,34 +293,30 @@ func (c *Client) costVisibleFrame(authorizer ChannelAuthorizer, msg []byte) ([]b
 // the same reader that already surfaces auth rejections (#1386); "error" is kept
 // for back-compat with existing consumers (e.g. the dashboard) that key on it.
 func (c *Client) sendError(channel, msg string) {
-	c.safeSend(errorFrame(channel, msg))
+	c.safeSend(errorFrame(channel, msg, ""))
 }
 
 // sendRefusedError is sendError for one refused send_message. It names the send
 // by the client_message_id it carried, so a client with several unconfirmed
-// messages gives back the refused one and no other. SendRefusedCode tells it from
-// the other errors of the same channel, such as a denied subscription. Older
-// clients ignore both.
+// messages gives back the refused one and no other. Older clients ignore it.
 func (c *Client) sendRefusedError(channel, msg, clientMessageID string) {
-	payload := map[string]string{"message": msg, "error": msg, "code": SendRefusedCode}
-	if clientMessageID != "" {
-		payload["client_message_id"] = clientMessageID
-	}
-	resp, _ := json.Marshal(ServerMessage{Type: "error", Channel: channel, Payload: payload})
-	c.safeSend(resp)
+	c.safeSend(errorFrame(channel, msg, clientMessageID))
 }
 
 // trySendError is sendError with a non-blocking enqueue (trySend). Hub
 // sweep/notify goroutines use it so one client's full send buffer can't
 // stall the shared loop; the frame is best-effort there.
 func (c *Client) trySendError(channel, msg string) {
-	c.trySend(errorFrame(channel, msg))
+	c.trySend(errorFrame(channel, msg, ""))
 }
 
 // errorFrame builds the unified error frame shared by sendError/trySendError.
 // See sendError for why the reason appears under both "message" and "error".
-func errorFrame(channel, msg string) []byte {
+func errorFrame(channel, msg, clientMessageID string) []byte {
 	payload := map[string]string{"message": msg, "error": msg}
+	if clientMessageID != "" {
+		payload["client_message_id"] = clientMessageID
+	}
 	resp, _ := json.Marshal(ServerMessage{
 		Type:    "error",
 		Channel: channel,
@@ -480,12 +476,6 @@ const agentBusySavedNotice = "Your message is saved. The agent is busy with anot
 // serverCapacityNotice is the sender-only refusal when the agent is free but
 // the server or its crew has no run place left (ErrServerCapacity).
 const serverCapacityNotice = "The server has no free place to run agents right now (its run limit is reached). Please try again in a moment."
-
-// crewCapacityNotice and crewCapacitySavedNotice say the same of a full crew.
-const (
-	crewCapacityNotice      = "This crew already runs as many agents as it can at once. Wait until one of them finishes, or ask an admin to raise the crew's memory or agent limit."
-	crewCapacitySavedNotice = "Your message is saved but did not run yet: this crew already runs as many agents as it can at once. Send it again when one of them finishes, or ask an admin to raise the crew's memory or agent limit."
-)
 
 // serverCapacitySavedNotice answers such a send that was saved and marked not run.
 const serverCapacitySavedNotice = "Your message is saved. The server has no free place to run agents right now, so it did not run yet. Send it again in a moment."
@@ -1133,9 +1123,7 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 				if privateError == "" {
 					privateError = "The form could not be sent. Your answers have not been saved."
 				}
-				if errors.Is(err, ErrCrewCapacity) {
-					privateError = crewCapacityNotice
-				} else if errors.Is(err, ErrServerCapacity) {
+				if errors.Is(err, ErrServerCapacity) {
 					privateError = serverCapacityNotice
 				} else if errors.Is(err, ErrAgentBusy) {
 					privateError = agentBusyNotice
@@ -1192,10 +1180,6 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 					// tells the person the server, not the agent, is full.
 					meta["code"] = ServerCapacityCode
 					notice, savedNotice = serverCapacityNotice, serverCapacitySavedNotice
-					if errors.Is(err, ErrCrewCapacity) {
-						meta[CapacityScopeKey] = CapacityScopeCrew
-						notice, savedNotice = crewCapacityNotice, crewCapacitySavedNotice
-					}
 				}
 				var saved *MessageNotRun
 				if errors.As(err, &saved) {

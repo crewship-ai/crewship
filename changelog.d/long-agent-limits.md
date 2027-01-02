@@ -1,1 +1,0 @@
-- **An agent whose output connection is lost works until its own time limit.** It was stopped after 30 minutes even when its limit was longer, and at once when the container runtime had lost its record of the process.

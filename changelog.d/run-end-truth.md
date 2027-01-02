@@ -1,3 +1,0 @@
-- **A finished run shows how long it took.** Runs without the host's own record of the output were listed with no duration. A run whose end nobody saw shows a dash instead of zero.
-- **A run whose history holds two different ends is settled when one of them agrees.** It was sent again every second for good.
-- **A chat no longer gets a second error message about the same run after a server restart.**

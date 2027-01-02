@@ -289,12 +289,7 @@ func (h *InternalHandler) resolveAgentConfigWithOpener(w http.ResponseWriter, r 
 
 	memoryMB, cpus, ttlHours := h.resolveContainerResources(data)
 
-	resolvedMCP, err := h.resolveAgentMCPServersGated(r, data, agentID, gate)
-	if err != nil {
-		replyInternalError(w, h.logger, "resolve MCP servers of the agent", err)
-		return
-	}
-	mcpServers := withoutReplaced(resolvedMCP, replacedMCP, h.mcpGatewayV1.Load())
+	mcpServers := withoutReplaced(h.resolveAgentMCPServersGated(r, data, agentID, gate), replacedMCP, h.mcpGatewayV1.Load())
 	// #1032: resolveAgentMCPServers has its OWN independent credential path
 	// (agent_mcp_bindings.credential_id, decrypted into CredToken) — entirely
 	// separate from the agent_credentials path blockPrivilegedCreds already
@@ -1653,32 +1648,9 @@ func yamlQuote(s string) string {
 // MCP servers — workspace → crew → agent cascade with credential binding.
 // -----------------------------------------------------------------------------
 
-// resolveAgentMCPServers resolves MCP servers using workspace -> crew -> agent
-// cascade. It returns none when they cannot be read.
+// resolveAgentMCPServers resolves MCP servers using workspace -> crew -> agent cascade.
 func (h *InternalHandler) resolveAgentMCPServers(r *http.Request, data *agentConfigData, agentID string) []mcpServerEntry {
-	servers, err := h.resolveAgentMCPServersGated(r, data, agentID, h.newRunDeliveryGate(agentID))
-	if err != nil {
-		h.logger.Error("resolve MCP servers of the agent", "agent_id", agentID, "error", err)
-		return nil
-	}
-	return servers
-}
-
-// readMCPServerRows adds the servers of a query to merged, by name.
-func (h *InternalHandler) readMCPServerRows(ctx context.Context, merged map[string]*mcpServerRow, query, id string) error {
-	rows, err := h.db.QueryContext(ctx, query, id)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var s mcpServerRow
-		if err := rows.Scan(&s.id, &s.name, &s.displayName, &s.transport, &s.endpoint, &s.command, &s.argsJSON, &s.envJSON, &s.icon, &s.defaultAccess); err != nil {
-			return err
-		}
-		merged[s.name] = &s
-	}
-	return rows.Err()
+	return h.resolveAgentMCPServersGated(r, data, agentID, h.newRunDeliveryGate(agentID))
 }
 
 // mcpCredConsumer is where an MCP server's bound credential ends up: the
@@ -1738,28 +1710,40 @@ func (h *InternalHandler) warnBareCredentialNames(agentID string, servers []mcpS
 }
 
 // resolveAgentMCPServersGated is resolveAgentMCPServers under the run's
-// delivery gate (matrix rows A4, A5). Servers and bindings that cannot be read
-// in full are an error: a missing crew row would leave the wider server of the
-// workspace in force, and a missing binding one that is off for the agent.
-func (h *InternalHandler) resolveAgentMCPServersGated(r *http.Request, data *agentConfigData, agentID string, gate *credDeliveryGate) ([]mcpServerEntry, error) {
+// delivery gate (matrix rows A4, A5).
+func (h *InternalHandler) resolveAgentMCPServersGated(r *http.Request, data *agentConfigData, agentID string, gate *credDeliveryGate) []mcpServerEntry {
 	var mcpServers []mcpServerEntry
 
 	// Step 1: Workspace MCP servers (keyed by name)
 	merged := make(map[string]*mcpServerRow)
-	if err := h.readMCPServerRows(r.Context(), merged, `
+	if wsRows, err := h.db.QueryContext(r.Context(), `
 		SELECT id, name, display_name, transport, endpoint, command, args_json, env_json, icon, default_access
-		FROM workspace_mcp_servers WHERE workspace_id = ? AND enabled = 1 AND deleted_at IS NULL`, data.wsID); err != nil {
-		return nil, fmt.Errorf("read workspace MCP servers: %w", err)
+		FROM workspace_mcp_servers WHERE workspace_id = ? AND enabled = 1 AND deleted_at IS NULL`, data.wsID); err == nil {
+		for wsRows.Next() {
+			var s mcpServerRow
+			if err := wsRows.Scan(&s.id, &s.name, &s.displayName, &s.transport, &s.endpoint, &s.command, &s.argsJSON, &s.envJSON, &s.icon, &s.defaultAccess); err != nil {
+				continue
+			}
+			merged[s.name] = &s
+		}
+		wsRows.Close()
 	}
 
 	// Step 2: Crew MCP servers override workspace by name
 	if data.crewID.Valid {
-		if err := h.readMCPServerRows(r.Context(), merged, `
+		if crewRows, err := h.db.QueryContext(r.Context(), `
 			SELECT cs.id, cs.name, cs.display_name, cs.transport, cs.endpoint, cs.command, cs.args_json, cs.env_json, cs.icon, cs.default_access
 			FROM crew_mcp_servers cs
 			JOIN crews c ON c.id = cs.crew_id AND c.deleted_at IS NULL
-			WHERE cs.crew_id = ? AND cs.enabled = 1 AND cs.deleted_at IS NULL`, data.crewID.String); err != nil {
-			return nil, fmt.Errorf("read crew MCP servers: %w", err)
+			WHERE cs.crew_id = ? AND cs.enabled = 1 AND cs.deleted_at IS NULL`, data.crewID.String); err == nil {
+			for crewRows.Next() {
+				var s mcpServerRow
+				if err := crewRows.Scan(&s.id, &s.name, &s.displayName, &s.transport, &s.endpoint, &s.command, &s.argsJSON, &s.envJSON, &s.icon, &s.defaultAccess); err != nil {
+					continue
+				}
+				merged[s.name] = &s
+			}
+			crewRows.Close()
 		}
 	}
 
@@ -1781,28 +1765,21 @@ func (h *InternalHandler) resolveAgentMCPServersGated(r *http.Request, data *age
 		enabled    bool
 	}
 	agentBindings := make(map[string]*bindInfo)
-	bindRows, err := h.db.QueryContext(r.Context(), `
+	if bindRows, err := h.db.QueryContext(r.Context(), `
 		SELECT mcp_server_id, credential_id, enabled, COALESCE(cred_type, ''), COALESCE(cred_header, ''), COALESCE(env_var_name, ''),
 			COALESCE(credential_approved_by, '')
-		FROM agent_mcp_bindings WHERE agent_id = ?`, agentID)
-	if err != nil {
-		return nil, fmt.Errorf("read MCP bindings of the agent: %w", err)
-	}
-	defer bindRows.Close()
-	for bindRows.Next() {
-		var sid, ct, ch, evn, approved string
-		var credID *string
-		var enabled int
-		if err := bindRows.Scan(&sid, &credID, &enabled, &ct, &ch, &evn, &approved); err != nil {
-			return nil, fmt.Errorf("read MCP bindings of the agent: %w", err)
+		FROM agent_mcp_bindings WHERE agent_id = ?`, agentID); err == nil {
+		for bindRows.Next() {
+			var sid, ct, ch, evn, approved string
+			var credID *string
+			var enabled int
+			if err := bindRows.Scan(&sid, &credID, &enabled, &ct, &ch, &evn, &approved); err != nil {
+				continue
+			}
+			agentBindings[sid] = &bindInfo{credID: credID, enabled: enabled == 1, credType: ct, credHeader: ch, envVarName: evn, approvedBy: approved}
 		}
-		agentBindings[sid] = &bindInfo{credID: credID, enabled: enabled == 1, credType: ct, credHeader: ch, envVarName: evn, approvedBy: approved}
+		bindRows.Close()
 	}
-	if err := bindRows.Err(); err != nil {
-		return nil, fmt.Errorf("read MCP bindings of the agent: %w", err)
-	}
-	// The next queries must not wait for this connection.
-	bindRows.Close()
 	// A binding alone does not entitle the agent to its credential: an
 	// OWNER/ADMIN must have bound it, or it must still be granted to the agent
 	// or its crew with its endpoint origin approved by an OWNER/ADMIN
@@ -2040,10 +2017,10 @@ func (h *InternalHandler) resolveAgentMCPServersGated(r *http.Request, data *age
 	// switched-off tool be called.
 	if err := h.attachToolBindings(r, mcpServers); err != nil {
 		h.logger.Error("read MCP tool bindings; withholding MCP servers from agent config", "agent_id", agentID, "error", err)
-		return nil, nil
+		return nil
 	}
 
-	return mcpServers, nil
+	return mcpServers
 }
 
 // attachToolBindings populates entry.Tools (enabled != 0) and

@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"path"
 	"slices"
@@ -92,9 +91,6 @@ func (r *ProvisionResult) CheckCatalogSelection(plan AdapterCLIPlan) error {
 			}
 		}
 		if observed == "" {
-			if inv := r.Requirements.Toolchain; inv != nil && inv.Unread {
-				return fmt.Errorf("%w: %s", ErrCLIVersionUnread, cli.Binary)
-			}
 			observed = "unknown"
 		}
 		return &CatalogVersionError{Err: fmt.Errorf("CLI version check failed for %s: expected %s, observed %s. Check the installer and PATH, then rebuild the environment without cache (crewship crew rebuild, or Rebuild in the crew's environment)", cli.Binary, cli.Version, observed)}
@@ -109,11 +105,6 @@ func includesSelection(checked []AdapterCLI, want AdapterCLI) bool {
 // catalogCheckMarker prefixes the in-build check's failure line so the
 // build-only path can tell a version rejection from any other build failure.
 const catalogCheckMarker = "crewship-catalog-check:"
-
-// ErrCLIVersionUnread is an image whose record of CLI versions could not be
-// read because the engine gave no answer. It says nothing about the CLI, so it
-// is no rejection: the next message reads the same image again.
-var ErrCLIVersionUnread = errors.New("installed CLI version could not be read")
 
 // CatalogVersionError marks a build whose catalog-selected CLI reported a
 // different or unknown version. The provisioning handler records the

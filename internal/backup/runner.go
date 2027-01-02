@@ -425,8 +425,9 @@ func Delete(ctx context.Context, path string) error {
 	return nil
 }
 
-// ensureAgentsIdle refuses the backup if any agent in the scope is working
-// (see WorkingAgents). The check runs in a single query; absent column / absent table = treat as OK so the
+// ensureAgentsIdle refuses the backup if any agent in the scope has
+// status 'running' or 'busy'. The check runs in a single query against
+// the agents table; absent column / absent table = treat as OK so the
 // guard never blocks a freshly-seeded install.
 func ensureAgentsIdle(ctx context.Context, db *sql.DB, target *WorkspaceTarget) error {
 	var exists int
@@ -453,13 +454,9 @@ func ensureAgentsIdle(ctx context.Context, db *sql.DB, target *WorkspaceTarget) 
 	for i := 1; i < len(crewIDs); i++ {
 		placeholders += ",?"
 	}
-	working, _, err := WorkingAgents(ctx, db)
-	if err != nil {
-		return fmt.Errorf("backup: agent-idle guard: %w", err)
-	}
 	query := fmt.Sprintf(
-		`SELECT COALESCE(a.slug, a.id) FROM agents a WHERE a.crew_id IN (%s) AND %s LIMIT 1`,
-		placeholders, working,
+		`SELECT COALESCE(slug, id) FROM agents WHERE crew_id IN (%s) AND status IN ('running','busy') LIMIT 1`,
+		placeholders,
 	)
 	args := make([]any, len(crewIDs))
 	for i, id := range crewIDs {

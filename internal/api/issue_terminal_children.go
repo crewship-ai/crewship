@@ -37,10 +37,6 @@ var terminalIssueStatuses = map[string]bool{
 	"DUPLICATE": true,
 }
 
-// openIssueCondition is terminalIssueStatuses for a query on missions, plus
-// COMPLETED, which older versions wrote for a finished issue.
-const openIssueCondition = `status NOT IN ('DONE','CANCELLED','DUPLICATE','COMPLETED')`
-
 // terminalTaskStatuses mirrors I3's "a terminal state is terminal" set for
 // mission_tasks (§10.3: CANCELLED/COMPLETED/FAILED), plus SKIPPED — a
 // skipped task is also no longer live work a parent needs to wait for.

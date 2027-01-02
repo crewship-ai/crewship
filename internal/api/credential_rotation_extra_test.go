@@ -145,29 +145,6 @@ func TestListRotations_SortAndOldValueGoneFlag(t *testing.T) {
 	}
 }
 
-// An erased user leaves rotated_by NULL; the rotation itself must stay listed.
-func TestListRotationsKeepsRowsOfAnErasedUser(t *testing.T) {
-	h, db := newCredHandler(t)
-	userID := seedTestUser(t, db)
-	wsID := seedTestWorkspace(t, db, userID)
-	seedCredentialEnc(t, db, wsID, userID, "cred-h", "K", "v")
-	now := time.Now().UTC()
-	seedRotationRow(t, h, "r-erased", "cred-h", "", "EXPIRED", userID, now.Add(-2*time.Hour), now.Add(-time.Hour))
-	execOrFatal(t, db, `UPDATE credential_rotations SET rotated_by = NULL WHERE id = 'r-erased'`)
-
-	req := httptest.NewRequest("GET", "/api/v1/credentials/cred-h/rotations", nil)
-	req.SetPathValue("credentialId", "cred-h")
-	rr := httptest.NewRecorder()
-	h.ListRotations(rr, withWorkspaceUser(req, userID, wsID, "OWNER"))
-	var got []rotationResponse
-	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
-		t.Fatal(err)
-	}
-	if rr.Code != http.StatusOK || len(got) != 1 || got[0].ID != "r-erased" || got[0].RotatedBy != "" {
-		t.Fatalf("rotations = %d %+v", rr.Code, got)
-	}
-}
-
 func TestListRotations_EmptyHistory_ReturnsEmptyArray(t *testing.T) {
 	h, db := newCredHandler(t)
 	userID := seedTestUser(t, db)

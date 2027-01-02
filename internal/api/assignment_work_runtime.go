@@ -108,7 +108,6 @@ func bindAssignmentExitObservers(ctx context.Context, req *orchestrator.AgentRun
 			execution.completedAt = at
 		}
 	}
-	req.ObservedEnd = req.CapturedExit // a run has one or the other
 }
 
 // stageAssignmentResult records observations; the dispatcher alone owns the

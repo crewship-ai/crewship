@@ -1,1 +1,0 @@
-- **A crew member's question arrives as a message.** A question one agent asks another no longer becomes part of the answering agent's system instructions; it is the message, marked as another agent's text. The stand-up report that agents read marks questions, answers and escalation reasons the same way.

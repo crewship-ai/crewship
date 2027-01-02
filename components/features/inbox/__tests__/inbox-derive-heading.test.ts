@@ -18,7 +18,6 @@ describe("the decision card heading", () => {
     expect(escalationHeading(esc({ escalation_type: "LINK", link_url: "https://x.test/a" }))).toBe("A link to open")
     expect(escalationHeading(esc({ escalation_type: "CREDENTIAL" }))).toBe("Credential request")
     expect(escalationHeading(esc({ request_type: "access", request_id: "kr-1" }))).toBe("Access request")
-    expect(escalationHeading(esc({ request_type: "execute", request_id: "kr-2" }))).toBe("Command request")
   })
 
   it("reaches the card through decisionMetaFor", () => {

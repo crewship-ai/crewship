@@ -125,10 +125,10 @@ func (h *ProxyHandler) AgentDebug(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var agentName, slug, cliAdapter, status, crewID sql.NullString
+	var agentName, cliAdapter, status, crewID sql.NullString
 	err := h.db.QueryRowContext(r.Context(),
-		"SELECT name, slug, cli_adapter, status, crew_id FROM agents WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL",
-		agentID, workspaceID).Scan(&agentName, &slug, &cliAdapter, &status, &crewID)
+		"SELECT name, cli_adapter, status, crew_id FROM agents WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL",
+		agentID, workspaceID).Scan(&agentName, &cliAdapter, &status, &crewID)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			replyError(w, http.StatusNotFound, "Agent not found")
@@ -176,8 +176,7 @@ func (h *ProxyHandler) AgentDebug(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if crewID.Valid {
-		// The log is stored under the agent's slug, as AgentLogs reads it.
-		path := fmt.Sprintf("/agents/%s/logs?crew_id=%s&limit=50", url.PathEscape(slug.String), url.QueryEscape(crewID.String))
+		path := fmt.Sprintf("/agents/%s/logs?crew_id=%s&offset=0&limit=50", url.PathEscape(agentID), url.QueryEscape(crewID.String))
 		if resp, err := h.ipcGet(r.Context(), path); err == nil {
 			defer resp.Body.Close()
 			var data map[string]interface{}
@@ -213,6 +212,8 @@ func (h *ProxyHandler) AgentLogs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	limitInt, offsetInt := parsePagination(r, 100, 500)
+	offset := strconv.Itoa(offsetInt)
+	limit := strconv.Itoa(limitInt)
 
 	var crewID sql.NullString
 	var slug string
@@ -228,12 +229,7 @@ func (h *ProxyHandler) AgentLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	path := fmt.Sprintf("/agents/%s/logs?crew_id=%s&limit=%d", url.PathEscape(slug), url.QueryEscape(crewID.String), limitInt)
-	// Only a caller that asked for an offset pages from the beginning of the
-	// log; the others get its newest lines.
-	if r.URL.Query().Get("offset") != "" {
-		path += "&offset=" + strconv.Itoa(offsetInt)
-	}
+	path := fmt.Sprintf("/agents/%s/logs?crew_id=%s&offset=%s&limit=%s", url.PathEscape(slug), url.QueryEscape(crewID.String), offset, limit)
 	resp, err := h.ipcGet(r.Context(), path)
 	if err != nil {
 		writeJSON(w, http.StatusOK, []interface{}{})

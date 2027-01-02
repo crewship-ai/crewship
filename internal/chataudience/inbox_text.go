@@ -80,8 +80,8 @@ func keeperNameSQL(table, key, other string) string {
 }
 
 // keeperTitleSQL is the title of a card of the Keeper. The one of a request for
-// a credential, or for a command with one, is made of names and the risk.
-var keeperTitleSQL = `CASE WHEN shown.sender_id='keeper' AND json_extract(` + shownPayload + `,'$.request_type') IN ('access','execute') THEN shown.title
+// a credential has always been made of names and the risk.
+var keeperTitleSQL = `CASE WHEN shown.sender_id='keeper' AND json_extract(` + shownPayload + `,'$.request_type') IS 'access' THEN shown.title
  WHEN shown.sender_id='keeper_behavior' THEN 'Behavior monitor: '||` + keeperNameSQL("agents", "agent_id", "an agent") + `||' on '||
   CASE WHEN json_extract(` + shownPayload + `,'$.tool_name') IN ('` + strings.Join(keeperTools, "','") + `') THEN json_extract(` + shownPayload + `,'$.tool_name') ELSE 'a tool' END||
   CASE WHEN json_extract(` + shownPayload + `,'$.decision') IN ('` + strings.Join(keeperRulings, "','") + `') THEN ' ('||json_extract(` + shownPayload + `,'$.decision')||')' ELSE '' END

@@ -34,11 +34,11 @@ func TestRunCmdRunE_ServerCapacityRejection(t *testing.T) {
 }
 
 func TestBusyRefusal_NamesServerOrAgent(t *testing.T) {
-	label, notice, err := busyRefusal("", true, false)
+	label, notice, err := busyRefusal("", true)
 	if label != "[server full]" || !strings.Contains(notice, "server") || !strings.Contains(err.Error(), "server at capacity") || cli.ExitCodeFor(err) != cli.ExitBusy {
 		t.Fatalf("server full: %q %q %v", label, notice, err)
 	}
-	label, notice, err = busyRefusal("", false, false)
+	label, notice, err = busyRefusal("", false)
 	if label != "[busy]" || notice != "the agent is busy with another run" || !strings.HasPrefix(err.Error(), "agent busy") || cli.ExitCodeFor(err) != cli.ExitBusy {
 		t.Fatalf("agent busy: %q %q %v", label, notice, err)
 	}

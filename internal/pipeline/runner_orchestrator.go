@@ -527,9 +527,6 @@ func (r *OrchestratorRunner) RunStep(ctx context.Context, req AgentStepRequest) 
 	capability, endArtifactRun := recordRoutineArtifactRun(ctx, r.db, r.logger, r.journalE, req, info.CrewID, agentID, childRunID, time.Duration(runReq.TimeoutSecs)*time.Second)
 	defer endArtifactRun()
 	runReq = runReq.WithArtifactRun(capability)
-	var capturedAt, observedAt string
-	runReq.CapturedExit = func(at string) { capturedAt = at }
-	runReq.ObservedEnd = func(at string) { observedAt = at }
 	runErr := r.stillAgreed(ctx, req, info)
 	if runErr == nil {
 		runErr = r.orch.RunAgent(ctx, runReq, finalHandler)
@@ -538,7 +535,7 @@ func (r *OrchestratorRunner) RunStep(ctx context.Context, req AgentStepRequest) 
 		}
 	}
 	recorder.Finish()
-	if terminalErr := r.recordChildTerminal(ctx, childRunID, runErr, capturedAt, observedAt); terminalErr != nil && runErr == nil {
+	if terminalErr := r.recordChildTerminal(ctx, childRunID, runErr); terminalErr != nil && runErr == nil {
 		runErr = fmt.Errorf("record routine child terminal: %w", terminalErr)
 	}
 	// Surface volume-bounding so operators can tell a sparse trace from a
@@ -790,7 +787,7 @@ func (r *OrchestratorRunner) resolveAgentID(ctx context.Context, workspaceID, cr
 }
 
 // Unconfirmed detached execution remains admitted for its reconciliation owner.
-func (r *OrchestratorRunner) recordChildTerminal(ctx context.Context, runID string, runErr error, capturedAt, observedAt string) error {
+func (r *OrchestratorRunner) recordChildTerminal(ctx context.Context, runID string, runErr error) error {
 	// The recovery of protected output writes the end of a run that it still has to
 	// settle. A failure written here would contradict the result it finds.
 	if errors.Is(runErr, orchestrator.ErrDetachedStillRunning) || errors.Is(runErr, orchestrator.ErrHostCaptureUnconfirmed) {
@@ -808,5 +805,5 @@ func (r *OrchestratorRunner) recordChildTerminal(ctx context.Context, runID stri
 		message := runErr.Error()
 		reason = &message
 	}
-	return chatbridge.UpdateEndedRun(terminalCtx, r.resolver, runID, status, nil, reason, nil, capturedAt, observedAt)
+	return r.resolver.UpdateRun(terminalCtx, runID, status, nil, reason, nil)
 }

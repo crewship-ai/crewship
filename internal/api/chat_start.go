@@ -355,12 +355,7 @@ func (h *ChatStartHandler) Start(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusAccepted, out)
 	case errors.Is(err, ws.ErrServerCapacity):
 		// The agent is free but the server or its crew has no run place.
-		body := map[string]any{"error": "The server has no free place to run agents right now. Try again in a moment.", "chat_id": chatID, "code": ws.ServerCapacityCode}
-		if errors.Is(err, ws.ErrCrewCapacity) {
-			body["error"] = "This crew already runs as many agents as it can at once. Try again when one of them finishes, or ask an admin to raise the crew's memory or agent limit."
-			body[ws.CapacityScopeKey] = ws.CapacityScopeCrew
-		}
-		writeJSON(w, http.StatusTooManyRequests, body)
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "The server has no free place to run agents right now. Try again in a moment.", "chat_id": chatID, "code": ws.ServerCapacityCode})
 	case errors.Is(err, ws.ErrAgentBusy), errors.Is(err, ws.ErrRunInProgress):
 		notice := "The agent is busy with another run right now. Try again in a moment."
 		// A work item parked for reconciliation holds the agent: trying again

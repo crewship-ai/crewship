@@ -638,8 +638,6 @@ func (s *Server) replyFileOpError(w http.ResponseWriter, op, key string, err err
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "name_taken", "detail": "Something with this name already exists there."})
 	case errors.Is(err, errNotFoundOp), errors.Is(err, fs.ErrNotExist):
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
-	case diskFull(err):
-		writeJSON(w, http.StatusInsufficientStorage, map[string]string{"error": "There is no free space left on the server's disk. The original is unchanged."})
 	case errors.Is(err, errCrewContainerUnavailable), errors.Is(err, errCrewNotFound):
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "The crew's runtime could not be started to change its files. Try again in a moment."})
 	default:

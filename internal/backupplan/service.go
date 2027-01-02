@@ -457,8 +457,6 @@ func (s *Service) dispatch(ctx context.Context) {
 			} else if busy {
 				s.handleBusy(ctx, r, plan, detail, now)
 				continue
-			} else if detail != "" {
-				setWaitPhase(r, now, "done", detail)
 			}
 		}
 		res, err := s.DB.ExecContext(ctx, `UPDATE backup_runs SET phase = ?, next_attempt_at = NULL
@@ -1179,9 +1177,8 @@ func (s *Service) defaultRecipients(ctx context.Context, p *Plan) ([]string, err
 
 // ─── Busy ───────────────────────────────────────────────────────────────────
 
-// DBBusy counts agents that are working (backup.WorkingAgents, the same test
-// CreateBackup's idle guard applies) and routine runs in progress. When nothing
-// is busy, the detail names agents whose status says working without a run.
+// DBBusy counts agents that are running (status running or busy, the same
+// test CreateBackup's idle guard applies) and routine runs in progress.
 type DBBusy struct{ DB *sql.DB }
 
 func (b DBBusy) Busy(ctx context.Context, ids []string) (bool, string, error) {
@@ -1192,13 +1189,9 @@ func (b DBBusy) Busy(ctx context.Context, ids []string) (bool, string, error) {
 			args = append(args, id)
 		}
 	}
-	working, stale, err := backup.WorkingAgents(ctx, b.DB)
-	if err != nil {
-		return false, "", err
-	}
-	var agents, left int
-	if err := b.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(`+working+`),0), COALESCE(SUM(`+stale+`),0)
-		FROM agents a JOIN crews c ON c.id = a.crew_id WHERE 1=1`+filter, args...).Scan(&agents, &left); err != nil {
+	var agents int
+	if err := b.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM agents a JOIN crews c ON c.id = a.crew_id
+		WHERE a.status IN ('running','busy')`+filter, args...).Scan(&agents); err != nil {
 		return false, "", err
 	}
 	runFilter := strings.ReplaceAll(filter, "c.workspace_id", "workspace_id")
@@ -1207,7 +1200,7 @@ func (b DBBusy) Busy(ctx context.Context, ids []string) (bool, string, error) {
 	// Legacy schemas have no routine runs. Distinguish that absence through
 	// sql.ErrNoRows, rather than matching the driver's error message. Views
 	// count as relations too: failures reading them must not imply idle.
-	err = b.DB.QueryRowContext(ctx, `SELECT 1 FROM sqlite_schema WHERE name = 'pipeline_runs' COLLATE NOCASE AND type IN ('table', 'view')`).Scan(&runRelation)
+	err := b.DB.QueryRowContext(ctx, `SELECT 1 FROM sqlite_schema WHERE name = 'pipeline_runs' COLLATE NOCASE AND type IN ('table', 'view')`).Scan(&runRelation)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, "", err
 	}
@@ -1217,9 +1210,6 @@ func (b DBBusy) Busy(ctx context.Context, ids []string) (bool, string, error) {
 		}
 	}
 	if agents == 0 && runs == 0 {
-		if left > 0 {
-			return false, fmt.Sprintf("not waited for: %d agent(s) marked as working without a run in progress", left), nil
-		}
 		return false, "", nil
 	}
 	var parts []string

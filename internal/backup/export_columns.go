@@ -129,7 +129,7 @@ var exportColumnNames = map[string]string{
 	"artifact_versions":                "workspace_id page_id version manifest_json message actor created_at restored_from",
 	"assignments": `id workspace_id chat_id assigned_by_id assigned_to_id task status started_at finished_at result_summary error_message group_id created_at queued_at
 		running_at depth parent_assignment_id chain_origin parent_run_id mission_id cancel_requested_at cancel_reason author_agent_id created_by_user_id
-		lead_planning queued_reason session_id request_run_id request_key request_hash lease_owner lease_expires_at context_pack_compaction context_pack_tokens outcome exec_id exec_container_id
+		lead_planning queued_reason session_id lease_owner lease_expires_at context_pack_compaction context_pack_tokens outcome exec_id exec_container_id
 		hard_stop_at hard_stop_result issue_brief_revision issue_execution_id chat_origin_id work_projected_at work_projection_attempted_at
 		work_inbox_projected_at`,
 	"attachments": `id workspace_id owner_type mission_id comment_id chat_id filename content_type size_bytes sha256 storage_key uploaded_by_user_id uploaded_by_agent_id

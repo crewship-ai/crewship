@@ -64,7 +64,7 @@ func TestPrivateExecTerminalCodeRejectsCancellationAfterTheObserverGuard(t *test
 		t.Fatal("observer ended before the guard")
 	}
 	stop(ws.ErrExplicitStopRequested)
-	if _, err := o.privateExecTerminalCode(ctx, nil, "agent-exec", covQuietLogger()); !errors.Is(err, ErrPrivateRunUnqualified) || attempts != 1 {
+	if _, err := o.privateExecTerminalCode(ctx, "agent-exec", covQuietLogger()); !errors.Is(err, ErrPrivateRunUnqualified) || attempts != 1 {
 		t.Fatalf("cancelled inspection supplied terminal proof: err=%v attempts=%d", err, attempts)
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -704,7 +703,6 @@ func (rt *WebhookRuntime) FlushRunOutcomes(ctx context.Context) error {
 			continue
 		}
 		err = rt.h.resolver.UpdateRun(ctx, id, p.Status, p.Result.ExitCode, p.Result.ErrorMessage, p.Result.Metadata)
-		updateErr := err
 		if err == nil {
 			err = store.MarkRunProjected(ctx, id, p.Status)
 		} else if recorded, lookErr := recordedRunEnd(ctx, rt.h.db, id, p.Status); lookErr == nil && recorded != "" {
@@ -716,7 +714,7 @@ func (rt *WebhookRuntime) FlushRunOutcomes(ctx context.Context) error {
 					level = slog.LevelError // a result the history does not show
 				}
 				rt.h.logger.Log(ctx, level, "run history and work outcome disagree; both are kept as recorded",
-					"run_id", id, "history", recorded, "work", p.Status, "error", updateErr)
+					"run_id", id, "history", recorded, "work", p.Status)
 			}
 		}
 		if err != nil {
@@ -729,28 +727,23 @@ func (rt *WebhookRuntime) FlushRunOutcomes(ctx context.Context) error {
 // recordedRunEnd returns the end the history recorded for runID when it is not
 // status, and "" when there is none or one of them agrees.
 func recordedRunEnd(ctx context.Context, db *sql.DB, runID, status string) (string, error) {
-	ends, err := recordedRunEnds(ctx, db, runID)
-	if err != nil || len(ends) == 0 || slices.Contains(ends, status) {
+	rows, err := db.QueryContext(ctx, `SELECT entry_type FROM journal_entries
+ WHERE trace_id=? AND entry_type IN ('run.completed','run.failed','run.cancelled','run.timeout')`, runID)
+	if err != nil {
 		return "", err
 	}
-	return ends[0], nil
-}
-
-// recordedRunEnds returns every end the history recorded for runID, oldest first.
-func recordedRunEnds(ctx context.Context, db *sql.DB, runID string) ([]string, error) {
-	rows, err := db.QueryContext(ctx, `SELECT entry_type FROM journal_entries
- WHERE trace_id=? AND entry_type IN ('run.completed','run.failed','run.cancelled','run.timeout') ORDER BY ts, id`, runID)
-	if err != nil {
-		return nil, err
-	}
 	defer rows.Close()
-	var ends []string
+	other := ""
 	for rows.Next() {
 		var entry string
 		if err := rows.Scan(&entry); err != nil {
-			return nil, err
+			return "", err
 		}
-		ends = append(ends, strings.ToUpper(strings.TrimPrefix(entry, "run.")))
+		recorded := strings.ToUpper(strings.TrimPrefix(entry, "run."))
+		if recorded == status {
+			return "", nil
+		}
+		other = recorded
 	}
-	return ends, rows.Err()
+	return other, rows.Err()
 }

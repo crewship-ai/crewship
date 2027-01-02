@@ -571,8 +571,7 @@ export function KindActions({
       // the model alone, and the human had nowhere to say yes.
       const keeperRequestID =
         typeof item.payload?.request_id === "string" ? (item.payload.request_id as string) : ""
-      const keeperCommand = item.payload?.request_type === "execute"
-      if ((item.payload?.request_type === "access" || keeperCommand) && keeperRequestID) {
+      if (item.payload?.request_type === "access" && keeperRequestID) {
         const resolveKeeper = (action: "approve" | "reject") =>
           wrap(action, async () => {
             // apiFetch REJECTS on a transport failure rather than resolving with
@@ -620,19 +619,13 @@ export function KindActions({
               toast.error(detail)
               return
             }
-            toast.success(`${keeperCommand ? "Command" : "Credential"} ${action === "approve" ? "approved" : "denied"}`)
+            toast.success(action === "approve" ? "Credential approved" : "Credential denied")
             await onRefresh(action === "approve" ? "approved" : "denied")
           })
 
         return (
           <div className={DOCK_ROW}>
             {refusalNote}
-            {keeperCommand && (
-              <p id="keeper-command-hidden" className="basis-full text-body text-muted-foreground">
-                The command is not shown here, because it may quote a private chat. Ask the person who works with this agent what it
-                runs before you approve.
-              </p>
-            )}
             <Button
               size="sm"
               variant="outline"
@@ -644,7 +637,7 @@ export function KindActions({
             <Button
               size="sm"
               disabled={disabled || busy !== null || approveBlocked}
-              aria-describedby={[approveReasonId, keeperCommand && "keeper-command-hidden"].filter(Boolean).join(" ") || undefined}
+              aria-describedby={approveReasonId}
               onClick={() => void resolveKeeper("approve")}
             >
               {busy === "approve" ? "Approving…" : "Approve"}

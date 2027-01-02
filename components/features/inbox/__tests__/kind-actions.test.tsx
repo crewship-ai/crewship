@@ -508,7 +508,6 @@ describe("keeper credential escalations", () => {
 
   it("posts the verdict to the keeper resolve route", async () => {
     mount(keeperItem())
-    expect(screen.queryByText(/The command is not shown/)).toBeNull()
     fireEvent.click(screen.getByRole("button", { name: /Approve/ }))
 
     await waitFor(() => {
@@ -517,23 +516,6 @@ describe("keeper credential escalations", () => {
     })
     await waitFor(() => expect(onRefresh).toHaveBeenCalled())
   })
-
-  it.each([[/Approve/, "ALLOW", "Command approved"], [/Deny/, "DENY", "Command denied"]])(
-    "decides a request to run a command (%s)",
-    async (name, decision, said) => {
-      mount(item({ kind: "escalation", payload: { request_type: "execute", request_id: "kr_2" } }))
-      // Nobody may approve a command without being told that it is not shown.
-      const hidden = /^The command is not shown here, because it may quote a private chat\. Ask the person/
-      expect(screen.getByText(hidden)).toBeVisible()
-      expect(screen.getByRole("button", { name: /Approve/ })).toHaveAccessibleDescription(hidden)
-      fireEvent.click(screen.getByRole("button", { name }))
-
-      await waitFor(() => expect(onRefresh).toHaveBeenCalled())
-      expect(apiFetch.mock.calls[0][0]).toContain("/api/v1/admin/keeper/requests/kr_2/resolve")
-      expect(JSON.parse(apiFetch.mock.calls[0][1].body).decision).toBe(decision)
-      expect(toastSuccess).toHaveBeenCalledWith(said)
-    },
-  )
 
   it("sends DENY, not a bare rejection, when the operator refuses", async () => {
     mount(keeperItem())

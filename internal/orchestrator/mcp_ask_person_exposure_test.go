@@ -38,15 +38,14 @@ func TestAskPersonReachesClaudeCodexAndOpenCode(t *testing.T) {
 		assertConfig(t, "codex", combined)
 	})
 	t.Run("opencode", func(t *testing.T) {
-		request := request
-		request.CLIAdapter = "OPENCODE"
-		_, files := prepareOpenCodeMCP(t, request)
-		combined := ""
-		for _, body := range files {
-			combined += body + "\n"
+		capture := &captureContainer{}
+		if err := (opencodeAdapter{}).WriteMCPConfig(t.Context(), capture, "synthetic-container", request, "/output/scout", slog.Default()); err != nil {
+			t.Fatal(err)
 		}
-		// The configuration names files; the token is in one of them.
-		combined = strings.ReplaceAll(combined, "agent-run-token", "CREWSHIP_AGENT_TOKEN")
+		combined := ""
+		for _, call := range capture.calls {
+			combined += call.body
+		}
 		assertConfig(t, "opencode", combined)
 	})
 	t.Run("claude", func(t *testing.T) {

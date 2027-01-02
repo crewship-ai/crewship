@@ -122,7 +122,6 @@ func TestIssuesMCPRealHostCreatesReplaysAndRespectsRevocation(t *testing.T) {
 	if shown.IsError {
 		t.Fatalf("show %+v", shown)
 	}
-	checkTaskHandoff(t, db, call)
 	validator, err := auth.NewJWTValidator(hostAuthorityJWTSecret)
 	if err != nil {
 		t.Fatal(err)

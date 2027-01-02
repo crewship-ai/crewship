@@ -55,10 +55,6 @@ type AgentRunRequest struct {
 	// CapturedExit is called only with a validated protected capture timestamp.
 	// It is not populated from model output and never grants terminal authority.
 	CapturedExit func(completedAt string)
-	// ObservedEnd is called once with the time RunAgent saw the process gone,
-	// for a run without a protected capture. Without it the run's history ends
-	// at its start.
-	ObservedEnd func(endedAt string)
 
 	// ObservedTerminalAfterStop reports that a cancelled observer raced a
 	// non-signal terminal exit. Callers may settle the actual outcome under a
@@ -187,9 +183,6 @@ type AgentRunRequest struct {
 	// peer-reuse decision have been applied. Adapter command builders use it to
 	// emit provider-specific routing only when the loopback proxy really exists.
 	sidecarActive bool
-	// runEnv is the environment the run receives, set by the preflight before it
-	// writes the MCP configuration.
-	runEnv []string
 	// runtimeNetworkKnown records policy from the retained container reservation.
 	// Request fields alone cannot grant Codex shell network access.
 	runtimeNetworkKnown bool
@@ -770,8 +763,8 @@ type Orchestrator struct {
 	// detachedWaitBudget and detachedPollInterval parameterise the
 	// detached-exec monitoring loop in RunAgent (see
 	// SetDetachedExecMonitoring). A stream that ends while ExecInspect still
-	// reports the exec alive is monitored until the run's own time limit, or for
-	// up to the budget when one is set.
+	// reports the exec alive is monitored for up to the budget before
+	// RunAgent returns ErrDetachedStillRunning.
 	detachedWaitBudget   time.Duration
 	detachedPollInterval time.Duration
 	// tmuxProbePaths overrides the pane identity file and process-table root
@@ -823,7 +816,6 @@ type Orchestrator struct {
 	// zero-value Orchestrators (tests) work.
 	secretsHoldsMu  sync.Mutex
 	secretsHolds    map[string]int
-	runHomeSweep    runHomeSweep // run_home_sweep.go
 	secretsKeyLocks map[string]*sync.Mutex
 
 	// tmuxCache memoizes whether each container has tmux installed. Avoids a
@@ -1691,6 +1683,7 @@ func New(
 		skillInvocationSem:   make(chan struct{}, skillInvocationSemCap),
 		runSem:               make(chan struct{}, runSemCap),
 		runSemCap:            runSemCap,
+		detachedWaitBudget:   defaultDetachedWaitBudget,
 		protectedStopWait:    preflightExecTimeout,
 		detachedPollInterval: defaultDetachedPollInterval,
 		detached:             map[string]*detachedHold{},
@@ -1703,19 +1696,22 @@ func New(
 	return orch
 }
 
-// Defaults for the detached-exec monitoring loop in RunAgent. The run's own
-// time limit bounds the wait past a stream that ended while the exec lives on;
-// this budget applies only where no limit does.
+// Defaults for the detached-exec monitoring loop in RunAgent. The budget only
+// bounds how long RunAgent stays synchronous past a stream that ended while
+// the exec lives on; the exec's own timeout is expected to terminate it first.
+// Tests shrink both through the exported setters.
 const (
 	defaultDetachedWaitBudget   = 30 * time.Minute
 	defaultDetachedPollInterval = 2 * time.Second
 )
 
 // SetDetachedExecMonitoring configures the detached-exec monitoring loop.
-// A zero budget waits for the run's own time limit, a zero poll restores the
-// default. Exposed for tests; production keeps the
+// Zero values restore the defaults. Exposed for tests; production keeps the
 // defaults.
 func (o *Orchestrator) SetDetachedExecMonitoring(budget, poll time.Duration) {
+	if budget <= 0 {
+		budget = defaultDetachedWaitBudget
+	}
 	if poll <= 0 {
 		poll = defaultDetachedPollInterval
 	}

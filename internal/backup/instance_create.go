@@ -292,7 +292,7 @@ func (o *InstanceOptions) validate() error {
 var ErrEncryptionRequired = errors.New("backup: encryption required")
 
 // InstanceBusy is the drain probe: in-process agent runs holding a workspace
-// guard, agents with an open run (see WorkingAgents), durable work that has
+// guard, agents the database says are running, durable work that has
 // started (claimed work items are 'starting' from the claim), and routine
 // runs whose row says running. Routine runs and mission dispatches started
 // in this process are also counted from their admission — before their row
@@ -306,12 +306,8 @@ func InstanceBusy(db *sql.DB) quiesce.BusyFunc {
 			total += n
 			parts = append(parts, fmt.Sprintf("%d agent run(s) in this process", n))
 		}
-		working, _, err := WorkingAgents(ctx, db)
-		if err != nil {
-			return 0, "", fmt.Errorf("backup: busy probe: %w", err)
-		}
 		for _, q := range []struct{ what, sql string }{
-			{"agent(s) running", `SELECT COUNT(*) FROM agents a WHERE ` + working + ` AND a.deleted_at IS NULL`},
+			{"agent(s) running", `SELECT COUNT(*) FROM agents WHERE status IN ('running','busy') AND deleted_at IS NULL`},
 			{"work item(s) started", `SELECT COUNT(*) FROM work_items WHERE state IN ('starting','running')`},
 			{"routine run(s) running", `SELECT COUNT(*) FROM pipeline_runs WHERE status = 'running'`},
 		} {
@@ -1075,12 +1071,6 @@ func copyTreeNoting(ctx context.Context, src, dst string, skip []string, sc *sta
 		}
 		if err := ctx.Err(); err != nil {
 			return err
-		}
-		if store == StoreOutput && p != srcAbs && safepath.IsUnfinishedSave(d.Name()) {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
 		}
 		if d.IsDir() {
 			for _, s := range skip {

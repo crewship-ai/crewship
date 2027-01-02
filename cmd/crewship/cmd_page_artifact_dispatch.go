@@ -186,9 +186,6 @@ func artifactAwaitEcho(ws *cli.WSClient, submission string) error {
 			}
 			return fmt.Errorf("ws read: %w", err)
 		}
-		if refused, ok := sendRefused(msg); ok {
-			return refused
-		}
 		if reason, ok := cli.CloseReason(msg); ok {
 			closeReason = reason
 			continue
@@ -199,7 +196,7 @@ func artifactAwaitEcho(ws *cli.WSClient, submission string) error {
 		}
 		switch event.Type {
 		case wsproto.AgentBusyEventType:
-			_, _, err := busyRefusal(sanitizeTerminal(event.Content), isServerCapacity(event.Metadata), isCrewCapacity(event.Metadata))
+			_, _, err := busyRefusal(sanitizeTerminal(event.Content), isServerCapacity(event.Metadata))
 			return err
 		case "error":
 			return fmt.Errorf("task message refused: %s", sanitizeTerminal(event.Content))

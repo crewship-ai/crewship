@@ -417,7 +417,7 @@ scripting; the default is a human-readable table.
 | `tool_result` | stderr, `[result] …` | `--verbose` only |
 | `status` | stderr, `[status] …` | unless `--quiet` |
 | `error` | stderr, `[error] …`; exit non-zero | always |
-| `agent_busy` | stderr, `[busy] …` (or `[server full] …` when `metadata.code` is `server_capacity`, `[crew full] …` when `metadata.capacity_scope` is also `crew`); exit `9` | always |
+| `agent_busy` | stderr, `[busy] …` (or `[server full] …` when `metadata.code` is `server_capacity`); exit `9` | always |
 | `crew_provisioning` | stderr, `[building] …`; keeps waiting | unless `--quiet` |
 | `result` | stderr, `[summary] $0.0123 · 1200 in / 340 out tokens · 2 turns` | unless `--quiet` |
 | `user_message` | stderr, `[form delivered]` when it confirms an `--ask-form` submission; otherwise not shown | unless `--quiet` |
@@ -431,14 +431,8 @@ that frame ends the exchange. `run` reports it and exits non-zero rather than
 waiting, so retry once the live run finishes. When the agent was free but the
 server had no run place left (`max_concurrent_runs` or the crew limit), the
 same frame carries `metadata.code: server_capacity`; `run` prints
-`[server full]` and exits `9` as well. When only the crew is full, because it
-already runs as many agents as it can at once, `metadata.capacity_scope` is
-`crew` and `run` prints `[crew full]`: wait for one of its agents, or raise the
-crew's memory or agent limit. With `--queue-if-busy` the message is queued in all these cases.
-
-A send with `--chat` to a chat that is still answering you is refused too. `run`
-says that the message was not sent, exits `9` and never prints the answer to the
-previous message. Add `--queue-if-busy` to run the message next.
+`[server full]` and exits `9` as well. With `--queue-if-busy` the message is
+queued in both cases.
 
 When the crew's environment image has to be built first — a new crew, or a
 cache image that was removed — the send gets `crew_provisioning` followed by a

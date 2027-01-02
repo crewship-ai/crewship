@@ -27,7 +27,6 @@ import (
 	"github.com/crewship-ai/crewship/internal/credhostgate"
 	"github.com/crewship-ai/crewship/internal/credname"
 	"github.com/crewship-ai/crewship/internal/encryption"
-	"github.com/crewship-ai/crewship/internal/inbox"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/keeper"
 	"github.com/crewship-ai/crewship/internal/keeper/gatekeeper"
@@ -682,10 +681,6 @@ func (h *KeeperHandler) HandleExecute(w http.ResponseWriter, r *http.Request) {
 		}
 		h.emitExecuteDecision(r.Context(), body, reqID, agentName, credName, gkResp.Decision, gkResp.RiskScore, secLevel, nil, approvedVia, journal.ActorType(decidedActorType), decidedActorID, read)
 
-		if gkResp.Decision == string(keeper.DecisionEscalate) {
-			h.askPersonAboutCommand(r.Context(), body, reqID, agentName, credName, secLevel, gkResp.RiskScore)
-		}
-
 		h.logger.Info("keeper execute: denied",
 			"request_id", reqID, "agent", agentName, "credential", credName, "decision", gkResp.Decision)
 		if h.broadcaster != nil {
@@ -1175,40 +1170,3 @@ func (h *KeeperHandler) emitExecuteDecision(
 
 // GetRequest handles GET /api/v1/internal/keeper/request/{requestId}.
 // Returns the status and decision of a previously submitted keeper request.
-
-// askPersonAboutCommand puts the card of an escalated command in the Inbox: the
-// agent waits for a person, and HandleResolve settles the card together with the
-// request. It is for the roles that may decide, like the card of a request for a
-// credential; TestInboxTargetRoleMatchesDecider reads the role from here.
-//
-// The command, the intent and the judge's reason can repeat a chat or a secret.
-// They stay in keeper_requests and the card does not store them.
-func (h *KeeperHandler) askPersonAboutCommand(ctx context.Context, body keeperExecuteBody, reqID, agentName, credName string, secLevel, risk int) {
-	gov := governance.Resolve(ctx, h.db, h.logger, body.WorkspaceID)
-	err := inbox.Insert(ctx, h.db, h.logger, inbox.Item{
-		WorkspaceID:  body.WorkspaceID,
-		Kind:         inbox.KindEscalation,
-		SourceID:     reqID,
-		TargetUserID: gov.SecurityContactUserID,
-		TargetRole:   "ADMIN",
-		Title:        fmt.Sprintf("Keeper escalation: %s wants to run a command with %s (risk %d)", agentName, credName, risk),
-		SenderType:   "system",
-		SenderID:     "keeper",
-		SenderName:   "Keeper",
-		Priority:     "high",
-		Blocking:     true,
-		Payload: map[string]interface{}{
-			"request_id":      reqID,
-			"request_type":    string(keeper.RequestTypeExecute),
-			"agent_id":        body.RequestingAgentID,
-			"agent_name":      agentName,
-			"credential_id":   body.CredentialID,
-			"credential_name": credName,
-			"security_level":  secLevel,
-			"risk_score":      risk,
-		},
-	})
-	if err == nil && h.broadcaster != nil {
-		h.broadcaster.BroadcastInboxUpdated(body.WorkspaceID, "keeper")
-	}
-}

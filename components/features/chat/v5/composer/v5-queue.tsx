@@ -50,10 +50,6 @@ function stateLabel(item: ChatQueueItem): string {
 /** The server's `held_reason` for a missing model credential. */
 export const HELD_MODEL_CREDENTIAL = "model_credential_missing"
 
-/** The server's `held_reason` while the agent is free but its crew or the server is full. */
-export const HELD_CREW_CAPACITY = "crew_capacity"
-export const HELD_SERVER_CAPACITY = "server_capacity"
-
 /**
  * The queue's one-line status. A `queued` item starts on its own, so only a
  * paused queue asks for "Send now". A Stop, a failed run, or a server restart
@@ -69,12 +65,6 @@ export function queueStatusText(state: Pick<ChatQueueState, "paused" | "heldReas
   if (state.paused) return "Paused: these wait until you send one now."
   if (state.heldReason === HELD_MODEL_CREDENTIAL) {
     return "Waiting for a model credential: these start on their own once one is added, in this order."
-  }
-  if (state.heldReason === HELD_CREW_CAPACITY) {
-    return "Waiting for a free place in the crew: it already runs as many agents as it can at once. These start on their own, in this order."
-  }
-  if (state.heldReason === HELD_SERVER_CAPACITY) {
-    return "Waiting for a free place on the server. These start on their own, in this order."
   }
   if (state.heldReason) return `Waiting for ${who}: these start on their own once ${who} can run, in this order.`
   if (held) return `Runs once ${who} can run, in this order.`

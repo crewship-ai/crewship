@@ -12,8 +12,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"os/user"
-	"path/filepath"
 	goruntime "runtime"
 	"strings"
 
@@ -33,16 +31,7 @@ const (
 	RuntimeInstalledNotRunning
 	// RuntimeMissing — no live runtime and no installed runtime found.
 	RuntimeMissing
-	// RuntimeAccessDenied — a runtime's socket is there, but this user may not
-	// open it. Typical for a package install where Docker came later: the
-	// service account is not in the docker group.
-	RuntimeAccessDenied
 )
-
-// ServiceDockerAccess lets the packaged service use a Docker installed after
-// the package. Crewship only prints it: membership in the docker group is as
-// much as root on the host, so a person grants it.
-const ServiceDockerAccess = "sudo usermod -aG docker crewship && sudo systemctl restart crewship"
 
 // InstalledRuntime is a container runtime found on the host that did not
 // answer a live probe — installed, but (apparently) not running.
@@ -55,8 +44,6 @@ type InstalledRuntime struct {
 type Result struct {
 	Status    RuntimeStatus
 	Installed []InstalledRuntime // populated when Status == RuntimeInstalledNotRunning
-	Socket    string             // populated when Status == RuntimeAccessDenied
-	User      string             // who was denied; "" when unknown
 }
 
 // Check probes for a live container runtime; when none answers it scans the
@@ -69,33 +56,10 @@ func Check(ctx context.Context) Result {
 	if _, err := apple.Detect(ctx); err == nil {
 		return Result{Status: RuntimeRunning}
 	}
-	if socket := docker.DeniedSocket(ctx); socket != "" {
-		return Result{Status: RuntimeAccessDenied, Socket: socket, User: currentUser()}
-	}
 	if installed := Installed(); len(installed) > 0 {
 		return Result{Status: RuntimeInstalledNotRunning, Installed: installed}
 	}
 	return Result{Status: RuntimeMissing}
-}
-
-func currentUser() string {
-	u, err := user.Current()
-	if err != nil {
-		return ""
-	}
-	return u.Username
-}
-
-// AccessHint is what gives the named user access to the socket.
-func AccessHint(socket, username string) string {
-	switch {
-	case filepath.Base(socket) != "docker.sock":
-		return "give this user access to " + socket
-	case username == "crewship":
-		return ServiceDockerAccess
-	default:
-		return "sudo usermod -aG docker $USER   # then log out and back in"
-	}
 }
 
 // Installed scans PATH and well-known install locations for container
@@ -223,17 +187,6 @@ func Guidance(goos string, r Result) string {
 			fmt.Fprintf(&b, "  %-16s %s\n", rt.Name+":", rt.StartHint)
 		}
 		b.WriteString("\nThen run 'crewship start' again.\n\n")
-		b.WriteString(guidanceFooter)
-		return b.String()
-	case RuntimeAccessDenied:
-		var b strings.Builder
-		b.WriteString("Crewship needs a container runtime to run AI agents.\n")
-		who := "this user"
-		if r.User != "" {
-			who = fmt.Sprintf("the user %q", r.User)
-		}
-		fmt.Fprintf(&b, "A runtime is installed, but %s may not open its socket %s.\n", who, r.Socket)
-		fmt.Fprintf(&b, "Give it access:\n\n  %s\n\n", AccessHint(r.Socket, r.User))
 		b.WriteString(guidanceFooter)
 		return b.String()
 	default:

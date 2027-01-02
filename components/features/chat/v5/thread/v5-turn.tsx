@@ -39,7 +39,7 @@ import { V5EditBox, V5EditButton } from "./v5-user-edit"
 import { useRunningAppPublish } from "../../artifact-context/projects/app-activity"
 import { useCraftAgentVersions, useOpenChangedDocument, useRunningCraftCall } from "../../artifact-context/craft/use-craft-agent-versions"
 import { noteLiveRun } from "./live-runs"
-import { ANSWER_READY_LABEL, activityRows, answerReady, createdFilePath, endOfTurnMeta, isInterruptedTurn, isStoppedTurn, liveStatusLabel, replyText, reportedTokens } from "./v5-turn-model"
+import { activityRows, createdFilePath, endOfTurnMeta, isInterruptedTurn, isStoppedTurn, liveStatusLabel, replyText, reportedTokens } from "./v5-turn-model"
 import { V5StoppedLabel, V5InterruptedBlock } from "../states/v5-run-states"
 import type { RunStateView } from "@/hooks/use-run-state"
 import { latestPlanPartId, renderV5Card, V5TurnCards, type V5CardContext } from "../cards"
@@ -224,20 +224,6 @@ function ErrorLine({ part }: { part: TurnPart }) {
   )
 }
 
-/** How long a finished answer may take to end normally before the line says what it waits for. */
-const ANSWER_READY_AFTER_MS = 3000
-
-/** Whether the answer has stood finished, and unchanged, for a moment while the run goes on. */
-function useWaitsInBackground(ready: boolean, answer: string): boolean {
-  const [shownFor, setShownFor] = useState<string | null>(null)
-  useEffect(() => {
-    if (!ready) { setShownFor(null); return }
-    const timer = setTimeout(() => setShownFor(answer), ANSWER_READY_AFTER_MS)
-    return () => clearTimeout(timer)
-  }, [ready, answer])
-  return ready && shownFor === answer
-}
-
 function AssistantTurn(props: V5TurnProps) {
   const { turn, isLast, agentId, agentName, chatId, workspaceId, onCopy, onAnswerAgain, stopping = false } = props
   const runView = isLast ? props.runView : undefined
@@ -337,7 +323,6 @@ function AssistantTurn(props: V5TurnProps) {
   // A run that failed before any answer (a live error, V7): Answer again is the way on.
   const failedOnly = !streaming && !finished && parts.some((p) => p.type === "error")
   const working = streaming && isLast
-  const waitsInBackground = useWaitsInBackground(working && answerReady({ parts, isStreaming: streaming }), text)
   const createdFile = !streaming && props.onFileClick ? createdFilePath({ parts }) : null
   const createdFileButton = createdFile && (
     <button type="button" onClick={() => props.onFileClick?.(createdFile)}
@@ -358,7 +343,7 @@ function AssistantTurn(props: V5TurnProps) {
         ? <V5RunFiles agentId={agentId} workspaceId={workspaceId} chatId={chatId} runId={turn.runId} onOpenDocument={props.onOpenDocument} onPreview={props.onFileClick} fallback={createdFileButton} />
         : createdFileButton}
       {cardCtx && props.exchangeEnd && <V5TurnCards runId={turn.runId} triggerMessageId={props.triggerMessageId} ctx={cardCtx} />}
-      {working && <V5Working label={props.workingLabel ?? (waitsInBackground ? ANSWER_READY_LABEL : liveStatusLabel({ parts, isStreaming: true }))} startedAt={turn.timestamp} tokens={reportedTokens({ parts, metadata: turn.metadata })} stopping={stopping || !!turn.cancelRequested} clock={props.workingSince} />}
+      {working && <V5Working label={props.workingLabel ?? liveStatusLabel({ parts, isStreaming: true })} startedAt={turn.timestamp} tokens={reportedTokens({ parts, metadata: turn.metadata })} stopping={stopping || !!turn.cancelRequested} clock={props.workingSince} />}
       {stopped && <V5StoppedLabel />}
       {interrupted && <V5InterruptedBlock agentName={agentName} partialSaved={partialSaved} onContinue={onContinue} cause={runView?.kind === "interrupted" ? runView.cause : undefined} at={runView?.kind === "interrupted" ? runView.at : undefined} />}
       {failedOnly && isLast && onAnswerAgain && (

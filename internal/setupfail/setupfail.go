@@ -45,7 +45,6 @@ const (
 	Builder    Kind = "builder"
 	NoImage    Kind = "no_image"
 	Engine     Kind = "engine"
-	Unread     Kind = "unread"
 )
 
 var kindText = map[Kind]string{
@@ -74,7 +73,6 @@ var kindText = map[Kind]string{
 	Feature:    "a feature of the environment is not usable: it is incomplete, too large, or conflicts with another one",
 	Builder:    "this server has no working way to build images; an administrator has to check the container runtime",
 	NoImage:    "the build ended without a usable image; rebuild the environment without cache",
-	Unread:     "the version of the installed AI CLI could not be checked; send your message again",
 	Engine:     "the container engine did not answer; an administrator has to check that it runs and is not overloaded",
 }
 
@@ -246,18 +244,6 @@ func IsFixed(err error) bool {
 	return err != nil && (err.Error() == NoBuildSlot || err.Error() == KeptChanging)
 }
 
-// StoredKind is the kind a stored failure names, also when only its text is left.
-func StoredKind(stored string) Kind {
-	if m := canonical.FindStringSubmatch(stored); m != nil {
-		for kind, text := range kindText {
-			if m[1] == text {
-				return kind
-			}
-		}
-	}
-	return kindOf(stored)
-}
-
 func kindOf(text string) Kind {
 	lower := strings.ToLower(text)
 	has := func(parts ...string) bool {
@@ -275,9 +261,7 @@ func kindOf(text string) Kind {
 		return Checksum
 	case has("could not verify and install the release archive"):
 		return Unverified
-	case has("installed cli version could not be read"):
-		return Unread
-	case has("cli version check failed", "holds no valid version record", "installed version did not match the pinned release", "opencode 2 is required"):
+	case has("cli version check failed", "installed version did not match the pinned release", "opencode 2 is required"):
 		return Version
 	case has("ai cli startup check required: ") && has("does not match requested version"):
 		return CLIPin

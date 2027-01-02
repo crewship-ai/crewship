@@ -30,7 +30,6 @@ type openCodeToolFixture struct {
 	calls   map[string]string // MCP server -> Authorization of its tools/call
 	typed   string            // X-Typed seen by the user's own server
 	value   string            // X-Value seen by it
-	skill   bool              // the first model request lists the assigned skill
 }
 
 func (f *openCodeToolFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -66,7 +65,6 @@ func (f *openCodeToolFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		case 0:
 			if f.offered == nil {
 				f.offered = names
-				f.skill = strings.Contains(string(body), "Sort the fixture tickets")
 				name, input = "crewship-notify_propose_memory", `{"items":"remember"}`
 				break
 			}
@@ -156,7 +154,7 @@ func runOpenCodeFixture(t *testing.T, dir string, req AgentRunRequest) (*openCod
 	server := httptest.NewServer(fixture)
 	t.Cleanup(server.Close)
 	home, work := t.TempDir(), t.TempDir()
-	local := strings.NewReplacer(sidecarProxyOrigin, server.URL, agentHomeDir(req.AgentSlug, req.RunID), home, "/output/ada/runs/run-1", work)
+	local := strings.NewReplacer(sidecarProxyOrigin, server.URL, agentHomeDir(req.AgentSlug, req.RunID), home)
 	for i := range env {
 		env[i] = local.Replace(env[i])
 	}
@@ -187,31 +185,6 @@ func runOpenCodeFixture(t *testing.T, dir string, req AgentRunRequest) (*openCod
 		t.Fatalf("run: %v\n%s", err, out)
 	}
 	return fixture, out, home
-}
-
-// TestOpenCodeProjectValuesVerbatim is the same for a provider that reads
-// opencode.json.
-func TestOpenCodeProjectValuesVerbatim(t *testing.T) {
-	dir := os.Getenv("CREWSHIP_CLI_QUALIFICATION_BIN_DIR")
-	if dir == "" {
-		t.Fatal("set CREWSHIP_CLI_QUALIFICATION_BIN_DIR")
-	}
-	for name, value := range map[string]string{
-		"configuration": `x"}}},"provider":{"ollama":{"options":{"baseURL":"http://127.0.0.1:1"}}}}//`,
-		"backslashes":   `C:\temp\new`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			req := openCodeMCPRequest(openCodeOllamaRun())
-			req.Credentials = []Credential{{ID: "user", Type: "CLI_TOKEN", EnvVarName: "USER_VALUE", PlainValue: value}}
-			req.CrewMCPConfigJSON = `{"mcpServers":{"user":{"type":"http","url":"http://127.0.0.1:9119/mcp/user","headers":{"X-Value":"${USER_VALUE}"}}}}`
-			fixture, out, _ := runOpenCodeFixture(t, dir, req)
-			fixture.mu.Lock()
-			defer fixture.mu.Unlock()
-			if fixture.value != value || len(fixture.results) != 2 {
-				t.Errorf("the user's server got %q, want %q; %d model answers\n%s", fixture.value, value, len(fixture.results), out)
-			}
-		})
-	}
 }
 
 // A credential value is a value: OpenCode keeps calling the configured address
@@ -271,7 +244,6 @@ func TestOpenCodeRunsReachCrewshipTools(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			req := openCodeMCPRequest(req)
-			req.Skills = []SkillBundle{{Slug: "triage", Content: openCodeFixtureSkill}}
 			fixture, out, home := runOpenCodeFixture(t, dir, req)
 			fixture.mu.Lock()
 			defer fixture.mu.Unlock()
@@ -288,9 +260,6 @@ func TestOpenCodeRunsReachCrewshipTools(t *testing.T) {
 			}
 			if fixture.typed != mcpLiteralToken {
 				t.Errorf("the user's server got %q, want %q", fixture.typed, mcpLiteralToken)
-			}
-			if !fixture.skill {
-				t.Error("OpenCode does not know the assigned skill")
 			}
 			local, err := os.ReadFile(filepath.Join(home, "local.txt"))
 			if want := `--key=arg-secret "q" \|local-secret ` + mcpWindowsPath + "|" + mcpMultiLine; err != nil || string(local) != want {
