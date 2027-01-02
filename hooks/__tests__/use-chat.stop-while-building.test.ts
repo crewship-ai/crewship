@@ -1,0 +1,107 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { act, renderHook } from "@testing-library/react"
+const socket = vi.hoisted(() => ({ message: (_value: unknown) => {}, send: vi.fn() }))
+vi.mock("@/hooks/use-websocket", () => ({
+  useWebSocket: (options: { onMessage: (value: unknown) => void }) => {
+    socket.message = options.onMessage
+    return { status: "connected", send: socket.send, disconnect: vi.fn(), reconnect: vi.fn() }
+  },
+  encodedByteLength: (s: string) => new TextEncoder().encode(s).length,
+  WS_MAX_OUTBOUND_FRAME_BYTES: 65536,
+}))
+import { useChat } from "../use-chat"
+
+beforeEach(() => {
+  vi.stubGlobal("requestAnimationFrame", vi.fn(() => 1))
+  vi.stubGlobal("cancelAnimationFrame", vi.fn())
+  socket.send.mockReset()
+})
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+const frame = (value: Record<string, unknown>) => act(() => socket.message({ channel: "session:s", ...value }))
+const event = (seq: number, type: string, content = "", metadata: Record<string, unknown> = {}) =>
+  frame({ type: "chat_event", seq, payload: { type, content, metadata } })
+const begin = (seq: number) => frame({ type: "run_begin", seq, payload: { from_seq: seq - 1 } })
+const stops = () => socket.send.mock.calls.map(([msg]) => msg as { type: string; payload: string }).filter(msg => msg.type === "cancel_message").map(msg => JSON.parse(msg.payload) as { session_id: string; request_id: string })
+const answer = (cancelled: boolean, reason?: string) => frame({ type: "cancel_result", payload: { session_id: "s", request_id: stops().at(-1)!.request_id, cancelled, reason } })
+
+/** What the server sends for a message to a crew whose environment is not built yet. */
+function waiting({ author = "me", status = "queued" } = {}) {
+  const f = renderHook(() => useChat({ wsUrl: "ws://test", getToken: async () => "token", sessionId: "s", currentUserId: "me" }))
+  act(() => f.result.current.loadHistory([], { revision: 0 }))
+  if (author === "me") act(() => { f.result.current.sendMessage("Hello") })
+  begin(1)
+  event(2, "user_message", "Hello", { author_user_id: author, message_id: "m1" })
+  event(3, "crew_provisioning", "The environment is being built. Your message will run automatically.", { crew_id: "c", status })
+  event(4, "done")
+  return f
+}
+
+describe("Stop for a message that waits for the crew's environment", () => {
+  it("is offered, reaches the server, and shows the message as stopped", () => {
+    const f = waiting()
+    expect(f.result.current.isStreaming).toBe(false)
+    expect(f.result.current.waitingForBuild).toBe(true)
+    act(() => f.result.current.stopGeneration())
+    expect(stops()).toEqual([{ session_id: "s", request_id: expect.any(String) }])
+    expect(f.result.current.stopping).toBe(true)
+    answer(true)
+    expect(f.result.current.stopping).toBe(false)
+    expect(f.result.current.waitingForBuild).toBe(false)
+    // The promise to run it later is gone.
+    expect(f.result.current.turns.map(turn => [turn.role, turn.turnState])).toEqual([["user", undefined], ["assistant", "cancelled"]])
+    // The server's own record of the stop adds nothing.
+    begin(5)
+    event(6, "message_saved", "", { message_id: "a1", interrupted: true })
+    event(7, "done")
+    expect(f.result.current.turns).toHaveLength(2)
+    expect(f.result.current.isStreaming).toBe(false)
+  })
+
+  it("shows the same when the server's record comes before its answer", () => {
+    const f = waiting()
+    act(() => f.result.current.stopGeneration())
+    begin(5)
+    event(6, "message_saved", "", { message_id: "a1", interrupted: true })
+    event(7, "done")
+    answer(true)
+    expect(f.result.current.stopping).toBe(false)
+    expect(f.result.current.waitingForBuild).toBe(false)
+    expect(f.result.current.turns.map(turn => [turn.role, turn.turnState])).toEqual([["user", undefined], ["assistant", "cancelled"]])
+  })
+
+  it("ends when the message runs after the build", () => {
+    const f = waiting()
+    begin(5)
+    expect(f.result.current.waitingForBuild).toBe(false)
+    event(6, "text", "Hi")
+    event(7, "done", "", { message_id: "a1" })
+    expect(f.result.current.waitingForBuild).toBe(false)
+  })
+
+  it("stays when the server could not take the Stop, and can be sent again", () => {
+    const f = waiting()
+    act(() => f.result.current.stopGeneration())
+    answer(false, "stop_not_taken")
+    expect(f.result.current.stopping).toBe(false)
+    expect(f.result.current.waitingForBuild).toBe(true)
+    act(() => f.result.current.stopGeneration())
+    expect(stops()).toHaveLength(2)
+  })
+
+  it("is not offered when the message could not be kept for later", () => {
+    const f = waiting()
+    event(5, "error", "Your message was saved but could not be queued.", { reason: "queue_unavailable" })
+    expect(f.result.current.waitingForBuild).toBe(false)
+  })
+
+  it.each([
+    ["a build that did not start", { status: "failed" }],
+    ["a teammate's message", { author: "someone-else" }],
+  ])("is not offered for %s", (_name, options) => {
+    const f = waiting(options)
+    expect(f.result.current.waitingForBuild).toBe(false)
+    act(() => f.result.current.stopGeneration())
+    expect(stops()).toHaveLength(0)
+  })
+})

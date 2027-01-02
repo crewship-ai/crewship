@@ -1,0 +1,1 @@
+- **You can stop a first message while the crew's environment is being built.** The message waits for the build and runs by itself afterwards, but the chat offered no Stop in that time. An empty message box now shows Stop. It withdraws your message, and the build goes on.

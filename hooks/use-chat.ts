@@ -723,6 +723,13 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
   // A Stop request can precede the first reply event. Keep its private
   // confirmation separate from the turns and correlate it to this socket.
   const [stopPending, setStopPending] = useState(false)
+  // This person's message waits on the server for the crew's environment and
+  // runs by itself later. No run answers for it meanwhile, yet Stop reaches it.
+  const [buildWait, setBuildWaitValue] = useState(false)
+  const buildWaitRef = useRef(false)
+  const setBuildWait = useCallback((waits: boolean) => { buildWaitRef.current = waits; setBuildWaitValue(waits) }, [])
+  // Whether the chat's newest message is this person's: a teammate's wait is not theirs to stop.
+  const lastMessageMineRef = useRef(true)
   const stopPendingRef = useRef(false)
   const stopRequestRef = useRef<{
     id: string
@@ -975,10 +982,12 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     runStateRef.current = null
     currentRunRef.current = { begun: false }
     endedRunRef.current = undefined
+    lastMessageMineRef.current = true
+    setBuildWait(false)
     setRunStateValue(null)
     setModelRetry(null)
     setContextReport(null)
-  }, [clearStopRequest])
+  }, [clearStopRequest, setBuildWait])
 
   /** Adopt a server-confirmed run state unless one at a newer revision is already known. */
   const adoptRunState = useCallback((state: ChatRunState) => {
@@ -1212,6 +1221,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       // the two can't be told apart.
       const sentAs = typeof metadata?.client_message_id === "string" && metadata.client_message_id ? metadata.client_message_id : undefined
       const byMe = !!authorUserId && authorUserId === currentUserIdRef.current
+      lastMessageMineRef.current = byMe || !authorUserId
       const sentHere = byMe && (!sentAs || sentHereRef.current.has(sentAs))
       // One that waited in the queue left the screen when it was queued, so it
       // shows now, unless its send still stands there. Without an id it is
@@ -1742,8 +1752,9 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
         },
       ])
       setIsStreaming(false)
+      setBuildWait(metadata?.status !== "failed" && lastMessageMineRef.current)
     },
-    [],
+    [setBuildWait],
   )
 
   // The busy agent did not run a message the server saved: the chat shows the note the history holds, once per message.
@@ -1884,6 +1895,8 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
         case "user_message": handleUserMessageEvent(content, metadata); break
         case "message_saved": handleStoppedReplySaved(metadata); break
         case "error": {
+          // The message could not be kept for after the build.
+          if (metadata?.reason === "queue_unavailable") setBuildWait(false)
           const saved = notRunMessage(metadata)
           const refused = saved && !metadata?.client_message_id ? undefined : refusedSend(metadata?.client_message_id)
           const isOwn = !!own && refused?.clientMessageId === own.clientMessageId
@@ -1952,7 +1965,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       }
     },
     [
-      dropRefusedSend, refusedSend, notifyRefused, unconfirmed,
+      setBuildWait, dropRefusedSend, refusedSend, notifyRefused, unconfirmed,
       scheduleTextFlush, flushPendingText, handleStatusEvent, handleThinkingEvent,
       handleToolCallEvent, handleToolResultEvent, handleImageEvent, handleResultEvent,
       handleSystemEvent, handleDoneEvent, handleCrewProvisioningEvent, handleUserMessageEvent, handleNotRunEvent, handleStoppedReplySaved,
@@ -2074,8 +2087,8 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     return true
   }, [requestCanonicalHistory, clearStopRequest])
 
-  const finishStoppedLegacyTurn = useCallback(() => {
-    const localRequestPending = isStreamingRef.current
+  const finishStoppedLegacyTurn = useCallback((waited = false) => {
+    const localRequestPending = isStreamingRef.current || waited
     // Block deltas already in flight from reopening the stopped turn.
     setIsStreaming(false)
     isStreamingRef.current = false
@@ -2090,14 +2103,16 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     }
     setTurns((prev) => {
       let stopped = false
-      const next = prev.map((turn): ChatTurn => {
+      // The notice says the message will run after the build. It will not any more.
+      const shown = waited ? prev.filter(turn => turn.parts[0]?.type !== "crew_provisioning" || turn.parts[0].metadata?.status === "failed") : prev
+      const next = shown.map((turn): ChatTurn => {
         if (turn.role !== "assistant" || !turn.isStreaming || (turn.turnState && terminalTurn(turn.turnState))) return turn
         stopped = true
         return { ...turn, turnState: "cancelled", isStreaming: false, cancelRequested: false, parts: stripStatusParts(turn.parts) }
       })
       // Stop can precede the first legacy status/text frame after our send.
       // A completed assistant turn or idle conversation must not gain a note.
-      if (!stopped && localRequestPending && prev.at(-1)?.role === "user") {
+      if (!stopped && localRequestPending && shown.at(-1)?.role === "user") {
         next.push({ id: uuid(), role: "assistant", parts: [], turnState: "cancelled", isStreaming: false, timestamp: new Date() })
       }
       return next
@@ -2109,6 +2124,8 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     const pending = clearStopRequest()
     const current = runStateRef.current
     const target = pending?.target
+    const waited = buildWaitRef.current
+    if (!notTaken) setBuildWait(false)
     // The transcript can advance while the same run is still streaming.
     // Only a terminal update, two distinct run IDs or a later run_begin supersede this Stop.
     const differentRun = !!pending && (pending.beginsLeft < 0 ||
@@ -2127,7 +2144,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     stopPendingRef.current = false
     setStopPending(false)
     if (cancelled) {
-      finishStoppedLegacyTurn()
+      finishStoppedLegacyTurn(waited)
       return
     }
     if (pending?.done) handleDoneEvent(pending.done.metadata)
@@ -2144,7 +2161,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     if (stopState) patchRunStatus("running", stopState)
     else if (notTaken) toast.warning("The server could not take your Stop, for example because it is restarting. The agent may still be working. Press Stop again.")
     else toast.warning("The server could not confirm that the agent stopped. The run may still be active.")
-  }, [clearStopRequest, finishStoppedLegacyTurn, handleDoneEvent, patchRunStatus])
+  }, [clearStopRequest, finishStoppedLegacyTurn, handleDoneEvent, patchRunStatus, setBuildWait])
 
   const handleMessage = useCallback(
     (msg: { type: string; payload?: string | Record<string, unknown>; channel?: string; [key: string]: unknown }) => {
@@ -2338,6 +2355,8 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
           // Once the run being stopped is done, any later run_begin is another run's.
           const stop = stopRequestRef.current
           if (stop) stop.beginsLeft = stop.done ? -1 : stop.beginsLeft - 1
+          // The build is over, or a further message is on its way. A Stop under way still settles the wait.
+          if (!stop) setBuildWait(false)
           // What was stopped here is over: this is another run, started from
           // the queue or from another tab, and its message and reply show.
           cancelledRef.current = false
@@ -2484,7 +2503,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       ingestChatEvent(envSeq, eventType, content, metadata)
     },
     [
-      dropRefusedSend, refusedSend, notifyRefused, unconfirmed,
+      setBuildWait, dropRefusedSend, refusedSend, notifyRefused, unconfirmed,
       sessionId,
       isCurrentAuthority,
       applyServerRunState,
@@ -2708,6 +2727,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
         pendingQueueReceiptRef.current = send.receiptId ? { id: send.receiptId, turnId } : null
       }
       awaitingOwnEchoRef.current = true
+      lastMessageMineRef.current = true
       isStreamingRef.current = true
       setIsStreaming(true)
       return
@@ -2925,6 +2945,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       untrackedRef.current = own || receiptId || submissionId || !human || !(typedIn || sendOptIns?.queue_if_busy) ? null
         : { userId: human, sessionId, content: content.trim(), composer: typedIn }
       awaitingOwnEchoRef.current = true
+      lastMessageMineRef.current = true
       optimisticSheetTurnRef.current = Array.isArray(metadata?.artifact_refs) && metadata.artifact_refs.length > 0 ? optimisticId : null
 
       const userTurn: ChatTurn = {
@@ -3039,7 +3060,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     // After a reload (or coming back to the chat) the server may report a run
     // still going that this page did not start: Stop must reach it too (O1/O3).
     const serverRunning = runStateRef.current?.status === "running"
-    if (!serverRunning && !isStreamingRef.current && (canonicalActiveRef.current || (!legacyActivityRef.current && !pendingTextRef.current))) return
+    if (!serverRunning && !isStreamingRef.current && !buildWaitRef.current && (canonicalActiveRef.current || (!legacyActivityRef.current && !pendingTextRef.current))) return
     if (serverRunning && !isStreamingRef.current && !restrictedAbortRef.current && (getExecutionProfile?.() ?? executionProfile) === "restricted") {
       // No stream of ours to abort: the explicit server-side stop.
       if (workspaceId) void stopRestrictedRun(sessionId, workspaceId).then((stopped) => { if (stopped) patchRunStatus("stopped") })
@@ -3064,7 +3085,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     unsent.forEach(takeBack)
     if (unsent.length) {
       toast.warning(STOPPED_UNCONFIRMED)
-      if (!isStreamingRef.current && !serverRunning) return
+      if (!isStreamingRef.current && !serverRunning && !buildWaitRef.current) return
     }
     const id = uuid()
     const sent = send({ type: "cancel_message", payload: JSON.stringify({ session_id: sessionId, request_id: id }) })
@@ -3562,8 +3583,10 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     /** Chat v5 message queue: items, paused flag, credential waits, enqueue / remove / sendNow / refresh. */
     queue: queue.surface,
     stopGeneration,
+    /** This person's message waits for the crew's environment: nothing runs, but Stop withdraws it. */
+    waitingForBuild: buildWait,
     /** Stop was requested and the server has not confirmed a terminal state yet. */
-    stopping: stopPending && (isStreaming || runState?.status === "running" || turns.some(turn => turn.isStreaming)),
+    stopping: stopPending && (isStreaming || buildWait || runState?.status === "running" || turns.some(turn => turn.isStreaming)),
     regenerateLastTurn,
     resendNotRun,
     editAndResend,

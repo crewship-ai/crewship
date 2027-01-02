@@ -75,6 +75,9 @@ interface ChatComposerProps {
   stopGeneration: () => void
   /** Stop was sent and the server has not confirmed it yet. */
   stopping?: boolean
+  /** The last message waits for the crew's environment. Nothing runs, so sending
+   *  stays as it is; an empty box offers Stop, which withdraws that message. */
+  waitingForBuild?: boolean
   /** Make sure this session's `chats` row exists, and report whether it does.
    *  `false` means the message must not go out — see useMessageSubmit.
    *
@@ -188,6 +191,7 @@ export function ChatComposer({
   draftSendable = false,
   stopGeneration,
   stopping = false,
+  waitingForBuild = false,
   ensureSession,
   ensureSessionForUpload,
   submitDraftRef,
@@ -653,9 +657,7 @@ export function ChatComposer({
   // v5, run held (no credential, spent budget): nothing works, so the button is Send
   // unless a kept message waits, which it then cancels (owner, 3 Dec).
   const v5Held = v5Host?.held
-  const buttonStreaming = isStreaming && !(v5Held && !v5Held.cancelLabel)
   const heldCancelProps = isStreaming && v5Held?.cancelLabel ? { "aria-label": v5Held.cancelLabel, title: v5Held.cancelLabel } : {}
-  const chatStatus = buttonStreaming ? ("streaming" as const) : ("ready" as const)
   const placeholder = v5Host?.placeholder ?? (agentName ? `Message ${agentName}...` : "Send a message...")
   // An attachment is content: a photo with no caption is a message, and
   // leaving Send disabled for it is how one used to be silently dropped.
@@ -670,6 +672,8 @@ export function ChatComposer({
     !!input.trim() ||
     sendableAttachments(sessionAttachments).length > 0 ||
     hasPendingUploads(sessionAttachments)
+  const buttonStreaming = (isStreaming && !(v5Held && !v5Held.cancelLabel)) || (!isStreaming && waitingForBuild && !hasContent)
+  const chatStatus = buttonStreaming ? ("streaming" as const) : ("ready" as const)
   // Owner decision: a failed or cancelled attachment keeps Send off until the
   // user retries or removes it. The reason is on screen (not only a toast).
   // Send uses aria-disabled rather than disabled: it stays focusable, so the
