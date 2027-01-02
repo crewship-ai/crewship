@@ -1977,7 +1977,8 @@ Without the field a busy agent is answered as before (`not_run` or
 `409 agent_busy`). When the agent is free but the server or its crew has no
 run place left (`max_concurrent_runs` or the crew limit), the request is
 refused with `429 server_capacity` instead, or, when the message was kept,
-answered `not_run` with a transcript note that names the full server. With
+answered `not_run` with a transcript note that names what is full. A `429` for a
+full crew also carries `capacity_scope: "crew"`. With
 `queue_if_busy: true` such a message is queued like one for a busy agent.
 
 **Response:** `{ "chat_id", "message_id", "state", "item_id", "replayed", "duplicate", "attachments" }`
