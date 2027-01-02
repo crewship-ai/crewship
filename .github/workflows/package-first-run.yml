@@ -14,8 +14,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { kind: docker, trials: lines20 }
-          - { kind: docker, trials: lines80 }
+          - { kind: podman-rootful, host: ubuntu-24.04, trials: issue, expect: legacy }
+          - { kind: podman-rootful, host: ubuntu-24.04, trials: goneboot, expect: legacy }
+          - { kind: docker, trials: issue }
+          - { kind: docker, trials: rc6 }
     env:
       RUNTIME_KIND: ${{ matrix.kind }}
       REAL_MODEL: ""
@@ -30,7 +32,7 @@ jobs:
         with:
           name: packages
           path: pkg
-          run-id: 53222220836 # packages built by the second measuring branch
+          run-id: 53234609393 # packages built by the second measuring branch
           github-token: ${{ github.token }}
       - name: Install the package
         run: |
@@ -40,7 +42,11 @@ jobs:
             sudo rm -f /var/run/docker.sock
             podman --version
           fi
-          sudo apt-get install -y --no-install-recommends ./pkg/crewship_*_linux_amd64.deb
+          P=pkg; if [[ "${{ matrix.trials }}" = rc6 || "${{ matrix.trials }}" = netup* ]]; then P=old
+            mkdir -p old; for f in checksums.txt crewship_0.1.0-rc.6_linux_amd64.deb; do curl -fsSL --retry 3 -o "old/$f" "https://github.com/crewship-ai/crewship/releases/download/v0.1.0-rc.6/$f"; done
+            (cd old && grep ' crewship_0.1.0-rc.6_linux_amd64.deb$' checksums.txt | sha256sum -c)
+          fi
+          sudo apt-get install -y --no-install-recommends ./$P/crewship_*_linux_amd64.deb
           id crewship; getent passwd crewship; crewship version
       - name: Models on this host
         run: |
@@ -70,7 +76,7 @@ jobs:
     timeout-minutes: 50
     strategy:
       fail-fast: false
-      matrix: { trials: [lines20] }
+      matrix: { trials: [issue, rc6] }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,15 +85,19 @@ jobs:
         with:
           name: packages
           path: pkg
-          run-id: 53222220836 # packages built by the second measuring branch
+          run-id: 53234609393 # packages built by the second measuring branch
           github-token: ${{ github.token }}
       - name: Fedora with systemd
         run: |
           set -euo pipefail
+          if [ "${{ matrix.trials }}" = rc6 ]; then
+            mkdir -p old; for f in checksums.txt crewship_0.1.0-rc.6_linux_amd64.rpm; do curl -fsSL --retry 3 -o "old/$f" "https://github.com/crewship-ai/crewship/releases/download/v0.1.0-rc.6/$f"; done
+            (cd old && grep ' crewship_0.1.0-rc.6_linux_amd64.rpm$' checksums.txt | sha256sum -c)
+          fi
           (nohup python3 .github/first-run/scripted_model.py 11500 /tmp/model.log > /tmp/model.out 2>&1 &)
           docker run -d --name fedora --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp -v /var/lib/containers -v "$PWD:/work" -w /work fedora:43 bash -c 'dnf -y -q install systemd podman python3 sudo procps-ng curl binutils iproute findutils > /var/log/dnf.log 2>&1; exec /sbin/init'
           for _ in $(seq 60); do docker exec fedora systemctl is-system-running 2>/dev/null | grep -qE 'running|degraded' && break; sleep 3; done
-          docker exec fedora bash -c 'dnf -y install ./pkg/crewship_*_linux_amd64.rpm 2>&1 | tail -5; id crewship; crewship version; podman --version'
+          docker exec fedora bash -c 'dnf -y install ./${{ matrix.trials == 'rc6' && 'old' || 'pkg' }}/crewship_*_linux_amd64.rpm 2>&1 | tail -5; id crewship; crewship version; podman --version'
       - name: Use it
         run: |
           H=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' fedora)
