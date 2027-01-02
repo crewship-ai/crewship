@@ -727,7 +727,14 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
   // runs by itself later. No run answers for it meanwhile, yet Stop reaches it.
   const [buildWait, setBuildWaitValue] = useState(false)
   const buildWaitRef = useRef(false)
-  const setBuildWait = useCallback((waits: boolean) => { buildWaitRef.current = waits; setBuildWaitValue(waits) }, [])
+  // The notice of that wait as run_state tells it to a page that opened the chat
+  // after the notice was sent. Kept beside the turns: history does not hold it.
+  const [toldBuildNotice, setToldBuildNotice] = useState<ChatTurn | null>(null)
+  const setBuildWait = useCallback((waits: boolean) => {
+    buildWaitRef.current = waits
+    setBuildWaitValue(waits)
+    if (!waits) setToldBuildNotice(null)
+  }, [])
   // Whether the chat's newest message is this person's: a teammate's wait is not theirs to stop.
   const lastMessageMineRef = useRef(true)
   // The notices of this person's own waiting messages: Stop takes back those, not a teammate's.
@@ -2287,6 +2294,12 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
         if (channelSessionId !== sessionId) return
         streamProgressAtRef.current = Date.now()
         const state = parseChatRunState(msg.payload)
+        const wait = state?.environmentWait
+        if (wait) {
+          setBuildWait(true)
+          setToldBuildNotice({ id: uuid(), role: "system", isStreaming: false, timestamp: new Date(),
+            parts: [{ id: uuid(), type: "crew_provisioning", content: wait.content, metadata: wait.metadata, timestamp: new Date() }] })
+        }
         if (state) applyServerRunState(state)
         return
       }
@@ -3589,6 +3602,13 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     }))
   )
 
+  // Shown once: a notice this page received itself, after the last message, is the same one.
+  const shownTurns = useMemo(() => {
+    if (!buildWait || !toldBuildNotice) return turns
+    const noticed = turns.slice(turns.findLastIndex(turn => turn.role === "user") + 1).some(turn => turn.parts[0]?.type === "crew_provisioning")
+    return noticed ? turns : [...turns, toldBuildNotice]
+  }, [turns, buildWait, toldBuildNotice])
+
   /** Chat v5: send now, or queue the message while the agent is answering.
    *  A restricted chat has no socket and therefore no queue: a second send
    *  during a reply gets the same explanation the server's 409 gives. */
@@ -3603,7 +3623,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
   }
 
   return {
-    turns,
+    turns: shownTurns,
     messages,
     sendMessage,
     sendOrQueue,

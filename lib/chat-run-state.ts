@@ -31,6 +31,8 @@ export interface ChatRunState {
   held?: boolean
   /** What became of a stop that did not simply end the run. */
   stopState?: ChatStopState
+  /** This person's own saved message runs once the crew's environment is built: the notice of that. Only in the answer to a resume. */
+  environmentWait?: { content: string; metadata: Record<string, unknown> }
 }
 
 /**
@@ -65,6 +67,12 @@ function finiteRevision(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined
 }
 
+function environmentWait(raw: unknown): Pick<ChatRunState, "environmentWait"> {
+  if (!raw || typeof raw !== "object") return {}
+  const { content, ...metadata } = raw as Record<string, unknown>
+  return typeof content === "string" && content ? { environmentWait: { content, metadata } } : {}
+}
+
 /** Parse a `run_state` object from the history response or a WS frame payload. Unknown shapes yield null. */
 export function parseChatRunState(raw: unknown): ChatRunState | null {
   if (!raw || typeof raw !== "object") return null
@@ -78,6 +86,7 @@ export function parseChatRunState(raw: unknown): ChatRunState | null {
     partialSaved: value.partial_saved === true,
     ...(typeof value.interrupt_cause === "string" && value.interrupt_cause ? { interruptCause: value.interrupt_cause } : {}),
     ...(value.held_reason === "needs_reconciliation" ? { held: true } : {}),
+    ...environmentWait(value.environment_wait),
     ...(STOP_STATES.has(value.stop_state) ? { stopState: value.stop_state as ChatStopState } : {}),
     ...(typeof value.interrupted_at === "string" && !Number.isNaN(Date.parse(value.interrupted_at)) ? { interruptedAt: value.interrupted_at } : {}),
   }

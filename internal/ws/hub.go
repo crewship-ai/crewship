@@ -271,6 +271,9 @@ type Hub struct {
 	// deferredChatStopper withdraws the person's messages of a chat that wait
 	// for something before their run starts. Set once at wiring.
 	deferredChatStopper func(userID, chatID string) (stopped bool)
+	// environmentWaits finds such a message, for a page that opens the chat
+	// after the build notice was sent.
+	environmentWaits func(userID, chatID string) (EnvironmentWait, bool)
 
 	// streams holds per-session replay buffers so an agent run's output can be
 	// resumed by a client that reconnects mid-generation. See session_stream.go.
@@ -1351,6 +1354,12 @@ func (h *Hub) SetDetachedChatStopper(f func(ctx context.Context, userID, chatID 
 // hub accepts connections.
 func (h *Hub) SetDeferredChatStopper(f func(userID, chatID string) (stopped bool)) {
 	h.deferredChatStopper = f
+}
+
+// SetEnvironmentWaits is called once during router construction, before the hub
+// accepts connections.
+func (h *Hub) SetEnvironmentWaits(f func(userID, chatID string) (EnvironmentWait, bool)) {
+	h.environmentWaits = f
 }
 
 // SetStreamAuthenticator is called once during router construction, before the

@@ -154,3 +154,44 @@ describe("Stop for a message that waits for the crew's environment", () => {
     ])
   })
 })
+
+// A new chat opens only once its first message is saved, after the notice went out. So does a page that is reloaded.
+describe("a chat opened while its message already waits for the environment", () => {
+  const words = "The environment is being built. Your message will run automatically."
+  const told = () => frame({ type: "run_state", payload: { session_id: "s", status: "idle", revision: 1, environment_wait: { crew_id: "c", crew_slug: "crew", status: "running", content: words } } })
+  const saved = [{ id: "m1", role: "user", content: "Hello", author_user_id: "me", timestamp: "2027-01-02T11:00:00Z" }] as never
+  const open = () => renderHook(() => useChat({ wsUrl: "ws://test", getToken: async () => "token", sessionId: "s", currentUserId: "me" }))
+  const shown = (f: ReturnType<typeof open>) => f.result.current.turns.map(turn => [turn.role, turn.turnState, turn.parts[0]?.content])
+
+  it.each(["history", "run_state"])("shows the notice and offers Stop when %s comes first", first => {
+    const f = open()
+    const load = () => act(() => f.result.current.loadHistory(saved, { revision: 1 }))
+    if (first === "history") { load(); told() } else { told(); load() }
+    expect(f.result.current.waitingForBuild).toBe(true)
+    expect(f.result.current.isStreaming).toBe(false)
+    expect(shown(f)).toEqual([["user", undefined, "Hello"], ["system", undefined, words]])
+    told() // after a reconnect
+    expect(f.result.current.turns).toHaveLength(2)
+    act(() => f.result.current.stopGeneration())
+    answer(true)
+    expect(f.result.current.waitingForBuild).toBe(false)
+    expect(shown(f)).toEqual([["user", undefined, "Hello"], ["assistant", "cancelled", undefined]])
+  })
+
+  it("ends when the message runs", () => {
+    const f = open()
+    act(() => f.result.current.loadHistory(saved, { revision: 1 }))
+    told()
+    begin(1)
+    event(2, "text", "Hi")
+    expect(f.result.current.waitingForBuild).toBe(false)
+    event(3, "done", "", { message_id: "a1" })
+    expect(f.result.current.turns.map(turn => turn.role)).toEqual(["user", "assistant"])
+  })
+
+  it("adds nothing to the notice this page received itself", () => {
+    const f = waiting()
+    told()
+    expect(f.result.current.turns.map(turn => turn.role)).toEqual(["user", "system"])
+  })
+})
