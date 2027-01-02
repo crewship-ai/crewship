@@ -302,8 +302,10 @@ func TestUnattendedRun_WithoutALimitEndsWithItsLease(t *testing.T) {
 	if code := read(); code == 200 {
 		t.Fatal("a run with no time limit and no work attempt was admitted")
 	}
+	// Accepted after the webhook's key was issued, or the key would not count.
+	accepted := tsformat.Format(time.Now())
 	mustExec(t, g.f.rig.db, `INSERT INTO work_items(id,workspace_id,source,agent_id,crew_id,state,generation,eligible_at,created_at,updated_at)
- VALUES('ua-work',?,'webhook',?,?,'running',1,'2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')`, g.f.a.WorkspaceID, u.agentID, g.f.a.CrewID)
+ VALUES('ua-work',?,'webhook',?,?,'running',1,?,?,?)`, g.f.a.WorkspaceID, u.agentID, g.f.a.CrewID, accepted, accepted, accepted)
 	mustExec(t, g.f.rig.db, `INSERT INTO work_attempts(run_id,work_id,attempt,generation,lease_owner,lease_expires_at,heartbeat_at,started_at,runtime_phase,runtime_locator)
  VALUES(?,'ua-work',1,1,'crashed-server','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z','confirmed',?)`, u.runID, "agent-run:"+u.runID)
 	if code := read(); code != 200 {
