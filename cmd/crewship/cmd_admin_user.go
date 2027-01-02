@@ -115,8 +115,10 @@ var adminUserRevokeSessionCmd = &cobra.Command{
 	Use:   "revoke-session <email> <session-id>",
 	Short: "Sign a person out of one device",
 	Long: `POST /api/v1/admin/users/{id}/sessions/{session-id}/revoke. The device has to
-sign in again; the person's other devices and CLI tokens stay signed in. All
-agents working for the person stop, also those started from another device.
+sign in again; the person's other devices and CLI tokens stay signed in. Agents
+answering in the person's chats can finish their reply, but can no longer save
+or hand on work, also those started from another device. Routines the person
+scheduled stop. Issues already handed to agents continue.
 Session ids come from 'crewship admin user sessions <email>'.`,
 	Args: cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -138,10 +140,12 @@ var adminUserSignOutCmd = &cobra.Command{
 	Short: "Sign a person out of every device",
 	Long: `POST /api/v1/admin/users/{id}/sessions/revoke-all. Every browser session
 ends; the password stays as it is, and CLI tokens are separate credentials
-that stay valid (revoke those in Settings › Access & Secrets). All agents
-working for the person stop, also those started with a CLI token. Logged as
-admin_invalidate, the same reason the host-side 'admin invalidate-sessions'
-writes.`,
+that stay valid (revoke those in Settings › Access & Secrets). Agents
+answering in the person's chats can finish their reply, but can no longer save
+or hand on work, also those started with a CLI token. Routines the person
+scheduled stop. Issues already handed to agents continue. To stop everything,
+suspend the account. Logged as admin_invalidate, the same reason the host-side
+'admin invalidate-sessions' writes.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		client, id, err := adminUserTarget(args[0])
