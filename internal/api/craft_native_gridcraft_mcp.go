@@ -229,6 +229,9 @@ func (m *craftNativeAgentManager) gridCraftMCPCredentialRefusal(ctx context.Cont
 		return CraftSheetReasonNotAttached
 	}
 	expiry, err := original.Expiry()
+	if limit, ok := artifactRunSignInLimit(ctx, pages.pageAuthReader(ctx), original); ok {
+		expiry = limit
+	}
 	if err != nil || expiry.IsZero() || time.Now().Before(expiry) {
 		return CraftSheetReasonNotAttached
 	}

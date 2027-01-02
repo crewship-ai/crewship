@@ -137,12 +137,50 @@ func validateOriginalHumanCredential(ctx context.Context, q pageAuthQueryer, ori
 		}
 	}
 	originalExpiry, _ := original.Expiry()
+	if limit, ok := artifactRunSignInLimit(ctx, q, original); ok {
+		originalExpiry = limit
+	}
 	currentExpiry, _ := current.reference.Expiry()
 	expiry := earlierExpiry(originalExpiry, currentExpiry)
 	if !expiry.IsZero() && !time.Now().Before(expiry) {
 		return time.Time{}, errContentCredentialNotCurrent
 	}
 	return expiry, nil
+}
+
+// artifactRunSignInKey marks the context of a call made by an authenticated
+// agent run that acts for a person. Only withArtifactRunSignIn sets it, once
+// the run is established; nothing in a request can.
+type artifactRunSignInKey struct{}
+
+type artifactRunSignIn struct{ runID, userID string }
+
+func withArtifactRunSignIn(ctx context.Context, a *artifactRunAuthority) context.Context {
+	if a == nil || a.Unattended || a.RunID == "" || a.HumanUserID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, artifactRunSignInKey{}, artifactRunSignIn{runID: a.RunID, userID: a.HumanUserID})
+}
+
+// artifactRunSignInLimit is how long the session that started the marked run
+// serves it: the run's own limit, in place of the short access token the
+// message was sent with. It holds only for exactly the session recorded for
+// that run and its person. Everything else about the session (signed out,
+// expired, account changed) is checked by the caller.
+func artifactRunSignInLimit(ctx context.Context, q pageAuthQueryer, original auth.OriginalCredential) (time.Time, bool) {
+	run, ok := ctx.Value(artifactRunSignInKey{}).(artifactRunSignIn)
+	if !ok || original.Kind != AuthKindSession || original.UserID != run.userID {
+		return time.Time{}, false
+	}
+	var until string
+	err := q.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(approval_expires_at,''),expires_at) FROM artifact_run_principals
+ WHERE run_id=? AND human_user_id=? AND source_credential_kind=? AND source_credential_id=? AND source_credential_binding=? AND user_authority_revision=?`,
+		run.runID, run.userID, original.Kind, original.ID, original.Binding, original.UserAuthorityRevision).Scan(&until)
+	if err != nil {
+		return time.Time{}, false
+	}
+	limit, err := time.Parse(time.RFC3339Nano, until)
+	return limit, err == nil && !limit.IsZero()
 }
 
 // The legacy bearer parser intentionally tolerates corrupt policy. New scoped

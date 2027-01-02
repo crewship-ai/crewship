@@ -1,0 +1,1 @@
+- **Agents can finish a document after a long task.** Creating or changing a document, a Sheet, an App or a Design could fail when the agent worked for a long time or the message had waited before it started. When the person has signed out meanwhile, the agent now says so and asks for the message to be sent again, instead of blaming the chat.
