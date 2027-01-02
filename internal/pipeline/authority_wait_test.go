@@ -93,15 +93,12 @@ func TestAuthorityCheck_RefusesWithoutAnAnswer(t *testing.T) {
 
 // A run cancelled while a step waits for the check ends as cancelled.
 func TestAuthorityCheck_CancelEndsTheRun(t *testing.T) {
-	db := openExecutorGateDB(t)
+	db := openFactoryTestDB(t)
 	defer db.Close()
-	store := NewStore(db)
-	p, err := store.Save(t.Context(), validSaveInput("cancelled-in-check"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	runner := newMockRunner()
-	exec := NewExecutor(store, NewResolver(db), runner, nil)
+	deps := fullExecutorDeps(t, db, runner)
+	p := saveResumePipeline(t, deps.Store, "cancelled-in-check", resumeLinearDSL)
+	exec := NewWiredExecutor(deps)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	checks := 0
@@ -118,7 +115,7 @@ func TestAuthorityCheck_CancelEndsTheRun(t *testing.T) {
 	if took := time.Since(start); took > 5*time.Second {
 		t.Errorf("the run ended %s after the cancel", took)
 	}
-	if res == nil || res.Status != "CANCELLED" || len(runner.calls) != 0 {
-		t.Errorf("result = %+v, err = %v, agent calls = %d, want a cancelled run and no call", res, err, len(runner.calls))
+	if res == nil || res.Status != "CANCELLED" || len(runner.calls) != 0 || checks != 3 {
+		t.Errorf("result = %+v, err = %v, agent calls = %d, checks = %d, want a run cancelled in the third check and no call", res, err, len(runner.calls), checks)
 	}
 }
