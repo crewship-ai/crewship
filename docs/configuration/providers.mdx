@@ -85,9 +85,16 @@ If it contains `//&crun` and the profile lacks a rule for it:
 - The time limits of an agent's own commands and of a routine's script steps may
   not end the command either.
 - Stop can say that a command may still finish although it has already ended.
+- A time limit and a cancelled routine do not end a command the agent had started
+  either. The chat or the routine says that it may still finish.
 - The helper on the host that keeps an agent's output through a restart of the
-  server is not used, because it could not stop the agent. A reply in progress
-  during a restart may be lost.
+  server is not used, because it could not stop the agent. When the Crewship
+  service restarts while an agent is at work, the reply is lost, the run can stay
+  listed as running, and the agent can stay busy for all its chats. In a test on
+  Ubuntu 24.04 with Podman 4.9.3 it was still busy six minutes later. Let agents
+  finish, or stop them, before you restart or upgrade Crewship.
+
+Use Docker on these systems when you can. It is not affected.
 
 Agents still cannot read the credentials Crewship holds in the same container.
 Those belong to another user, which separates them with or without the profile.

@@ -24,6 +24,10 @@ func OutputEndMessage(reason string) string {
 	return ""
 }
 
+// leftCommandNote follows the reason of an end that did not reach a command the
+// agent had started.
+const leftCommandNote = " A command it had started may still finish, with its effects."
+
 func chatOutputFailure(err *orchestrator.RunOutputError) (status string, message string, fields map[string]any) {
 	fields = map[string]any{"code": err.Reason, "reason": err.Reason}
 	switch err.Reason {
