@@ -95,7 +95,7 @@ func TestAcceptance_ChatStop_SaysWhatBecameOfTheStop(t *testing.T) {
 		{"done then closed", true, exitStopEndedUnconfirmed, "cancellation not confirmed by server", ""},
 		{"not taken", false, 1, stopNotTakenText, ""},
 		{"not taken", true, 1, stopNotTakenText, ""},
-		{"no run", true, 1, "No run of yours is active on this chat", ""},
+		{"no run", true, 1, "nothing was stopped: No run of yours is active on this chat", ""},
 		{"accepted then closed", false, 0, "", `"requested"`},
 		{"accepted then closed", true, 1, stopLostText, ""},
 		{"stopped at once", false, 0, "", `"stopped"`},
@@ -135,7 +135,7 @@ func TestAcceptance_ChatStop_NothingWasRunning(t *testing.T) {
 	}{
 		{"never ran", `{"messages":[],"run_state":{"status":"idle"}}`, 0, "Nothing was running in chat " + parityChatID},
 		{"finished", `{"messages":[],"run_state":{"status":"completed"}}`, 0, "Nothing was running in chat " + parityChatID},
-		{"another member's run", `{"messages":[],"run_state":{"status":"running"}}`, 1, "none that you can stop"},
+		{"another member's run", `{"messages":[],"run_state":{"status":"running"}}`, 1, "nothing was stopped: a run is in progress on this chat, but the server found no run of yours to stop"},
 		{"held run", `{"messages":[],"run_state":{"status":"running","held_reason":"needs_reconciliation","work_id":"w_1"}}`, 1, "none that you can stop"},
 		{"older server", `{"messages":[]}`, 1, "did not say whether another one is in progress"},
 		{"unreadable", `not json`, 1, "the state of the chat could not be read"},

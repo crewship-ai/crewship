@@ -71,3 +71,16 @@ it.each([
   expect(frames("cancel_message")).toHaveLength(1)
   expect(f.result.current.stopping).toBe(true)
 })
+
+// Somebody else's run, or none at all: the server gives one answer for both,
+// and the words must be true for both.
+it("a Stop of somebody else's run says who can stop it", () => {
+  const f = renderHook(() => useChat({ wsUrl: "ws://test", getToken: async () => "token", sessionId: "s", currentUserId: "me" }))
+  act(() => f.result.current.loadHistory([question], { revision: 1, runState: { status: "running", revision: 1, partialSaved: false } }))
+  act(() => f.result.current.stopGeneration())
+  const sent = frames("cancel_message")[0] as unknown as { payload: string }
+  const { request_id } = JSON.parse(sent.payload) as { request_id: string }
+  act(() => socket.message({ type: "cancel_result", payload: { session_id: "s", request_id, cancelled: false, reason: "no_active_run" } }))
+  expect(f.result.current.stopping).toBe(false)
+  expect(warning).toHaveBeenCalledExactlyOnceWith("There was no run of yours to stop in this chat. Only the person who started a run can stop it while the agent works.")
+})

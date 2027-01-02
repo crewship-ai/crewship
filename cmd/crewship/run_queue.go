@@ -30,10 +30,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/crewship-ai/crewship/internal/cli"
 	wsproto "github.com/crewship-ai/crewship/internal/ws"
@@ -72,14 +75,19 @@ var queueRemovedGrace = 5 * time.Second
 // queuedWaitError ends a queued wait without an answer. The message itself
 // stays queued unless Reason is "removed".
 type queuedWaitError struct {
-	ChatID  string
-	ItemID  string
-	Reason  string // interrupted · timeout · removed · closed · undecided
-	Timeout time.Duration
-	Cause   error
+	ChatID string
+	ItemID string
+	// MessageID instead of ItemID: a saved message that waits (run_kept.go).
+	MessageID string
+	Reason    string // interrupted · timeout · removed · closed · undecided
+	Timeout   time.Duration
+	Cause     error
 }
 
 func (e *queuedWaitError) Error() string {
+	if e.MessageID != "" {
+		return e.keptText()
+	}
 	stays := fmt.Sprintf("message %s stays queued in chat %s; remove it with `crewship chat queue remove %s %s`, or follow it with `crewship chat stream %s`",
 		e.ItemID, e.ChatID, e.ChatID, e.ItemID, e.ChatID)
 	switch e.Reason {
@@ -109,6 +117,10 @@ type queueWait struct {
 	chatID  string
 	timeout time.Duration
 	quiet   bool
+	// sendID is the client message id this send carries. The server names it
+	// in the saved echo, and in an error that came before the message was
+	// saved, which tells this send from another one in the same chat.
+	sendID string
 	// interrupt ends the wait; nil installs a SIGINT/SIGTERM handler for
 	// the duration of awaitTurn.
 	interrupt <-chan os.Signal
@@ -120,6 +132,8 @@ type queueWait struct {
 	// runBegun: a run_begin on this chat arrived while the send was
 	// undecided, so the run it opened is most likely this send's own.
 	runBegun bool
+	// waited is the time earlier waits of this send took from timeout.
+	waited time.Duration
 
 	reads   chan queueRead
 	done    chan struct{}
@@ -127,7 +141,17 @@ type queueWait struct {
 }
 
 func newQueueWait(src chatEventSource, chatID string, timeout time.Duration, quiet bool) *queueWait {
-	return &queueWait{src: src, chatID: chatID, timeout: timeout, quiet: quiet, done: make(chan struct{})}
+	return &queueWait{src: src, chatID: chatID, timeout: timeout, quiet: quiet, sendID: runClientMessageID, done: make(chan struct{})}
+}
+
+// nameThisSend gives the send its own id unless the person chose one. The
+// returned func takes it back.
+func nameThisSend() func() {
+	if runClientMessageID != "" {
+		return func() {}
+	}
+	runClientMessageID = "cli-" + uuid.NewString()
+	return func() { runClientMessageID = "" }
 }
 
 // close stops the reader goroutine (it exits after its current read).
@@ -168,12 +192,8 @@ func (w *queueWait) awaitTurn() (chatEventSource, error) {
 		defer signal.Stop(sig)
 		interrupt = sig
 	}
-	var deadline <-chan time.Time
-	if w.timeout > 0 {
-		t := time.NewTimer(w.timeout)
-		defer t.Stop()
-		deadline = t.C
-	}
+	deadline, stopDeadline := w.startWaiting()
+	defer stopDeadline()
 	var grace <-chan time.Time
 	var graceTimer *time.Timer
 	defer func() {
@@ -245,6 +265,20 @@ func (w *queueWait) awaitTurn() (chatEventSource, error) {
 			}
 			// Anything else on the channel belongs to another run.
 		}
+	}
+}
+
+// startWaiting bounds one wait by what is left of the timeout, which counts
+// only the time this send waits. done ends the count; a nil deadline never fires.
+func (w *queueWait) startWaiting() (deadline <-chan time.Time, done func()) {
+	if w.timeout <= 0 {
+		return nil, func() {}
+	}
+	began := time.Now()
+	t := time.NewTimer(w.timeout - w.waited)
+	return t.C, func() {
+		t.Stop()
+		w.waited += time.Since(began)
 	}
 }
 
@@ -379,6 +413,15 @@ func (w *queueWait) decidedDirect(msg *cli.WSMessage) bool {
 	if err != nil || event == nil {
 		return false
 	}
+	if id := metaStr(eventMeta(event.Metadata), "client_message_id"); id != "" && w.sendID != "" {
+		if id != w.sendID {
+			// Another send in this chat: its run is not this command's.
+			w.runBegun = false
+			return false
+		}
+		w.dropEarlierRuns()
+		return true
+	}
 	switch event.Type {
 	case "user_message":
 		// Another queued item starting carries its own queue_item_id.
@@ -393,6 +436,17 @@ func (w *queueWait) decidedDirect(msg *cli.WSMessage) bool {
 		return w.runBegun
 	}
 	return false
+}
+
+// dropEarlierRuns forgets what was held back before the run that this send
+// opened: it is the end of another run.
+func (w *queueWait) dropEarlierRuns() {
+	for i := len(w.pending) - 1; i >= 0; i-- {
+		if msg := w.pending[i].msg; msg != nil && msg.Type == "run_begin" {
+			w.pending = w.pending[i:]
+			return
+		}
+	}
 }
 
 // isOwnTurn is the saved echo of this queue item: its run starts now.
@@ -462,9 +516,26 @@ type queueReplaySource struct {
 	held  []queueRead
 	reads <-chan queueRead
 	done  <-chan struct{}
+	kept  bool
 }
 
+// ReadMessage ends the source after the frame that says the message waits:
+// what follows is for awaitKept, and a reader that is a frame ahead would
+// lose it.
 func (s *queueReplaySource) ReadMessage() (*cli.WSMessage, error) {
+	if s.kept {
+		return nil, io.EOF
+	}
+	msg, err := s.read()
+	if err == nil {
+		if event, perr := cli.ParseChatEvent(msg); perr == nil {
+			_, s.kept = keptFrame(event)
+		}
+	}
+	return msg, err
+}
+
+func (s *queueReplaySource) read() (*cli.WSMessage, error) {
 	if len(s.held) > 0 {
 		r := s.held[0]
 		s.held = s.held[1:]

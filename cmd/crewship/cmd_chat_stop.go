@@ -321,6 +321,11 @@ const chatStopNotRunning = "not_running"
 // Somebody else's run may still be going.
 var errStopNoRun = errors.New("no run of yours is active on this chat")
 
+// errStopNotYours is mostly a stop of somebody else's run. It does not say so:
+// the caller's own message may have started right after the stop. Owners and administrators
+// get it too: their role ends only a reply that a restart left behind.
+var errStopNotYours = errors.New("nothing was stopped: a run is in progress on this chat, but the server found no run of yours to stop. Only the person who started a run can stop it while the agent works")
+
 // confirmNothingRuns returns nil only when the server says that the chat has no
 // run in progress at all. Then there was nothing to stop, which is no failure.
 func confirmNothingRuns(client *cli.Client, chatID string) error {
@@ -335,6 +340,9 @@ func confirmNothingRuns(client *cli.Client, chatID string) error {
 		case "idle", "completed", "stopped", "interrupted":
 			return nil
 		case "running":
+			if head.RunState.HeldReason == "" {
+				return errStopNotYours
+			}
 			return fmt.Errorf("%w: a run is in progress on this chat, but the server found none that you can stop. Check it with `crewship chat state %s`", errStopUnconfirmed, chatID)
 		}
 	}
@@ -385,6 +393,9 @@ func waitForStopAnswer(ws *cli.WSClient, chatID, requestID string, timeout time.
 // stopResultError explains a cancel_result that did not confirm the stop, and
 // prints the note of one that did.
 func stopResultError(msg *cli.WSMessage, cancelled bool) error {
+	if !cancelled && cancellationReason(msg) == "no_active_run" {
+		return fmt.Errorf("nothing was stopped: %s", stopReasonText["no_active_run"])
+	}
 	why := stopReasonText[cancellationReason(msg)]
 	if !cancelled {
 		if why == "" {
@@ -639,7 +650,7 @@ var stopReasonText = map[string]string{
 	"unconfirmed":        stopUnconfirmedText,
 	"command_may_finish": "The agent has stopped. A command or routine step it had started could not be stopped and may still finish, with its effects.",
 
-	"no_active_run":                  "No run of yours is active on this chat.",
+	"no_active_run":                  "No run of yours is active on this chat. Only the person who started a run can stop it while the agent works.",
 	"run_ended_without_cancellation": "The run had already ended, not because of this stop.",
 }
 
