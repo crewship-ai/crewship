@@ -1,0 +1,563 @@
+name: Nightly
+'on':
+  workflow_run:
+    workflows:
+      - CI
+    types:
+      - completed
+    branches:
+      - main
+  schedule:
+    - cron: 17 2 * * *
+  workflow_dispatch: {}
+permissions:
+  contents: read
+concurrency:
+  group: nightly-publish
+  cancel-in-progress: false
+env:
+  NODE_VERSION: '22'
+  PNPM_VERSION: '10'
+  GO_VERSION: 1.27.5
+jobs:
+  verified:
+    name: Verify publication commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sha: ${{ steps.target.outputs.sha }}
+      version: ${{ steps.version.outputs.version }}
+      build: ${{ steps.candidate.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve trusted source commit
+        id: target
+        env:
+          EVENT: ${{ github.event_name }}
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+          SOURCE_EVENT: ${{ github.event.workflow_run.event }}
+          SOURCE_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          SOURCE_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          SOURCE_RESULT: ${{ github.event.workflow_run.conclusion }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = workflow_run ]; then
+            [ "$SOURCE_EVENT" = push ]
+            [ "$SOURCE_BRANCH" = main ]
+            [ "$SOURCE_REPO" = "$REPO" ]
+            [ "$SOURCE_RESULT" = success ]
+          else
+            [ "$GITHUB_REF" = refs/heads/main ]
+            SOURCE_SHA="$GITHUB_SHA"
+          fi
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$SOURCE_SHA" origin/main
+          echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+      - name: Require successful CI, Security and CodeQL for this SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ steps.target.outputs.sha }}
+        run: python3 scripts/ci/verified_commit.py "$REPO" "$SHA"
+      - name: Resolve compatible immutable nightly version
+        id: version
+        run: python3 scripts/ci/nightly-version.py
+      # Verification can wait several minutes. Compare with live main after
+      # that wait and retain the publication checks for advances during builds.
+      - name: Check automatic candidate against main
+        id: candidate
+        if: github.event_name == 'workflow_run'
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ steps.target.outputs.sha }}
+        run: |
+          set -euo pipefail
+          status=$(gh api "repos/$REPO/compare/$SHA...main?per_page=1" --jq .status)
+          case "$status" in
+            identical)
+              echo "build=true" >> "$GITHUB_OUTPUT"
+              ;;
+            ahead)
+              jq -n --arg sha "$SHA" '{sha:$sha,published:false,reason:"superseded"}' > "$RUNNER_TEMP/image-manifest.json"
+              echo "build=false" >> "$GITHUB_OUTPUT"
+              echo '::notice::Main advanced before the nightly build. Skipping this candidate.'
+              ;;
+            *)
+              echo '::error::Could not confirm candidate ancestry on main.'
+              exit 1
+              ;;
+          esac
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.candidate.outputs.build == 'false'
+        with:
+          name: nightly-image-manifest
+          path: ${{ runner.temp }}/image-manifest.json
+          if-no-files-found: error
+          retention-days: 14
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion
+      == 'success' && github.event.workflow_run.head_repository.full_name == github.repository)
+  craft-packages:
+    name: Verify the Word and Sheet packages
+    if: github.event_name != 'workflow_run' || needs.verified.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs:
+      - verified
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.verified.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: v2.6.3
+      # The nightly publishes the pair from one earlier immutable release
+      # (tools/craft-components/nightly-source.json) rather than rebuilding it.
+      - name: Download the pinned release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$(jq -er .tag tools/craft-components/nightly-source.json)"
+          commit="$(jq -er .commit tools/craft-components/nightly-source.json)"
+          [ "$(jq -er .repository tools/craft-components/nightly-source.json)" = "$REPO" ] || { echo "::error::the source release is not in this repository"; exit 1; }
+          # The tag must still name the pinned commit.
+          [ "$(gh api "repos/$REPO/commits/$tag" --jq .sha)" = "$commit" ] || { echo "::error::tag $tag no longer names $commit"; exit 1; }
+          mkdir -p build/craft-download
+          gh release download "$tag" --repo "$REPO" --dir build/craft-download \
+            --pattern checksums.txt --pattern checksums.txt.sig --pattern checksums.txt.pem \
+            --pattern 'crewship-craft-*.craftpkg'
+      - name: Verify signature, digests and manifests against this commit's catalog
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/verify-craft-source.py \
+            --source tools/craft-components/nightly-source.json \
+            --catalog tools/craft-components/catalog.txt \
+            --dir build/craft-download --out build/craft-packages \
+            --receipt build/craft-source.json
+      - name: Read the pinned catalog
+        id: catalog
+        run: bash scripts/ci/craft-catalog-pins.sh tools/craft-components/catalog.txt >> "$GITHUB_OUTPUT"
+      - name: Verify the packages against their pins
+        env:
+          PINS: ${{ steps.catalog.outputs.pins }}
+        run: bash scripts/check-craft-packages.sh "$PINS" build/craft-packages
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: nightly-craft-packages-${{ needs.verified.outputs.sha }}
+          path: |
+            build/craft-packages/*.craftpkg
+            build/craft-source.json
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
+  docker:
+    name: Nightly Docker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.verified.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve commit timestamp
+        id: meta
+        run: echo "date=$(git log -1 --format=%cI HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: v2.6.3
+      - name: Read the pinned catalog
+        id: catalog
+        run: bash scripts/ci/craft-catalog-pins.sh tools/craft-components/catalog.txt >> "$GITHUB_OUTPUT"
+      - name: Build immutable image candidate
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          context: .
+          pull: true
+          # Refresh OS security fixes on retries without rebuilding compiler stages.
+          no-cache-filters: runtime
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ghcr.io/${{ github.repository_owner }}/crewship:candidate-${{ needs.verified.outputs.sha }}-${{ github.run_id
+            }}
+          build-args: |
+            VERSION=${{ needs.verified.outputs.version }}
+            COMMIT=${{ needs.verified.outputs.sha }}
+            DATE=${{ steps.meta.outputs.date }}
+            CRAFT_COMPONENT_PINS=${{ steps.catalog.outputs.pins }}
+            CRAFT_COMPONENT_URL=https://github.com/${{ github.repository }}/releases/download/${{ needs.verified.outputs.version }}
+          cache-from: type=gha,scope=server-image
+          cache-to: type=gha,mode=max,scope=server-image
+          provenance: mode=max
+          sbom: true
+      - name: Verify legal contents of the built image
+        run: |
+          bash scripts/check-release-artifacts.sh --strict \
+            --image "ghcr.io/${{ github.repository_owner }}/crewship@${{ steps.build.outputs.digest }}"
+      - name: Scan the built image
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6
+        with:
+          image: ghcr.io/${{ github.repository_owner }}/crewship@${{ steps.build.outputs.digest }}
+          fail-build: true
+          severity-cutoff: critical
+          output-format: table
+      - name: Smoke both image platforms before promotion
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/crewship@${{ steps.build.outputs.digest }}
+          SHA: ${{ needs.verified.outputs.sha }}
+        run: |
+          bash scripts/ci/smoke-image.sh "$IMAGE" "$SHA" linux/amd64
+          bash scripts/ci/smoke-image.sh "$IMAGE" "$SHA" linux/arm64
+      - name: Sign verified image digest
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/crewship@${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "$IMAGE"
+    needs:
+      - verified
+      - craft-packages
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+  binaries:
+    name: Nightly binaries
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.verified.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+
+      # Keep this restore in the publishing workflow. A checked-out release
+      # revision can carry an older local action with automatic cache writes.
+      - name: Locate the pnpm store
+        id: pnpm-store
+        shell: bash
+        env:
+          LOCK_HASH: ${{ hashFiles('pnpm-lock.yaml') }}
+        run: |
+          set -euo pipefail
+          [[ -f pnpm-lock.yaml && -s pnpm-lock.yaml && "$LOCK_HASH" =~ ^[0-9a-f]{64}$ && ! "$LOCK_HASH" =~ ^0+$ ]] || {
+            echo "::error::Missing root pnpm lockfile or invalid lockfile digest"
+            exit 1
+          }
+          store="$(pnpm store path --silent)"
+          arch="$(node -p 'require("node:os").arch()')"
+          [[ "$store" == /?* && "$store" != *[$'\r\n']* ]]
+          [[ "$RUNNER_OS" =~ ^[A-Za-z0-9]+$ && "$arch" =~ ^[a-z0-9_]+$ ]]
+          printf 'path=%s\nkey=node-cache-%s-%s-pnpm-%s\n' "$store" "$RUNNER_OS" "$arch" "$LOCK_HASH" >> "$GITHUB_OUTPUT"
+      - name: Restore the pnpm store
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ steps.pnpm-store.outputs.key }}
+      - run: pnpm install --frozen-lockfile
+      - name: Generate Prisma Client
+        run: pnpm db:generate
+        env:
+          DATABASE_URL: file:./dev.db
+      - name: Build Next.js static export
+        run: pnpm build
+        env:
+          NEXTAUTH_SECRET: build-time-placeholder
+          NEXT_PUBLIC_CREWSHIP_VERSION: ${{ needs.verified.outputs.version }}
+      - name: Copy static export for embedding
+        run: ./scripts/embed-web-out.sh sync
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        id: go-setup
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Resolve Go cache key
+        id: go-platform
+        shell: bash
+        env:
+          VERSION: ${{ steps.go-setup.outputs.go-version }}
+          MOD_HASH: ${{ hashFiles('go.mod') }}
+        run: |
+          [[ -n "$VERSION" && -n "$MOD_HASH" ]] || exit 0
+          arch=$(node -p process.arch) || exit 0
+          image=
+          if [[ "$RUNNER_OS" == Linux ]]; then image="${ImageOS-undefined}-"; fi
+          echo "key=setup-go-$RUNNER_OS-$arch-${image}go-$VERSION-$MOD_HASH" >> "$GITHUB_OUTPUT"
+      - name: Restore Go module and build caches
+        id: go-restore
+        if: steps.go-platform.outputs.key && steps.go-setup.outputs.GOMODCACHE && steps.go-setup.outputs.GOCACHE
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.go-platform.outputs.key }}
+          path: |
+            ${{ steps.go-setup.outputs.GOMODCACHE }}
+            ${{ steps.go-setup.outputs.GOCACHE }}
+      - name: Generate distribution license bundle
+        run: make licenses
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: v2.6.3
+      - name: Install syft
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56
+        with:
+          syft-version: v1.38.0
+      - name: Require package signing key
+        env:
+          GPG_SIGNING_KEY: ${{ secrets.GPG_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$GPG_SIGNING_KEY" ] || { echo '::error::GPG_SIGNING_KEY is required for published packages'; exit 1; }
+          printf '%s' "$GPG_SIGNING_KEY" | base64 -d > "$RUNNER_TEMP/crewship-signing.asc"
+          chmod 600 "$RUNNER_TEMP/crewship-signing.asc"
+          echo "GPG_KEY_PATH=$RUNNER_TEMP/crewship-signing.asc" >> "$GITHUB_ENV"
+      - name: Fetch the verified Word and Sheet packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: nightly-craft-packages-${{ needs.verified.outputs.sha }}
+          # Under the ignored build/ so goreleaser still sees a clean tree.
+          path: build/craft-fetched
+      - name: Read the pinned catalog
+        id: catalog
+        run: bash scripts/ci/craft-catalog-pins.sh tools/craft-components/catalog.txt >> "$GITHUB_OUTPUT"
+      - name: Verify the packages again before the binaries trust them
+        env:
+          PINS: ${{ steps.catalog.outputs.pins }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/craft-packages
+          cp build/craft-fetched/craft-packages/*.craftpkg build/craft-packages/
+          bash scripts/check-craft-packages.sh "$PINS" build/craft-packages
+      - name: Build snapshot binaries
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de
+        with:
+          version: v2.6.1
+          args: release --parallelism 2 --snapshot --clean --skip=publish,homebrew
+        env:
+          GORELEASER_CURRENT_TAG: v0.0.0-nightly
+          NFPM_PACKAGES_PASSPHRASE: ${{ secrets.GPG_SIGNING_PASSPHRASE }}
+          CREWSHIP_NIGHTLY_VERSION: ${{ needs.verified.outputs.version }}
+          CRAFT_COMPONENT_PINS: ${{ steps.catalog.outputs.pins }}
+          CRAFT_COMPONENT_URL: https://github.com/${{ github.repository }}/releases/download/${{ needs.verified.outputs.version }}
+      # checksums.txt (signed below) already lists the packages; publish them
+      # next to the archives after checking them once more.
+      - name: Publish the Word and Sheet packages with the archives
+        env:
+          PINS: ${{ steps.catalog.outputs.pins }}
+        run: |
+          set -euo pipefail
+          bash scripts/check-craft-packages.sh "$PINS" build/craft-packages
+          cp build/craft-packages/crewship-craft-*.craftpkg dist/
+          for pkg in dist/crewship-craft-*.craftpkg; do
+            grep -Eq "^[0-9a-f]{64}  $(basename "$pkg")\$" dist/checksums.txt || { echo "::error::$pkg has no checksum"; exit 1; }
+          done
+          (cd dist && sha256sum -c --ignore-missing checksums.txt)
+      - name: Verify legal contents of built artifacts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y rpm rpm2cpio cpio
+          bash scripts/check-release-artifacts.sh --strict --dist dist
+          python3 scripts/ci/check-nightly-package-order.py dist "${NIGHTLY_TAG}"
+        env:
+          NIGHTLY_TAG: ${{ needs.verified.outputs.version }}
+      - name: Reject binaries built with the test barrier tag
+        run: bash scripts/check-no-test-barrier.sh dist
+      - name: Record where the packages came from
+        run: cp build/craft-fetched/craft-source.json dist/craft-source.json
+      - name: Sign checksums.txt
+        if: hashFiles('dist/checksums.txt') != ''
+        run: |
+          cosign sign-blob --yes \
+            --output-signature dist/checksums.txt.sig \
+            --output-certificate dist/checksums.txt.pem \
+            dist/checksums.txt
+      - name: Require complete release assets
+        run: |
+          set -euo pipefail
+          test -s dist/checksums.txt
+          test -s dist/checksums.txt.sig
+          test -s dist/checksums.txt.pem
+          (cd dist && sha256sum -c checksums.txt)
+      - name: Scan final nightly artifacts
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6
+        with:
+          path: dist
+          fail-build: true
+          severity-cutoff: critical
+          output-format: table
+      - name: Boot the packaged Linux archive before publication
+        env:
+          SHA: ${{ needs.verified.outputs.sha }}
+        run: |
+          set -euo pipefail
+          archives=(dist/crewship_*_linux_amd64.tar.gz)
+          [ "${#archives[@]}" -eq 1 ] && [ -f "${archives[0]}" ]
+          python3 scripts/ci/smoke-archive.py "${archives[0]}" "$SHA"
+      - name: Share immutable binary candidates
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: nightly-binaries-${{ needs.verified.outputs.sha }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.deb
+            dist/*.rpm
+            dist/*.json
+            dist/*.craftpkg
+            dist/checksums.txt
+            dist/*.sig
+            dist/*.pem
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
+    needs:
+      - verified
+      - craft-packages
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+  publish:
+    name: Publish verified nightly
+    needs:
+      - verified
+      - docker
+      - binaries
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.verified.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: nightly-binaries-${{ needs.verified.outputs.sha }}
+          path: dist
+      - name: Prevent superseded binaries from advancing self-update
+        id: current
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ needs.verified.outputs.sha }}
+        run: |
+          set -euo pipefail
+          current=$(gh api "repos/$REPO/commits/main" --jq .sha)
+          if [ "$current" = "$SHA" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo '::notice::Main advanced; retaining verified candidates without publishing a superseded nightly.'
+          fi
+      - name: Write publication identity
+        env:
+          SHA: ${{ needs.verified.outputs.sha }}
+          DIGEST: ${{ needs.docker.outputs.digest }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/crewship
+          VERSION: ${{ needs.verified.outputs.version }}
+          PUBLISH: ${{ steps.current.outputs.publish }}
+        run: |
+          jq -n --arg sha "$SHA" --arg digest "$DIGEST" --arg image "$IMAGE" --arg release "$VERSION" --argjson published "$PUBLISH" '{sha:$sha,digest:$digest,image:$image,release:$release,published:$published}' > dist/image-manifest.json
+      - name: Publish immutable nightly release
+        id: publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ needs.verified.outputs.sha }}
+          VERSION: ${{ needs.verified.outputs.version }}
+        run: |
+          set -euo pipefail
+          TAG="$VERSION"
+          mapfile -d '' assets < <(find dist -maxdepth 1 -type f -print0)
+          [ "${#assets[@]}" -gt 0 ]
+          printf 'Verified main commit: `%s`
+
+          Image digest and source identity: image-manifest.json.
+          ' "$SHA" > "$RUNNER_TEMP/notes.md"
+          gh release create "$TAG" --repo "$REPO" --draft --prerelease --target "$SHA" --title "Nightly ${SHA:0:12}" --notes-file "$RUNNER_TEMP/notes.md" "${assets[@]}"
+          # Uploads can take minutes. Recheck after uploading, before visibility.
+          current=$(gh api "repos/$REPO/commits/main" --jq .sha)
+          if [ "$current" != "$SHA" ]; then
+            gh release delete "$TAG" --repo "$REPO" --yes
+            jq '.published = false' dist/image-manifest.json > "$RUNNER_TEMP/unpublished.json"
+            mv "$RUNNER_TEMP/unpublished.json" dist/image-manifest.json
+            echo "published=false" >> "$GITHUB_OUTPUT"
+            echo '::notice::Main advanced during upload; discarded the unpublished draft.'
+            exit 0
+          fi
+          gh release edit "$TAG" --repo "$REPO" --draft=false
+          echo "published=true" >> "$GITHUB_OUTPUT"
+        if: steps.current.outputs.publish == 'true'
+      - name: Promote only the verified image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ needs.verified.outputs.sha }}
+          DIGEST: ${{ needs.docker.outputs.digest }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/crewship
+        run: |
+          set -euo pipefail
+          docker buildx imagetools create --tag "$IMAGE:main-$SHA" "$IMAGE@$DIGEST"
+          # Never let a slow older build replace the current main's rolling image.
+          current=$(gh api "repos/$REPO/commits/main" --jq .sha)
+          if [ "$current" = "$SHA" ]; then
+            docker buildx imagetools create --tag "$IMAGE:nightly" "$IMAGE@$DIGEST"
+          else
+            echo "Main advanced; published immutable artifacts without moving :nightly."
+          fi
+        if: steps.publication.outputs.published == 'true'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: nightly-image-manifest
+          path: dist/image-manifest.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Prune expired nightlies (keep at least 20 and 14 days)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: python3 scripts/ci/prune-nightlies.py "$REPO"
+        if: steps.publication.outputs.published == 'true'

@@ -1,0 +1,33 @@
+-- Chat attachments gain a STORAGE column: where a chat row's bytes live.
+--
+-- ── Why ───────────────────────────────────────────────────────────────────
+--
+-- A chat attachment used to be written into the agent's working tree
+-- (<crew>/<agent>/attachments/<chat>/<id>/<file>), which is the crew
+-- container's /output bind mount. Every agent of a crew runs in that one
+-- container as the same uid, so a run started from ANY chat could read the
+-- files of every other chat. New chat attachments are therefore stored in
+-- the content-addressed blob tree the other owners already use
+-- (<root>/attachments/<workspace>/<sha[:2]>/<sha>), which no container
+-- mounts. A run reads one only through the server, which authorizes that
+-- run for that attachment (internal/api/chat_attachments_internal.go).
+--
+-- ── The vocabulary ────────────────────────────────────────────────────────
+--
+--   'output' — the bytes are at storage_key in the agent's output tree. Every
+--              chat row that existed before this migration, unchanged; the
+--              default keeps a restored older bundle meaning the same thing.
+--   'blob'   — the bytes are the content-addressed blob for
+--              (workspace_id, sha256). storage_key holds the blob key form,
+--              but readers derive the path from (workspace_id, sha256), as for
+--              issue attachments.
+--
+-- The column is consulted for owner_type = 'chat' only. Issue and comment
+-- attachments have always been content-addressed and their readers never
+-- look at it, so their rows are not backfilled.
+--
+-- No existing row or file is moved: migrating old 'output' rows is a separate
+-- step that copies and verifies before it switches a row.
+
+ALTER TABLE attachments ADD COLUMN storage TEXT NOT NULL DEFAULT 'output'
+    CHECK (storage IN ('output', 'blob'));

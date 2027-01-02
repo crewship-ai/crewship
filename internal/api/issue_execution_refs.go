@@ -1,0 +1,27 @@
+package api
+
+import (
+	"context"
+	"database/sql"
+)
+
+// releaseIssueExecutionRefsTx prepares tx to hard-delete the missions that
+// missionIDs selects (a SQL subquery returning mission ids, bound by args).
+//
+// Deleting a mission cascades to its issue_executions, but three references
+// into that cascade have no ON DELETE action: assignments.issue_execution_id,
+// mission_tasks.issue_execution_id and issue_executions.review_task_id.
+// Assignments outlive the mission (their mission_id is ON DELETE SET NULL),
+// so their execution pointer is cleared here the same way. The other two
+// point at rows deleted in the same transaction, so the checks are deferred
+// to COMMIT. The issue delete routes do the same; without it, deleting any
+// mission whose issue ever ran fails with "FOREIGN KEY constraint failed".
+func releaseIssueExecutionRefsTx(ctx context.Context, tx *sql.Tx, missionIDs string, args ...any) error {
+	if _, err := tx.ExecContext(ctx, `PRAGMA defer_foreign_keys = ON`); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx,
+		`UPDATE assignments SET issue_execution_id = NULL WHERE issue_execution_id IN (
+			SELECT id FROM issue_executions WHERE mission_id IN (`+missionIDs+`))`, args...)
+	return err
+}

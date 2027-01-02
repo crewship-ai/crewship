@@ -1,0 +1,1 @@
+- **A comment added while Approve or Deny was being sent was lost.** The decision comment in the Inbox is now locked until the answer arrives, and comes back with its text if the decision could not be sent.

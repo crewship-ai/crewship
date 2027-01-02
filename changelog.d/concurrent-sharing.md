@@ -1,0 +1,1 @@
+- **Bulk sharing preserves changes made after preview.** It skips items whose direct access changed. Folder settings save only edited entries and check for concurrent permission changes.

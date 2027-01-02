@@ -1,0 +1,19 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "walls",
+      "ifVersion": 0,
+      "value": {
+        "done": true
+      }
+    },
+    {
+      "id": "floors",
+      "ifVersion": 0,
+      "value": {
+        "done": true
+      }
+    }
+  ]
+}

@@ -1,0 +1,222 @@
+---
+title: "Set up Sheets with an agent in chat"
+description: "Everything a clean install needs before a person can open an uploaded Excel workbook as a Sheet, edit it by hand, and let an agent change it from chat, in the order to turn it on."
+icon: "list-checks"
+stability: experimental
+tag: Experimental
+---
+
+A clean install of an official release has Sheet and **agents in Word and
+Sheet** (step 3) **on**: Crewship downloads Sheet at startup, and an
+administrator who does not want agents in Sheets turns them off. For a Sheet in
+chat, that one switch is enough: while agents in Word and Sheet are on, any
+agent may change a Sheet that a person
+attached to a message in their own private chat with it, in every
+workspace. The switch covers only that: Sheets attached in a person's own
+chat. Steps 4 and 5 are optional and only **narrow** it. When the last step shows
+`allowed: true`, a person can upload a workbook, edit it, attach it to a
+chat message and have the agent change it. Each change the agent makes is
+saved as a new version.
+
+Who does what:
+
+| Step | Who |
+|---|---|
+| 1–2 | the operator of the server |
+| 3 | an instance administrator |
+| 4–5 (optional) | a workspace `OWNER` or `ADMIN`, or an instance administrator |
+| 6–7 | the person who works with the Sheet |
+
+## 1. The server
+
+Install from an official release package. The package trusts one Sheet
+application. Crewship downloads and verifies it when step 3 turns it on, so
+you set nothing else. Native Word and Sheet are also off in the server
+configuration by default. A source build or a development profile is
+configured as described in [Artifacts configuration](/configuration/artifacts).
+
+Two settings in the server environment take a switch out of the
+administrator's hands:
+
+- `CREWSHIP_CRAFT_NATIVE_ENABLED` decides Word and Sheet;
+- `CREWSHIP_CRAFT_NATIVE_AGENTS_ENABLED` decides agents in them.
+
+Set them only if the administrator must not change them. Step 3 then shows
+`locked`.
+
+The web app is a build. Its Artifacts library is always on. The bar that shows who is editing needs
+`NEXT_PUBLIC_CHAT_CRAFT_LEASE=true`, which is `false` in the default
+production build. The editor page needs no build flag.
+
+## 2. The reverse proxy
+
+A large workbook is uploaded, converted and saved in one request. The proxy
+in front of Crewship must allow it:
+
+- a request body larger than the largest workbook you allow (nginx:
+  `client_max_body_size`). A workbook upload may be as large as the instance
+  upload limit, 80 MiB by default and at most 256 MiB, and a binary workbook
+  save may be up to 256 MiB. See
+  [Request size and a reverse proxy](/configuration/artifacts#request-size-and-a-reverse-proxy);
+- a read timeout of at least **120 seconds** (nginx: `proxy_read_timeout 120s;`);
+- `/_editor/` passed through unchanged. A proxy that rewrites it shows
+  `editor_isolation_failed` in step 3.
+
+Give the server at least **6 GiB** of memory if people will open workbooks
+of tens of MB.
+
+## 3. Check Sheet and agents for the instance
+
+Both are on by default. If an administrator turned them off, an instance
+administrator turns them on again:
+
+```bash
+crewship admin instance applications enable sheet
+crewship admin instance applications enable agents
+crewship admin instance applications
+```
+
+The last command must show Sheet `ready` and, for agents, `in a chat: ready`.
+Otherwise it names the reason (for example `component_installing`, or
+`agents_need_application`). The change is audited as
+`instance.craft_application_set`. See
+[`crewship admin instance applications`](/cli/admin#applications).
+
+With agents on, and nothing else set, for a Sheet attached to a message in
+a person's own private chat:
+
+- the workspace flag `artifact_agent_access_modes` is not needed, unless the
+  workspace turned it off explicitly (step 5);
+- every live crew of a workspace that never saved an artifact policy may
+  change the Sheet (step 4);
+- every agent may use the Sheet tools (the GridCraft MCP pilot, below).
+
+Nothing else opens. Attaching a Word document, a Doc or any other artifact
+in chat, folder access for agents, and everything else in step 5 still
+needs the workspace flag. The person still decides per message: the agent
+may change only the one Sheet attached to that message, in their own
+private chat, in their personal space. Turning agents off (or a drain
+ending) closes it again.
+
+## 4. Optional: limit which crews may change artifacts
+
+A workspace `OWNER` or `ADMIN` can save an artifact policy. Once a policy is
+saved, it decides: only the crews it lists may change a Sheet, and a policy
+saved as disabled lets none. Outside the chat Sheet, a crew needs a saved
+policy that lists it, as before. `set` replaces the whole list and needs the
+version that `show` prints:
+
+```bash
+crewship workspace artifact-policy show
+crewship crew get <crew-slug>        # the ID field is the crew ID
+crewship workspace artifact-policy set --base-version <version-from-show> \
+  --enabled=true --crew-id <crew-id>
+```
+
+Changes to the policy are audited. The same policy also sets the run limits
+(see below).
+
+To limit the Sheet tools to one agent or one crew for the whole instance,
+an instance administrator can set the app settings
+`gridcraft_mcp_read_pilot` and `gridcraft_mcp_write_pilot` to
+`{"agent_id":"<id>"}`, `{"crew_id":"<id>"}` or both. A missing setting
+allows every agent while agents are on; a setting that is present but
+malformed allows none. Writing needs both settings to allow the agent.
+
+## 5. Workspace flags
+
+```bash
+crewship feature-flag create --key craft_version_history   # once per instance, if `list` does not show it
+crewship feature-flag enable craft_version_history
+crewship feature-flag list
+```
+
+`craft_version_history` turns on the version list and restore in the
+editor. It is not needed for the agent.
+
+`artifact_agent_access_modes` is what lets a chat message carry any other
+attachment that an agent may use. A Sheet attached in the person's own chat
+does not need it while agents are on (step 3); to close even that for one
+workspace, turn the flag off there explicitly:
+
+```bash
+crewship feature-flag disable artifact_agent_access_modes   # this workspace only
+```
+
+It is on by default and does **more than Sheets**. With it on in a workspace:
+
+- an agent's chat run reaches an artifact only when the person attached it
+  to the message, the agent created it in that chat, or the agent holds its
+  own grant on it, and the person's own access is rechecked on every use;
+- an attached artifact other than a Craft document is read only;
+- only where the workspace turned the flag on itself, routines, schedules and
+  webhooks can reach artifacts their agent holds a grant on. The person who
+  started the routine or saved the schedule must have access too; a webhook's
+  run only reads;
+- folders can let their crew's agents read (and on Docs, propose);
+- one run reads at most 50 distinct artifacts and creates at most 25. Where
+  the workspace saved an artifact policy (`crewship workspace
+  artifact-policy`), a crew also creates at most 20 pages per hour. Page saves
+  count against the run's limit;
+- every access is audited as `artifact.agent_run_accessed`, naming the
+  person, the agent, the run and the operation.
+
+Turning the flag off ends every chat run's access at the agent's next call.
+The details are in [Agent access to artifacts from chat](/security/rbac#agent-access-to-artifacts-from-chat).
+
+## 6. Upload the workbook
+
+The person creates an empty artifact and imports the `.xlsx` into it: in the
+Artifacts library, or with
+
+```bash
+crewship craft import <page> --file book.xlsx
+```
+
+Only the owner of an empty page may import into it. An agent may change only
+a Sheet in the person's **own personal space**: private, not in a folder, not
+owned by a crew. A Sheet that is shared or filed in a folder is never changed
+by an agent from chat.
+
+## 7. Ask whether the agent may change it
+
+In the person's own **private** chat with the agent:
+
+```bash
+crewship craft agent-access <page> --chat <chat-id>
+```
+
+`allowed: true` means that if the Sheet is attached to the next message
+(**Upravit Sheet** in the composer), the agent may change it. Otherwise
+`reason` is what the agent would be told, and `detail` says more:
+
+| `reason` | `detail` | What to do |
+|---|---|---|
+| `engine_failed` | an application reason | Step 3 |
+| `feature_off` | `workspace_flag_off` | Step 3, or remove the workspace override in step 5 |
+| `agent_policy` | | Step 4: the saved policy does not list the crew, or is disabled |
+| `not_attached` | `chat_not_private` | Use your own private chat with the agent |
+| `not_attached` | `needs_edit_in_share` | Open **Share** and give this agent Edit |
+| `not_attached` | `not_owner`, `not_in_personal_space` | Only your own Sheet, in your personal space or shared with the agent |
+| `not_attached` | `no_write_access` | You need Edit on the Sheet yourself |
+| `holder_human` | | Someone (`holder.mine`: you) is editing it; release editing |
+
+The agent can also receive these answers while it works:
+
+| `reason` | What it means |
+|---|---|
+| `consent_stale` | The Sheet was saved again after you attached it. The message is refused before the agent starts: "The Sheet changed after you allowed the agent to change it. Allow it again." Attach it again |
+| `cells_changed` | You changed some of the same cells after the agent read them. Your values stay and the agent's whole change is refused, including cells you did not change. The chat shows the cells and what the agent wanted to write, and the agent asks which value to keep |
+| `fidelity_loss` | Crewship could not verify that the change preserves the workbook. It keeps the existing version. Changes to workbooks with package or VBA signatures are refused because signature validity cannot be verified. |
+| `busy` | The server already has as many Sheets open in its engine as it allows (two). The agent's change waits for its turn first; only if no Sheet frees up in time is it answered `busy`, with nothing changed. The agent tells you and tries the same change again |
+
+This answer is advice and grants nothing: every agent call checks everything
+again, and taking a right away stops the agent at its next call. Consent
+covers one message and one Sheet. A message with more than one Sheet
+attached lets the agent change none of them.
+
+## Related
+
+- [Word and Sheet editing](/guides/artifacts/word-and-sheet)
+- [Artifacts in chat](/guides/artifacts/chat)
+- [`crewship craft`](/cli/craft)

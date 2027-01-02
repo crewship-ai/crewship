@@ -1,0 +1,1 @@
+- Devcontainer provisioning now resolves required feature dependencies and includes their verified digests and options in cache identity. It reports conflicting selections, dependency cycles and dependencies that need an explicit declaration.

@@ -1,0 +1,1 @@
+- **The list of people to mention closes when you switch chats.** It could stay open over another chat when both drafts held the same unfinished @mention.

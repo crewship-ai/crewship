@@ -1,0 +1,50 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "collect",
+      "ifVersion": 0,
+      "value": {
+        "task": "Collect papers",
+        "note": "A list of what is missing for each client",
+        "due": "2027-04-12"
+      }
+    },
+    {
+      "id": "match",
+      "ifVersion": 0,
+      "value": {
+        "task": "Match payments",
+        "note": "The sheet Payment matching",
+        "due": "2027-04-14"
+      }
+    },
+    {
+      "id": "ask",
+      "ifVersion": 0,
+      "value": {
+        "task": "Ask clients for the rest",
+        "note": "An accountant approves each message",
+        "due": "2027-04-19"
+      }
+    },
+    {
+      "id": "review",
+      "ifVersion": 0,
+      "value": {
+        "task": "Go through unclear items",
+        "note": "Cash of Old Mill Cafe first",
+        "due": "2027-04-21"
+      }
+    },
+    {
+      "id": "file",
+      "ifVersion": 0,
+      "value": {
+        "task": "File the returns",
+        "note": "Always a person",
+        "due": "2027-04-30"
+      }
+    }
+  ]
+}

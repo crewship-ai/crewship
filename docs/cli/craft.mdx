@@ -1,0 +1,618 @@
+---
+title: "Craft Commands"
+description: "Use a process-local human session for an explicitly native Page."
+icon: "file-pen"
+stability: stable
+tag: Stable
+---
+
+# crewship craft
+
+This experimental human CLI uses the separate native profile. The server flag
+is off by default. Agent mandates and proposals are separate surfaces. Whole-document actions operate only on an
+existing explicit native Page and its qualified startup profile.
+
+```bash
+crewship craft availability <page>
+crewship craft preview <page>
+crewship craft view <page> [--output FILE]
+crewship craft versions <page>
+crewship craft version <page> <version> [--output FILE]
+crewship craft original-workbook <page> [--output FILE]
+crewship craft export-workbook <page> --output FILE [--version N]
+crewship craft export-word <page> --output FILE [--version N]
+crewship craft operations <page> --from N
+crewship craft undo-receipt <page> <operation-id>
+crewship craft calculation <page> [--retry | --calculate-signed]
+crewship craft agent-access <page> --chat <chat-id>
+crewship craft agent-access <page> --chat <chat-id> --edits off
+crewship craft presence <page> [--client ID] [--watch | --leave]
+crewship craft connect <page>
+crewship craft initialize <page> [--application word|sheet] --file <file|->
+crewship craft import <page> --file <workbook.xlsx> [--wait 10m]
+crewship craft task instruction|start|status|stop ...
+```
+
+`presence` sends one heartbeat to `POST /api/v1/pages/{slug}/craft/presence` and
+prints who else has the document open and who edits it now, a person or an
+agent. It takes no lease. Without read access it answers 404. `--leave` removes
+the tab named by `--client` and requires that ID.
+
+Use `crewship craft presence <page> --watch` to follow handoffs. It keeps
+one tab present and prints one update per heartbeat at the server’s interval.
+It stops on a failed request, including loss of access. Ctrl+C requests
+removal of the tab. If that request cannot reach the server, the tab expires
+when its heartbeats stop.
+
+`preview` reads only `GET /api/v1/pages/{slug}/craft/preview` under ordinary
+human authentication, without opening a native admission or acquiring a lease.
+A missing shared version or redirect is an error; it never falls back to private latest bytes.
+
+`view` reads `GET /api/v1/pages/{slug}/craft/view`: whether a PDF or CAD document
+can be read without its editor, and in which version. It takes no lease. While a
+drawing is being prepared `state` is `pending`; run it again later. With
+`--output FILE` it saves the PDF, which for a drawing is made from the DXF, and
+fails when none is ready. `--output -` writes it to standard output.
+
+Use `crewship craft original-workbook <page>` to download the exact original
+JSON of a legacy Sheet. It reads
+`GET /api/v1/pages/{slug}/craft/document/original-workbook` under a read-only
+admission, without a lease. The server requires private Page read access.
+The default is raw stdout. `--output FILE` writes a private file atomically.
+Neither undo nor restore can reverse the format conversion. After conversion,
+you can still download the exact original JSON with
+`crewship craft original-workbook <page> --output FILE`.
+
+To download a Sheet and inspect recent changes, use the following commands.
+All three require private Page read access and take no edit lease.
+
+```bash
+crewship craft export-workbook budget --output budget.xlsx --version 7
+crewship craft operations budget --from 7
+crewship craft undo-receipt budget "$operation_id"
+```
+
+`export-workbook` opens a read-only session and downloads the latest saved
+Sheet unless you select a version. The server audits exports and checks
+access to historical versions. Use `--output` (or `-o`) with the matching
+extension, `.xlsx` or `.xlsm`. Macro-enabled files retain their macros.
+A successful download atomically replaces the destination with a private file.
+The command prints the version, format, byte count and calculation state.
+Download does not wait for recalculation. Check that `calculation` is
+`current` before relying on formula results.
+
+To download a Word document, use `export-word` with a `.docx` output file:
+
+```bash
+crewship craft export-word handbook --output handbook.docx --version 7
+```
+
+It has the same access rules, audit and `--version` as `export-workbook`, and
+also replaces the destination only after a complete download. By
+default the file is the latest saved version, with `--version` the chosen one:
+text that is not saved yet is not in it. The command prints
+the version, format, byte count and `import_loss`: what was left out when the
+original file was imported, so this file lacks it too. `table-changes` are
+tracked changes to table rows and cells, `extension` is markup of Word
+extensions, `unchecked` are table changes nobody could check, and `unknown`
+means that the server could not tell. An empty list means that nothing is known
+to be missing.
+
+`operations` opens a read-only session and lists workbook versions after
+`--from` through the latest version. If you are more than 50 versions behind,
+reload the Sheet. When `replayable` is false, some changes cannot be replayed
+from this list.
+
+`undo-receipt` uses your ordinary human credential to look up a previously
+completed undo by operation ID. It reports the saved version and counts of
+restored and skipped cells. It never performs an undo. A missing receipt
+returns HTTP 404.
+
+`calculation` reads `GET /api/v1/pages/{slug}/craft/document/calculation`: whether
+the formula results in the Sheet's current file can be used. A Sheet made by a
+script often has none, and Crewship calculates it before anybody can edit it.
+`--retry` calculates it again after a failure. A digitally signed Sheet is not
+calculated by itself: `--calculate-signed` does it and saves a new version that
+no longer matches the signature. The signed file stays unchanged in its own
+version. When Crewship does not know a
+function in the Sheet, a person can accept that inside `crewship craft connect`
+(see below). Agents can read such a Sheet, but not change it.
+
+`agent-access` reads `GET /api/v1/pages/{slug}/craft/agent-access`: whether the
+agent of your private chat may change this Sheet if you attach it to your next
+message, and the reason when not. It changes nothing. With `--edits off`
+the owner of a document that this chat's agent created turns the agent's edits
+of it off (`PUT` on the same address). Off holds for every later message and
+stops a change already under way. Turn them back on in the browser: a token
+cannot.
+
+`availability` reads `GET /api/v1/pages/{slug}/craft/availability`. While an
+administrator has Word or Sheet draining or off, it reports `can_edit: false`
+and, if you have Edit, `edit_refusal: app_draining` or `app_disabled`: the
+reason a lease `acquire` would be refused with. While the server cannot open
+the document's editor, `editor_state` is `preparing`, `failed` (an administrator
+has to finish the installation, or add the earlier Word version the document
+needs) or `off`; it is left out once the editor is
+there. `connect`
+creates one session with `POST /api/v1/pages/{slug}/craft/sessions`, prints only
+its public `session_id`, then reads one JSON action per stdin line. The private
+session token stays in process memory and is attached as `X-Craft-Session`.
+Responses default to escaped NDJSON. With `-f yaml`, each response is a YAML
+document separated by `---`; stdin actions remain NDJSON. Availability honors
+the same output format flag. Authentication and workspace selection use the
+normal CLI context.
+
+A refusal prints the server's error text with the private session token
+removed, and exits with the usual [classified code](/cli/overview):
+`5` for a `409`, `2` for `400`/`422`, `7` for a `5xx`, `8` when the request
+never got a response. Under `--format json` the error envelope carries the
+status and the redacted body under `error.extensions`. A `409` on a lease action
+(`acquire`, `renew`, `release`, `request-handoff`, `handoff`) is followed by one
+`status` read so the message names the current holder, for example
+`(lease held by human "Jana", generation 12)`; the lease document is added to
+`error.extensions.lease`. A refusal whose body carries a `proposal` adds its
+state, so a stale proposal reads `(proposal state: stale)` while an already
+decided one keeps the server's "already decided" text. The native agent `task`
+commands keep their status-only messages (`native HTTP 503`), because their
+refusal bodies can describe a private runtime, but exit with the same codes.
+
+| Action | Route |
+|---|---|
+| `status` | `GET /api/v1/pages/{slug}/craft/lease` |
+| `acquire` | `POST /api/v1/pages/{slug}/craft/lease` |
+| `acquire-explicit` | `POST /api/v1/pages/{slug}/craft/lease/acquire` |
+| `renew` | `POST /api/v1/pages/{slug}/craft/lease/renew` |
+| `release` | `POST /api/v1/pages/{slug}/craft/lease/release` |
+| `request-handoff` | `POST /api/v1/pages/{slug}/craft/lease/request-handoff` |
+| `handoff` | `POST /api/v1/pages/{slug}/craft/lease/handoff` |
+| `reauthorize` | `POST /api/v1/pages/{slug}/craft/sessions/reauthorize` |
+| `end-session` | `POST /api/v1/pages/{slug}/craft/sessions/end`; ends this connection and its session without releasing the lease, so you can take it from a new `connect` at once. To let others edit, use `release` |
+| `watch` | `GET /api/v1/pages/{slug}/craft/events` |
+| `read` | `GET /api/v1/pages/{slug}/craft/document` |
+| `undo` | `POST /api/v1/pages/{slug}/craft/document/undo` |
+| `migrate-workbook` | `POST /api/v1/pages/{slug}/craft/document/migrate-workbook` only after a legacy Sheet response |
+| `versions` | `GET /api/v1/pages/{slug}/craft/document/versions` |
+| `save` | `POST /api/v1/pages/{slug}/craft/document/save` |
+| `import` | `POST /api/v1/pages/{slug}/craft/document/import` |
+| `restore` | `POST /api/v1/pages/{slug}/craft/document/restore` |
+| `reconcile` | `POST /api/v1/pages/{slug}/craft/document/reconcile` |
+| `share` | `POST /api/v1/pages/{slug}/craft/document/share` |
+| `proposals` | `GET /api/v1/pages/{slug}/craft/proposals` |
+| `proposal` | `GET /api/v1/pages/{slug}/craft/proposals/{proposal_id}` |
+| `accept-proposal` | `POST /api/v1/pages/{slug}/craft/proposals/{proposal_id}/accept` |
+| `reject-proposal` | `POST /api/v1/pages/{slug}/craft/proposals/{proposal_id}/reject` |
+
+To undo one agent change in a Sheet, acquire editing and use the generation
+returned in that same connection. Replace the example ID and generation with
+the operation you want to undo and the generation you hold.
+
+```json
+{"action":"acquire"}
+{"action":"undo","operation_id":"change-42","generation":"7"}
+{"action":"release","generation":"7"}
+```
+
+Check the receipt’s `restored` and `skipped` counts. Cells changed since the
+agent’s edit may be skipped. If the undo response is lost, do not repeat the
+POST blindly. Check the result with the same `operation_id` using
+`crewship craft undo-receipt <page> <operation-id>`. Read the Sheet again for the current version.
+
+Use `{"action":"migrate-workbook"}` to open an older Sheet with conversion.
+It reads first. Only a `409 legacy_workbook` response triggers conversion,
+which needs edit access. On success it reads the document again and prints
+that result. A plain `read` leaves the original unchanged.
+Neither undo nor restore can reverse the format conversion. After conversion,
+you can still download the exact original JSON with
+`crewship craft original-workbook <page> --output FILE`.
+
+A Read grantee can open `connect`, but only `status`, `watch` and `reauthorize`
+answer: they report who holds the lease, never content. `read`, `versions`,
+`proposals` and `proposal` need edit rights or the workspace owner or admin read
+rule and otherwise answer `403` (exit code `4`). Comment alone cannot open
+`connect`. Read the shared version with `crewship craft preview <page>`.
+
+`share` needs the Page's owner. Edit rights and the workspace owner or admin role
+are not enough: they answer `403` (exit code `4`) with
+`only the page owner may share a version`, even while holding the lease. The
+lease row's `can_share` says whether this connection may share.
+
+```json
+{"action":"status"}
+{"action":"acquire"}
+{"action":"acquire","purpose":"restore"}
+{"action":"renew","generation":"9007199254740993"}
+{"action":"handoff","generation":"9007199254740993","request_id":"server-issued-target-request"}
+{"action":"watch"}
+{"action":"proposals"}
+{"action":"accept-proposal","proposal_id":"ncp_0123456789abcdef01234567","generation":"9007199254740993"}
+{"action":"calculation"}
+{"action":"edit-anyway","version":"7"}
+{"action":"share-anyway","version":"7"}
+```
+
+`calculation` prints the state of the Sheet's formula results. `edit-anyway` and
+`share-anyway` accept, for the version you name, that some results may be wrong.
+Each is recorded and holds only in this connection. `edit-anyway` also covers the
+versions you save here until another formula has no result; `share-anyway` covers
+one version and needs the page's owner.
+
+A Sheet that could not be calculated cannot be edited, but you can restore an
+earlier version. `acquire` with `"purpose":"restore"` takes the lease for that:
+`restore` and `import` go through with it, `save` does not. When the restored
+version has to be calculated, Crewship gives the lease back and starts.
+
+### Version history
+
+`crewship craft versions <page>` opens one native admission
+(`POST /api/v1/pages/{slug}/craft/sessions`), reads
+`GET /api/v1/pages/{slug}/craft/document/versions` under it and exits. It never
+acquires the lease and never writes; the private session token is not printed.
+Inside `connect`, the `versions` action reads the same listing on the open
+connection.
+
+The listing needs the same rights as `read`: edit rights, or the workspace
+owner or admin read rule. A Read or Comment grantee or a non-member gets the same
+refusal as `read` (`403`, exit code `4`); `crewship craft preview <page>` is how a
+Read or Comment grantee reads the document. While the workspace feature flag
+`craft_version_history` is off (the default), the route answers `404` (exit code
+`3`) to anyone who has those rights.
+
+```bash
+crewship craft versions @PAGE_ID --format json
+```
+
+```json
+{
+  "currentVersion": "3",
+  "truncated": false,
+  "versions": [
+    {"version": "3", "createdAt": "2026-10-31T10:00:00Z", "author": {"actorId": "user:USER_ID", "kind": "human", "displayName": "Pavel"}, "restoredFrom": "1", "current": true},
+    {"version": "2", "createdAt": "2026-10-31T09:00:00Z", "author": {"actorId": "user:USER_ID", "kind": "human", "displayName": "Pavel"}, "proposal": {"id": "ncp_0123456789abcdef01234567", "author": {"actorId": "agent:AGENT_ID", "kind": "agent", "displayName": "Drafting Agent"}}, "current": false},
+    {"version": "1", "createdAt": "2026-10-31T08:00:00Z", "author": {"actorId": "user:USER_ID", "kind": "human", "displayName": "Pavel"}, "current": false}
+  ]
+}
+```
+
+Versions are newest first; `current` marks the head. At most 200 entries are
+returned; `truncated: true` means older versions exist and remain restorable.
+Entries carry no document bytes.
+
+A version saved by accepting an agent proposal carries `proposal` with the
+proposal's `id` and its agent `author`. The entry's own `author` is the person
+who accepted it: the approver and the writer. In the example, version 2 is
+Pavel's accepted save of the Drafting Agent's proposal. `crewship craft version`
+returns the same `proposal` object for that version.
+
+### Read one saved version
+
+`crewship craft version <page> <version>` opens the same read-only admission,
+reads `GET /api/v1/pages/{slug}/craft/document/versions/{version}` and exits.
+It returns that version's complete bytes (base64 in `bytes`), its time and
+author, whether it is the current version, and the editor profile needed to
+open it read-only. Use it to preview or diagnose an old version without
+touching the document: it never acquires the lease, never writes and never
+changes the shared version.
+
+For large workbooks use `--output FILE`. The CLI requests a binary response,
+reads up to 1 MiB of framed metadata and streams the saved XLSX or XLSM
+unchanged (up to 256 MiB). It replaces the destination atomically with a
+private file (mode `0600`) and prints only metadata. With `--output -` it
+streams only document bytes to stdout. Check the exit status before using
+piped data because a failed transfer can leave partial output.
+
+Servers returning JSON still work within the existing limits of 45 MiB for
+the response and 32 MiB for decoded file output. Without `--output` the
+command requests JSON and keeps the 45 MiB response limit.
+
+The version must be a canonical positive decimal integer within the signed
+64-bit range. A non-positive, non-canonical or overflowing version returns
+validation exit code `2` before authentication, admission or any HTTP request;
+machine-readable errors also carry `error.exit_code: 2`. For a negative
+positional value, place it after `--` (for example,
+`crewship craft version @PAGE_ID -- -1`) so it is checked as a version rather
+than parsed as a flag.
+
+```bash
+crewship craft version @PAGE_ID 2 --format json
+crewship craft version @PAGE_ID 2 --output v2.json --format json
+crewship craft version @SHEET_ID 3 --output saved.xlsm
+```
+
+```json
+{"version": "2", "currentVersion": "3", "current": false, "createdAt": "2026-10-31T09:00:00Z", "author": {"actorId": "agent:AGENT_ID", "kind": "agent", "displayName": "Drafting Agent"}, "applicationId": "wordcraft", "enginePin": "…", "editorBundle": "…", "editorURL": "…", "bytes": "eyJ2IjoyfQ=="}
+```
+
+It needs the same rights as `read` and the same `craft_version_history` flag
+as the listing. A Read or Comment grantee or a non-member gets `403` (exit code
+`4`) for every version, the shared one included; a missing version, or the flag
+off, gets `404` (exit code `3`), and only someone who may read learns that a
+version does not exist. A workspace owner
+or admin reading another member's document is audited exactly like `read`
+(`artifact.private_owner_accessed` or `artifact.workspace_admin_accessed`); if
+the audit entry cannot be written, nothing is returned. The listing is audited
+the same way.
+
+To restore, use the `restore` action inside `connect` while holding the lease.
+It is the fenced write a save uses (current generation, `baseVersion` equal to
+the latest version) and appends `baseVersion + 1` with the target's content;
+nothing is deleted:
+
+```json
+{"action":"restore","snapshot":{"workspaceId":"WORKSPACE","pageId":"PAGE","applicationId":"wordcraft","enginePin":"ENGINE_PIN","sessionId":"PUBLIC_SESSION_ID","generation":"1","baseVersion":"3","targetVersion":"1"}}
+```
+
+A stale generation, a moved-on `baseVersion` or a missing lease answers `409`
+(exit code `5`); without edit rights the answer is `403`. For the lease holder,
+a `targetVersion` that does not exist answers `404` (exit code `3`).
+
+### Agent proposals
+
+When a person holds the lease, an agent task does not wait or steal it: its
+`craft_propose` tool records a complete candidate over the exact version it read
+and leaves the document unchanged. `proposals` lists them (author, base version,
+summary, state); `proposal` returns the candidate bytes for comparison.
+`accept-proposal` saves the candidate as this connection's own write: it needs
+the current generation of this connection's lease and re-checks Page rights, the
+lease and that the document is still at the proposal's base version, all in one
+transaction. If the document changed meanwhile, the proposal becomes `stale` and
+nothing is applied. `reject-proposal` needs write rights but no lease. Decisions
+are final.
+
+A decided proposal names who decided it and when: `decided_by` (`actor_id`,
+`display_name`, `kind`) and `decided_at`. `kind` is `human` for the person who
+accepted or rejected it, and also for the person whose `accept-proposal` found
+the document changed and recorded it `stale`. `kind` is `system`
+(`system:superseded`) only when a newer agent proposal marked an open proposal
+stale before anyone decided. An open proposal has neither field.
+
+```json
+{"id": "ncp_0123456789abcdef01234567", "author": {"actor_id": "agent:AGENT_ID", "display_name": "Drafting Agent", "kind": "agent", "agent_id": "AGENT_ID"}, "base_version": 1, "summary": "Insert greeting", "created_at": "2026-10-31T08:30:00Z", "state": "accepted", "result_version": 2, "decided_by": {"actor_id": "user:USER_ID", "display_name": "Pavel", "kind": "human"}, "decided_at": "2026-10-31T09:00:00Z"}
+```
+
+Use the actual generation returned by the server; it is a canonical positive
+int64 decimal **string**. Handoff targets an opaque server-issued request ID,
+never an actor supplied by the CLI. Unknown fields, including a different Page
+or session, are rejected. Lease/control action lines are limited to 16 KiB. Document mutation lines use
+`{"action":"save","snapshot":{...}}` (or import/restore/reconcile) with the exact
+[whole-document binding](/specs/craft-native); the decoded native bytes are
+bounded to 32 MiB and the encoded NDJSON line to 45 MiB. A document `read` response
+may also use 45 MiB; other responses and SSE events remain bounded to 64 KiB. A
+connection accepts at most 4096 actions. Native bytes are base64, never HTML
+exports. The snapshot public session ID must match this connection; private
+admission tokens never belong in the snapshot. No automatic mutation retry
+occurs after a conflict or unknown ACK.
+
+### Confirm a save after a lost reply
+
+Give each `save` a fresh `attemptId` in its snapshot: 8 to 64 of
+`[A-Za-z0-9_-]`, chosen by you. `import` takes it too; `share` and `restore`
+refuse it. If the reply is lost but the `connect` process is still running, send
+`reconcile` on that same connection with the original snapshot fields, without
+`bytes`, and the same `attemptId`:
+
+| Answer | Meaning | Next step |
+|---|---|---|
+| Exit 0, receipt | The save committed at `baseVersion + 1`. | Nothing to send. |
+| `410` (exit `1`) | Under your live lease, that attempt did not commit and never will. | Open a new connection and save again with a fresh `editorRevision` and `attemptId`. |
+| `409` (exit `5`) | Unconfirmed: no `attemptId`, or this session no longer holds the live lease. Nothing was recorded. | Keep the local draft and follow the steps below. |
+
+Reconcile is bound to the original admission. The server compares the session in
+the snapshot with the session that committed, and the admission token lives only
+in the `connect` process, so another process can never confirm the save.
+
+### Recover after losing the `connect` process
+
+There is no reconcile from a new process. The original snapshot is refused
+before any request with `invalid native snapshot binding` (exit `1`), because
+its `sessionId` is not the new connection's. With `sessionId` rewritten, the
+server answers `409` (exit `5`) even when the save committed. A `410` from a
+different session says nothing about the old attempt either: it answers for that
+session's own attempts, and the old save may still have committed. Do not use
+reconcile here. Check the history instead:
+
+1. Keep the local draft and note the `baseVersion` of the lost save.
+2. Open a new `connect` and send `acquire`. The old lease lapses about 15 seconds
+   after its process stops, and `acquire` is refused with `409` (exit `5`) until
+   then, which ends that connection, so start a new one and try again. The new
+   generation fences the old session: its save can no longer publish.
+3. Send `read` and compare `version` with the lost `baseVersion`.
+4. If `version` still equals `baseVersion`, nothing committed. Save again with a
+   fresh `editorRevision` and `attemptId`.
+5. If `version` is higher, inspect `baseVersion + 1` with
+   `crewship craft versions <page>` and
+   `crewship craft version <page> <version> --output candidate.json`. Without the
+   `craft_version_history` flag these answer `404` (exit `3`); `read` then shows
+   only the head.
+6. If the sha256 of `candidate.json` equals your `contentHash` and the author is
+   you, the save committed: do not save again. Otherwise someone else wrote that
+   version: merge your draft onto the head and save at the current version.
+
+`watch` consumes the server's live SSE stream until cancellation or stream end;
+it does not process later stdin actions. Only a valid `session_retired` event
+is a confirmed clean end; unexpected EOF reports an unconfirmed disconnect.
+The server heartbeat renews the
+current holder while connected. Other actions have the normal CLI request
+timeout. A failed mutation stops processing without an automatic retry or
+reacquisition. EOF does not save content or release/reacquire a lease; send an
+explicit `release` when wanted. Reauthorization uses the current CLI credential
+and cannot revive an expired admission or replace its original authority.
+
+## crewship craft initialize
+
+`crewship craft initialize <page> [--application word|sheet] --file <file|->`
+calls `POST /api/v1/pages/{slug}/craft/initialize`. Word (the default) and
+legacy Sheet JSON accept up to 32 MiB. The aliases `wordcraft` and `gridcraft`
+select Word and Sheet respectively. Unknown applications exit 2 before a request.
+
+For a workbook Sheet, supply the original XLSX or XLSM. The CLI recognizes the
+ZIP signature and streams the file unchanged as `application/octet-stream` to
+a server supporting binary initialization. The server defaults to 80 MiB for
+new uploads. Administrators can configure a different limit up to the 256 MiB
+technical ceiling. Quotas, available resources and archive validation still
+apply. Stdin and pipes require temporary disk space for a private copy to
+check the size before upload. For slow transfers, set `CREWSHIP_HTTP_TIMEOUT`
+in seconds (default 30).
+
+```bash
+crewship craft initialize @PAGE_ID --application sheet --file workbook.xlsx
+crewship craft initialize @OTHER_PAGE_ID --application sheet --file - < workbook.xlsm
+```
+
+The Page must already exist, be empty, and be personally owned by the
+current human with `pages:write`. The server chooses all qualified pins and
+atomically creates its initial native version and lease. This does not convert
+legacy content or create a Page.
+
+The command retains the issued private admission in its process and prints only
+public session, Page, application, generation and version strings. Subsequent
+NDJSON actions use that admission exactly as `connect`; there is no implicit
+second session or lease acquisition. EOF does not release or commit content.
+Use an explicit `release` action when required. `--file -` consumes stdin as
+raw native bytes and ends without subsequent NDJSON actions.
+
+
+## crewship craft import
+
+`crewship craft import <page>` converts an .xlsx workbook into a legacy native
+Sheet on a server configured for native JSON Sheets. The Page must be empty
+and owned by the signed-in user. On a server that stores workbook files directly,
+use `crewship craft initialize <page> --application sheet` with the workbook.
+
+- `--file` specifies the local .xlsx workbook to upload. It is required and the
+  upload limit is 64 MiB.
+- `--wait` sets the conversion polling timeout. It defaults to `10m`. If the
+  timeout expires, the server can still finish the conversion.
+
+The command fetches the converted document after the job is ready and uses
+`craft initialize` to save its first version.
+
+## crewship craft task
+
+These human commands require the separate default-off native agent flag and
+current Page write rights. They use normal CLI authentication and workspace
+selection; they do not create an editor session or borrow an agent identity.
+
+### crewship craft task instruction
+
+```sh
+crewship craft task instruction AGENT "Rewrite the summary" --workspace WORKSPACE
+```
+
+Opens a new private chat with the agent and saves the instruction there without
+an agent turn, the same way the editor's "Upravit agentem" does. The text
+reaches no ordinary run, agent log or journal entry, and a later message in the
+chat cannot repeat it. Prints `chat_id` and `message_id` for `task start`. The
+command fails if the server does not confirm the save.
+
+### crewship craft task start
+
+```sh
+crewship craft task start @PAGE --chat-id CHAT --message-id MESSAGE --whole-document --workspace WORKSPACE
+```
+
+`--chat-id` selects the registered agent chat, `--message-id` selects your own
+instruction saved by `craft task instruction` and `--whole-document` supplies
+explicit consent for this one task. All three are required; consent defaults to
+false and `--whole-document=false` is refused before any request. An ordinary
+chat message or a group chat message answers `403`. Acceptance means queued,
+not executed or saved. Start never automatically retries or follows redirects.
+The agent's crew must be on the enabled
+[agent artifact policy](/cli/artifacts#agent-publishing-policy); otherwise start
+answers `403` and nothing is queued. Removing the crew or disabling the policy
+stops a running task at its next step: any agent tool call (including reads),
+dispatch or confirmation.
+
+When you can see and edit the Page, a refused start names its reason, and the
+error reads `native HTTP 403 (REASON: what to fix)` (exit code `4`). Under
+`--format json` the error envelope carries it as `extensions.reason`. Without
+Page access the refusal stays a bare `native HTTP 403`: it tells nobody whether
+the Page, chat or policy exists. Nothing is queued after any refusal.
+
+| Reason | What it means |
+|---|---|
+| `workspace_policy_disabled` | The workspace agent artifact policy is off, or it was never saved and agent access from chat (`artifact_agent_access_modes`) is off. |
+| `crew_not_allowed` | The policy is on, but the agent's crew is not on it. |
+| `chat_unavailable` | The chat does not exist or you cannot use it. |
+| `chat_not_private` | The chat is not a private chat you created, for example a group chat. |
+| `instruction_not_recorded` | The message is not your instruction saved by `craft task instruction`, for example an ordinary turn. |
+| `instruction_unusable` | The saved instruction is empty or too large. |
+| `agent_unavailable` | The chat's agent or its crew was removed or has expired. |
+| `not_owner_or_delegated` | You do not own the document, and its owner has not given this agent write. |
+| `duplicate_task` | This message already started a task on this document. Record a new instruction. |
+| `capacity` | The server is running its maximum number of agent tasks. Try again later. |
+| `credential_expiring` | Your sign-in expires before the task could run. Sign in again. |
+| `clock_unavailable` | The server clock is unavailable. Try again later. |
+| `task_too_large` | The task input is over the size limit. Shorten the instruction. |
+
+The CLI prints only these values. It never prints any other text from a refusal body.
+
+`--mode` says whether the agent may change the document or only propose a
+change:
+
+| Mode | What the agent does |
+|---|---|
+| omitted | `apply` when the document is in your personal space (private, not in a folder, owned by you); `propose` anywhere shared |
+| `propose` | Reads the document and calls `craft_propose`. The document stays unchanged until a person accepts the proposal. |
+| `apply` | Saves the change directly. On a shared document, this explicit choice is the mandate. |
+
+In a Word document, a PDF, a drawing or a presentation the agent has the same
+tools as in a chat, including replacing text, when they are turned on for the
+workspace. A change that needs a person's decision, or that comes while a
+person is editing, ends as a proposal.
+
+The server checks the mode on every agent write, even when nobody else holds
+the editor. A task without `apply` answers `409` with `reason:
+proposal_required` to `craft_apply` and to lease acquisition. An implicit
+`apply` lasts only while the document stays in your personal space. Moving the
+document, or changing who it is shared with, stops the running task; start a
+new one from the new location.
+
+### crewship craft task status
+
+```sh
+crewship craft task status @PAGE WORK_ID --workspace WORKSPACE
+```
+
+Status reads the actual bounded host timeline and the last confirmed receipt.
+That receipt is historical; an uncertain or in-flight later attempt is not Saved.
+
+When the agent has ended, `reply` holds its closing answer, or `failure` says
+why nothing changed. Only the person who started the task can read them, and
+they are kept only until the server restarts.
+
+### crewship craft task stop
+
+```sh
+crewship craft task stop @PAGE --workspace WORKSPACE
+```
+
+Stop withdraws your current agent mandate for that Page and requests process
+termination. The response distinguishes revoked custody from a process whose
+stop is still pending. It cannot force a human holder and does not replay a
+failed mutation. Existing document content and versions remain available.
+
+
+## Publish a native preview from the current connection
+
+Use the `share` NDJSON action inside `crewship craft connect <page>` after
+acquiring the current lease and confirming the saved native version. It works
+for every document application: `wordcraft`, `gridcraft`, `cadcraft`,
+`figcraft`, `pdfcraft` and `deckcraft`. The first row of the connection has the
+`page_id`, `application_id` and `session_id`; `enginePin` and the version come
+from `read`. When an action fails, the command ends and gives back the lease it
+holds. Its
+`snapshot` contains only `workspaceId`, `pageId`, `applicationId`, `enginePin`,
+public `sessionId`, `generation`, `baseVersion` and `targetVersion`. Versions and
+generations are canonical positive decimal strings. Do not include native bytes,
+`editorRevision` or `contentHash`: publishing selects an existing committed
+version and cannot save a pending buffer. The server checks current edit rights,
+lease generation, latest-version CAS and an atomic publication audit.
+
+```json
+{"action":"share","snapshot":{"workspaceId":"WORKSPACE","pageId":"PAGE","applicationId":"wordcraft","enginePin":"ENGINE_PIN","sessionId":"PUBLIC_SESSION_ID","generation":"1","baseVersion":"2","targetVersion":"2"}}
+```
+
+The opaque admission bearer stays in the existing connect process and its HTTP
+header. It is never an argument or printed response field. Publication is sent
+once; a refusal, redirect or lost response never triggers a replay. The `phase: "shared"`
+receipt confirms only publication of that version, not an unsaved native buffer.

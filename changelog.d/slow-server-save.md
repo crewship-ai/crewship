@@ -1,0 +1,1 @@
+- **Saving a document could keep starting over on a slow server.** Once the server confirms the timed-out save cannot commit, the editor makes one longer attempt. If that also times out and the server confirms nothing was saved, the editor offers Try again.

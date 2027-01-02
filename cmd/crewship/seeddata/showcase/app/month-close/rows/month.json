@@ -1,0 +1,16 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "last",
+      "ifVersion": 0,
+      "value": {
+        "received": 242,
+        "expected": 252,
+        "matched": 0.94,
+        "closed": 2,
+        "clients": 5
+      }
+    }
+  ]
+}

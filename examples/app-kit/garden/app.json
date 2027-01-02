@@ -1,0 +1,218 @@
+{
+  "schema_version": 1,
+  "lang": "en",
+  "title": "Garden by the lake (sample)",
+  "theme": {
+    "style": "editorial",
+    "accent": "#2F6B45"
+  },
+  "logo": {
+    "file": "brand/logo.png",
+    "alt": "Lake Gardens (made-up company)"
+  },
+  "screens": [
+    {
+      "id": "garden",
+      "title": "Your garden",
+      "blocks": [
+        {
+          "id": "cover",
+          "type": "hero",
+          "title": "Garden by the lake",
+          "subtitle": "Sample. The garden, the company and the pictures are made up.",
+          "image": {
+            "file": "views/garden.png",
+            "alt": "Drawing of a garden with a terrace, a pond and four trees"
+          }
+        },
+        {
+          "id": "intro",
+          "type": "text",
+          "content": [
+            {
+              "paragraph": "This page belongs to your garden. You will find the design, the drawings and photos of the work here, and we add to it as we go."
+            }
+          ]
+        },
+        {
+          "id": "model",
+          "type": "model",
+          "title": "Walk around the garden",
+          "file": "models/garden.glb",
+          "image": {
+            "file": "photos/planting.png",
+            "alt": "The whole garden from the south-east corner"
+          },
+          "description": "The design in 3D, with plants as they will look in about five years."
+        },
+        {
+          "id": "views",
+          "type": "gallery",
+          "title": "How it will look",
+          "images": [
+            {
+              "file": "views/terrace.png",
+              "alt": "View across the lawn to the terrace and the table",
+              "caption": "From the hedge to the terrace"
+            },
+            {
+              "file": "views/garden.png",
+              "alt": "The garden from above, from the south-west corner",
+              "caption": "From above"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "progress",
+      "title": "Progress",
+      "blocks": [
+        {
+          "id": "tasks",
+          "type": "tasks",
+          "title": "What is ahead of us",
+          "source": {
+            "collection": "tasks",
+            "sort": "due",
+            "limit": 50
+          },
+          "fields": {
+            "title": "task",
+            "note": "note",
+            "due": "due"
+          },
+          "done": "tasks-done"
+        },
+        {
+          "id": "photos",
+          "type": "gallery",
+          "title": "From the site",
+          "images": [
+            {
+              "file": "photos/start.png",
+              "alt": "The empty plot in front of the house",
+              "caption": "Before we started"
+            },
+            {
+              "file": "photos/paths.png",
+              "alt": "The terrace, the stepping stones and the pond are finished",
+              "caption": "Terrace, path and pond"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "documents",
+      "title": "Documents",
+      "blocks": [
+        {
+          "id": "offer",
+          "type": "file",
+          "file": "docs/offer.pdf",
+          "title": "Price offer",
+          "description": "A sample. All amounts are made up."
+        },
+        {
+          "id": "plan",
+          "type": "file",
+          "file": "docs/plan.pdf",
+          "title": "Planting and paving plan",
+          "description": "One A3 sheet, dimensions in metres"
+        }
+      ]
+    },
+    {
+      "id": "diary",
+      "title": "Diary",
+      "blocks": [
+        {
+          "id": "entries",
+          "type": "cards",
+          "title": "What we did",
+          "source": {
+            "collection": "diary",
+            "sort": "-sent_at",
+            "limit": 50
+          },
+          "photos": true,
+          "fields": {
+            "title": "what",
+            "date": "sent_at",
+            "text": "note"
+          }
+        },
+        {
+          "id": "new-entry",
+          "type": "form",
+          "title": "New entry",
+          "collection": "diary",
+          "submit": "Add to the diary",
+          "author": true,
+          "fields": [
+            {
+              "name": "what",
+              "label": "What we did",
+              "kind": "text",
+              "required": true
+            },
+            {
+              "name": "note",
+              "label": "Details",
+              "kind": "long_text"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "questions",
+      "title": "Questions",
+      "blocks": [
+        {
+          "id": "wishes",
+          "type": "form",
+          "title": "Before we order the plants",
+          "answers": true,
+          "submit": "Send answers",
+          "fields": [
+            {
+              "name": "colours",
+              "label": "Which colours do you like, and which not?",
+              "kind": "long_text",
+              "required": true
+            },
+            {
+              "name": "time",
+              "label": "How much time do you want to spend on the garden?",
+              "kind": "choice",
+              "required": true,
+              "options": [
+                "Under an hour a week",
+                "1 to 3 hours a week",
+                "More than 3 hours a week",
+                "None, somebody will look after it"
+              ]
+            },
+            {
+              "name": "children",
+              "label": "Will children play in the garden?",
+              "kind": "yes_no"
+            },
+            {
+              "name": "animals",
+              "label": "Will animals use the garden?",
+              "kind": "yes_no"
+            },
+            {
+              "name": "wishes",
+              "label": "What else do you wish for?",
+              "kind": "long_text"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

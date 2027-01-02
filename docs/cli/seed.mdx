@@ -1,0 +1,639 @@
+---
+title: "Seed"
+description: "Provision a coherent small-business demo — crews, agents, credentials, routines, Pages, and executable issues — through the REST API."
+icon: "leaf"
+stability: stable
+tag: Stable
+---
+
+# crewship seed
+
+Replaces the old `prisma/seed.ts` script. Creates a demo environment — admin user, workspace, connected crews, agents with system prompts, credentials, integrations, routines, Pages, and executable issues — entirely through the REST API so business logic (validation, encryption, audit logging) is exercised end-to-end.
+
+The content is one fictional small business — **Harbor Goods** — told as four connected **business stories**, each run by one crew with local sample data and no third-party accounts: **Sales** (a customer inquiry waiting 26 hours), **Finance** (an overdue invoice among matched payments), **Marketing** (a contact-form submission that never arrived) and **Shipping** (a late parcel inside its claim window). Each story ships a TODO Issue, a Page and three routines — a deterministic **check**, an optional **AI draft** and a **resolution** that waits for a human before it saves anything. **Crewship Lab** adds real workspace telemetry and a bounded live container monitor. Every story can be run again and checked with [`crewship seed verify`](#crewship-seed-verify). The legacy external-source demo packs are no longer installed (see the [demo packs guide](/guides/demo-packs)), and synthetic model-regression routines stay out of the product demo (`--with-evals`).
+
+```bash
+crewship seed --server <url> [flags]
+```
+
+On a fresh database, seed creates the admin user (`demo@crewship.ai`) using the one-time setup code. For a loopback server the CLI checks the local installation directory for `bootstrap-token`. Use `--setup-token-file <path>` to specify a private file for a different installation. On an existing database, it requires authentication (run `crewship login` first) and a selected workspace.
+
+The server target must be explicit; seed does not infer it from `.env.local`,
+the working directory or an active default profile. Export a provider credential
+or pass a supported Codex login before running a functional demo. Use
+`--offline-demo` for an explicit control-plane fixture without model execution.
+The server may still build crew images automatically when their configuration
+is created; this option suppresses seed's explicit provisioning requests and
+automatic model runs, rather than disabling the server's image build queue.
+Bootstrap credentials are stored in a profile for the target server; unrelated
+default selections are preserved.
+
+## Full dataset
+
+Run the full dataset explicitly as the OWNER of a development workspace. Supply
+its workspace ID and a model credential. For a remote development installation,
+set `SEED_DEV_SERVER` to its HTTPS origin before running the command.
+The server must report `dev` or `development` through its security posture
+API. The CLI checks the operator's OWNER role before writing any data.
+
+```bash
+crewship seed --server "$SEED_DEV_SERVER" --workspace "$WORKSPACE_ID" --dataset full
+```
+
+The CLI provisions the role accounts, runs the base seed with agent memory,
+adds the human team chat and then runs the UI tour. The CLI reads workspace resources on each invocation and preserves existing
+role grants and demo content. Keep the private team-chat state directory for
+the next invocation. Each phase reports CREATED, EXISTING, FAILED or SKIP.
+Full requires an existing authenticated workspace and refuses
+`--nuke` and `--offline-demo`.
+
+Before creating the showcase, `--dataset full` enables Word, Sheet, CAD,
+FigCraft, PDF and presentations at the instance level where the release offers them.
+The server verifies the editor packages. A locked-off application or a file
+editor without a package is reported as `PREREQ`. The seed skips those files
+without creating empty Pages. An editor that is turned on but failed to
+download or verify is installed again; if it still does not start, the step
+and the verification report it as failed rather than as a prerequisite. Run the full seed again after an upgrade to
+add newly supported samples. The ordinary seed uses the editors already available.
+
+The full dataset also makes `demo@crewship.ai` an instance administrator, so the demo owner can open the instance administration settings and receive the instance-level scenarios. An existing grant is left unchanged.
+
+When an operator has verified that the running development server enables demo scenarios for the selected workspace, add `--operator-attests-demo-scenarios`. If every fixed scenario returns HTTP 404, the report identifies a server release prerequisite. Without this attestation, those missing scenarios count as failures.
+
+The sample chat approval expires after one hour. The seed and read-only verifier report `POLICY` when the original decision and approval confirm this expiry. To request a new sample approval, run the full seed with `--refresh-expired-gate`. The CLI checks the previous approval and its dedicated chat before submitting another run.
+
+### Optional accounts in the full dataset
+
+Supply development account credentials through the process environment. Store the source values in a secret manager or in an owner-managed file with mode `0600` outside the checkout. Keep the private seed state directory between runs so the CLI can recognize credentials it created and refresh a rotated token.
+
+| Account | Environment variables | Crew and verification |
+| --- | --- | --- |
+| Google account | `SEED_GOOGLE_EMAIL` and `SEED_GOOGLE_PASSWORD` | Stores a crew-scoped secret for Operations. Google Drive consent is a separate step. |
+| GitHub | `SEED_GITHUB_TOKEN` | Binds `GH_TOKEN` to Engineering and reads the authenticated account. |
+| Google Drive | `SEED_GOOGLE_OAUTH_ACCESS_TOKEN`, or `SEED_GOOGLE_OAUTH_CLIENT_ID` and `SEED_GOOGLE_OAUTH_CLIENT_SECRET` | Operations reads file-list metadata after authorization. |
+| Linear | `SEED_LINEAR_OAUTH_ACCESS_TOKEN`, or `SEED_LINEAR_OAUTH_CLIENT_ID` and `SEED_LINEAR_OAUTH_CLIENT_SECRET` | Engineering reads the authorized viewer identity. |
+
+A missing optional group reports `SKIP`. A registered OAuth client awaiting consent reports `PREREQ`. After granting consent, rerun the same command to verify the stored authorization. A rejected provider read reports `FAILED`. The summary includes the step and its status and omits credential values.
+
+## Development inbox scenarios
+
+The server registers `POST /api/v1/demo/scenarios` when its process starts with all three settings below. Restart the development service after changing them.
+
+| Setting | Required value |
+| --- | --- |
+| `CREWSHIP_ENV` | `dev` or `development` |
+| `CREWSHIP_DEMO_SCENARIOS` | `1` |
+| `CREWSHIP_DEMO_WORKSPACE_ID` | The ID of the selected demo workspace |
+
+An unset switch, an unrecognized environment or a request in another workspace returns HTTP 404. A workspace owner with administrative workspace scope can submit a versioned scenario, for example `{"key":"missed_schedule","version":1}`. The server chooses the affected resources. Provider login, backup incident and system notice also require instance administration. Their personal notifications require the demo owner to hold instance administration on the isolated development installation.
+
+A completed request returns its scenario key, status and resource ID. `CREATED` and `EXISTING` identify a domain object or its inbox projection. `MISSING` means a prerequisite or a verifiable result is absent. A model-backed scenario can return HTTP 202 while its original assignment runs. Repeat the same request to obtain its result.
+
+The backup incident checks the first recovery point of a dedicated, manually run local plan. The full dataset registers the public half of its private recovery key as the instance backup key `Demo dispatch recovery`. The private identity stays in the seed’s private state directory on the operator’s machine. Retrying the incident runs the normal encrypted backup.
+
+## Flags
+
+| Flag | Default | Purpose |
+| --- | --- | --- |
+| `--offline-demo` | `false` | Create a control-plane fixture without model credentials or execution. Incompatible with execution smoke tests, backup self-tests and Codex login. Supports `--with-memory` through the server API. |
+| `--offline-codex` | `false` | With `--offline-demo`, create Codex agents and Codex routine definitions in a fresh workspace without a model login or execution. |
+| `--ui-tour` | `false` | Add the [UI tour](#ui-tour-for-visual-acceptance) on top of an already seeded demo workspace. Additive and idempotent; needs no provider credentials. Refused together with `--nuke` and the other phase flags. |
+| `--nuke` | `false` | Delete all workspace contents before seeding. Runs *after* auth, so a missing/invalid token won't wipe the wrong workspace. **Prompts for confirmation** — see below. |
+| `--yes` | `false` | Skip the `--nuke` confirmation prompt (for CI/scripts). Without it, an interactive nuke requires typing the workspace slug; a non-interactive session refuses to nuke unless `--yes` is set. |
+| `--skip-issues` | `false` | Skip the issue/project/label phase. Useful when you only need crews + agents and want a faster seed. |
+| `--skip-showcase` | `false` | Skip the [showcase](#showcase-documents-and-artifacts): twelve Apps, documents, sheets, PDFs, drawings, designs and presentations. Refused together with `--ui-tour`. |
+| `--with-evals` | `false` | Also install the synthetic model-regression routine catalogue. Intended for eval development, not the normal product demo. |
+| `--password <pw>` | `password123` | Admin password used by bootstrap. The default is the dev convention `password123` — override in any non-local environment. |
+| `--password-stdin` | `false` | Read the initial admin password from standard input. Removes one trailing newline and rejects blank input. Conflicts with `--password`, `--dataset full`, `--ui-tour` and interactive `--nuke`. Does not reset an existing account. |
+| `--smoke-test` | `false` | After seeding, send a test prompt to each agent to verify end-to-end execution. Implies `--wait-provision`. |
+| `--smoke-timeout <s>` | `60` | Per-agent timeout (seconds) for the smoke test. |
+| `--provision-timeout <s>` | `900` | Per-crew provisioning timeout (seconds). |
+| `--wait-provision` | `false` | Block until all crews finish provisioning. Default is fire-and-forget — seed returns while provisioning runs in the background. |
+| `--test-backup` | `false` | After seeding, run a backup/restore round-trip self-test on one crew. Implies `--wait-provision`. |
+| `--with-memory` | `false` | Initialize all demo memory tiers through the target server's authenticated API before provisioning. Existing files and operator edits are preserved; a requested initialization failure stops the seed. No server memory is written on the CLI host. |
+| `--with-team-chat` | `false` | Add six fictional colleagues with actual workspace roles, bundled portraits, a shared Chat channel and separately authored DMs. Requires OWNER and current create-only provisioning support; signup is not required. |
+| `--state-dir <path>` | User configuration directory | Private owned-account state outside Git, separated by server/workspace. Passwords are random and never printed. |
+| `--with-users` | `false` | Add 44 English baseline and capability accounts for `ADMIN`, `MANAGER`, `MEMBER` and `VIEWER`. Requires workspace OWNER because the roster includes ADMIN profiles. Uses authenticated provisioning; public signup may remain disabled. New accounts use `rbac-demo-1234`; existing passwords, roles and grants are preserved. An incomplete roster fails. |
+| `--codex-auth-file <path>` | `$SEED_CODEX_AUTH_FILE` | Absolute path to a private Codex `auth.json` (mode `0600`, outside the repo) holding a ChatGPT subscription login. Switches the demo agents from Claude Code to `CODEX_CLI` — see [below](#seed-codex-agents-with-a-chatgpt-login). The flag overrides the exported variable; `dev.sh` can supply it from `.env.local`. |
+
+### Seed Codex agents with a ChatGPT login
+
+Set `SEED_CODEX_AUTH_FILE` to the absolute path of a Codex `auth.json` created
+by `codex login`. Keep the file outside the checkout with mode `0600`. To leave
+`.env.local` untouched, pass the path for one CLI invocation — as an env
+prefix or as the `--codex-auth-file` flag, which overrides the variable:
+
+```bash
+SEED_CODEX_AUTH_FILE=/private/path/to/auth.json crewship seed --server http://localhost:8081
+crewship seed --codex-auth-file /private/path/to/auth.json --server http://localhost:8081
+```
+
+For repeated `./dev.sh seed` runs, put only the path in `.env.local`, never
+the JSON or one of its tokens. `./dev.sh seed` loads `.env.local` and passes
+the path to the CLI:
+
+```dotenv
+# .env.local (only this path, never the auth.json contents)
+SEED_CODEX_AUTH_FILE=/private/path/to/auth.json
+```
+
+```bash
+./dev.sh seed
+```
+
+The seed checks the file before changing the workspace. It then creates an
+encrypted OpenAI `PROVIDER_LOGIN` in subscription mode, grants it to the nine
+seeded agents, configures those agents for `CODEX_CLI`, and uses an OpenAI
+login requirement and Codex model override in the model-backed routines.
+Crewship renders a per-agent `auth.json` with a placeholder refresh token at
+run time; the original refresh token stays in the server's credential store.
+Without `SEED_CODEX_AUTH_FILE`, the original Anthropic seed behavior applies.
+
+For a fresh fixture intended for a later full Codex seed, use
+`--offline-demo --offline-codex` on the first seed. Leave the Codex login
+unset. This selects the Codex adapter and routine requirements, including
+optional evals. Existing agent or routine conflicts stop this mode without
+converting those records. Earlier creations can remain after a conflict.
+For the subsequent full seed, omit both offline flags and provide the
+dedicated Codex login. All normal workspace and model identity checks apply.
+
+An existing routine with the same slug is retained on re-seed, so use a fresh
+demo workspace when changing its provider. An existing seeded agent is updated
+to Codex when the path is set. The path must be readable by the user running
+the seed; it is never sent to Crewship, only the file content is sent through
+the authenticated credential API.
+
+## Examples
+
+### Business story issues
+
+The **Sales**, **Finance**, **Marketing** and **Shipping** projects each hold
+one prepared Issue, bound to its story's check routine and starting TODO. The
+intended loop is **check → understand the finding → optionally draft →
+decide → inspect the receipt**: the check publishes real script output to the
+story's Page and comments on the Issue; `Draft with AI` is optional and
+separately visible; resolving waits for a human, and an approved completion
+saves a local outbox receipt and moves the Issue to DONE. Keeping a case open
+leaves it TODO.
+
+| Project | The check finds | The decision |
+| --- | --- | --- |
+| Sales | Ava's quote request, waiting 26 hours | Approve a reply into the local outbox |
+| Finance | Invoice INV-103 for Northstar Studio, 7 days overdue | Approve a reminder; the debt remains unpaid |
+| Marketing | Submission FORM-103, accepted but missing from the delivery log | Repair the local demo delivery |
+| Shipping | Parcel SHIP-105, delivered two days late with the claim window closing | Approve claim evidence into the local outbox |
+
+The four story Pages open with a complete example: the records, what the check
+found, the agent's draft and the result. It is labelled **Sample result** and
+needs no container, model or project storage. The first real run replaces it.
+
+The **Crewship Lab** project adds **Inspect live crew CPU and memory**: the
+collector reads real container CPU and memory per crew through a
+workspace-scoped sidecar read, and unavailable measurements stay unknown. Its
+live monitor Page samples real container memory every five seconds for at most
+15 minutes and stops on request. Both Pages also show sample metrics (runs,
+crews, memory and response time). For a real reading, press **Refresh live data**
+or **Start live monitor**. The Operations crew container must be running.
+
+A second seed fills only panels that are still empty. Results of a run and your
+own edits stay, and a panel you gave another producer is not filled. To write the
+samples, the seed gives you a `produce` grant on those panels and removes it
+right after. A `produce` grant you already hold on the Page is left as it is.
+
+No story contacts a real customer, carrier or provider: Finance completion
+records a reminder, not a payment; Shipping completion records claim evidence,
+not a paid refund; Marketing simulates local delivery only.
+
+The demo's Inbox items have different sources: a story check completion
+writes a `message` to the triggering user, the Sales, Finance and Shipping
+resolutions park a `waitpoint` approval, and `scripts/demo/run.sh
+chat-reply-inbox` verifies a fourth path: an agent's saved Chat reply becomes
+a `message` under Agent replies when the recipient is not watching that chat
+live. A missing integration does not currently create a dedicated
+integration-kind Inbox item; the demo must not present one as real.
+
+### First run on a fresh dev DB
+
+```bash
+crewship seed
+# Bootstrapping...
+#   Using dev default admin password
+#   (override with --password for production)
+#   Bootstrapped admin: demo@crewship.ai
+#   Workspace: w_abc123
+# …
+# Provisioning 3 crew(s) in the background.
+#   Agents in these crews become runnable once provisioning finishes (~few minutes).
+#   Status: crewship crew provision status <slug>   (or re-run `crewship seed --wait-provision`)
+#
+# ✓ Seed complete: 3 crews, 9 agents
+# Login: demo@crewship.ai
+```
+
+The token + workspace are saved to `~/.crewship/cli-config.yaml`, so any follow-up command picks up the demo session.
+
+### Reset and reseed
+
+```bash
+crewship seed --nuke
+# ⚠️  NUKE permanently deletes ALL contents of workspace "Acme Engineering" (acme)
+#     on https://crewship-dev2.example — 4 crew(s), 12 agent(s), plus every
+#     issue, project, label, pipeline, schedule, webhook, credential, inbox item,
+#     and escalation, and each crew's docker container(s)+volumes (cached images
+#     are kept). This cannot be undone.
+#
+# Type the workspace slug "acme" to confirm the wipe: acme
+```
+
+`seed --nuke` is an **alias for [`crewship nuke all`](/cli/nuke)** — the full teardown: DB entities **plus** inbox items, escalations, and each crew's docker container(s)+volumes. Cached devcontainer images are preserved, so the reseed reuses them instead of forcing a rebuild. Use the `nuke` subcommands directly when you want to clear just one thing (e.g. `crewship nuke inbox --kind failed_run` to drop failed-run spam without touching data).
+
+Wipes the active workspace's contents first, then seeds. Two guards:
+
+- **Auth before nuke** — the auth step runs before `--nuke`, so a typo in `--server` or a stale token fails *before* anything is deleted (it can't trash a different workspace).
+- **Typed-slug confirmation** — `--nuke` prints a blast-radius summary (workspace, server, crew/agent counts) and requires you to type the workspace **slug** exactly before it proceeds. This is the guard against an accidental wipe of the *intended* workspace.
+
+For CI or scripted resets, pass `--yes` to skip the prompt:
+
+```bash
+crewship seed --nuke --yes
+```
+
+In a non-interactive session (no TTY), `--nuke` **refuses to run** unless `--yes` is given — it never wipes unattended on a guessed confirmation.
+
+<Warning>
+  `--yes` removes the only interactive safety on the most destructive command in the CLI. Reserve it for automation against throwaway/dev instances; never wire it into a script that could point at a real workspace.
+</Warning>
+
+### CI-friendly run that waits
+
+```bash
+crewship seed --wait-provision --smoke-test
+```
+
+Blocks until every crew is provisioned, then sends one prompt to each agent. Non-zero exit on any failure — drop straight into `pnpm test:e2e` after this lands.
+
+### Skip the issue phase for a faster crew-only seed
+
+```bash
+op read op://Dev/crewship/admin | crewship seed --server http://localhost:8081 --skip-issues --password-stdin
+```
+
+The issue/project/label phase is the slowest because it inserts dozens of rows and creates realistic issue backlogs; `--skip-issues` halves wall-clock time for crew-development work.
+
+### Backup self-test (CI guardrail)
+
+```bash
+crewship seed --test-backup
+```
+
+Implies `--wait-provision`. Picks the first crew that successfully started provisioning, runs a backup/restore round-trip via the admin self-test endpoint, and fails the command if the canary doesn't verify. Use as a CI guard for the backup pipeline.
+
+### UI tour for visual acceptance
+
+The default demo deliberately creates no scheduled routines, so Calendar starts
+empty and the other screens show only a few rows. `--ui-tour` adds a lived-in
+week to an **already seeded** workspace, in the same fictional company
+(Harbor Goods, run by the Sales & Shipping, Finance & Marketing and Operations
+crews). On a dev slot the intended flow is:
+
+```bash
+crew reset --yes                                   # default demo data, your slot only
+crewship whoami                                    # note Server and the workspace slug
+crewship seed --server http://127.0.0.1:8081 --workspace demo-xxxx --ui-tour
+```
+
+Pass `--server` exactly as `crewship whoami` prints it: the CLI keeps its sign-in
+per server URL, and `localhost` and `127.0.0.1` are different keys, so the other
+spelling fails with `session_invalid`. `--workspace` is required because seed never
+picks a workspace from the active profile.
+
+It only adds, and every write goes through the HTTP API:
+
+| Screen | What the tour adds |
+| --- | --- |
+| Routines | 10 agentless routines in four folders (Daily operations, Customer care, Finance, Reports), with run history: completed runs, a decided approval, two runs **waiting for a person**, and one **failed** run with its error. |
+| Calendar | 9 schedules with upcoming fires (several times a day, weekly, monthly), Europe/Prague time. |
+| Inbox | The approvals the waiting runs raised (one marked irreversible) and the notifications the completed runs posted. |
+| Issues | 22 issues across Sales, Shipping, Finance, Marketing and a new Warehouse move project, in every board state, with labels, assignees and a few comments. |
+| Activity, Dashboard | The journal entries and counts the writes above produce. |
+
+Running it again adds nothing: routines are matched by slug, folders by name,
+schedules by routine and name, issues by title in their crew, projects and labels by name,
+and a routine that already has runs keeps its history. The routines use only
+transform, code (`expr`/`cel`), query, wait and notify steps, so the tour
+needs no provider credentials (`--offline-demo` workspaces work too) and its
+schedules never spend tokens when they fire.
+
+The four folders are real routine folders (`crewship routine folders`); each
+routine also carries the folder as a tag. A routine that is already in a
+folder — for example one a person moved after the first run — is not moved
+back.
+
+Limit: run timestamps are the time of seeding — the API cannot backdate a
+run, so history across past days accrues as the schedules fire.
+
+## crewship seed verify
+
+By default, runs the four local business stories end to end against the live workspace and
+checks what they produced: delivered files, check routines, Page provenance,
+Issue assignment and Inbox notifications. No AI credential is needed — the
+verifier drives the same scripts and the same public API as the Pages. This is
+the acceptance test for the seed: a story is only worth shipping if it can be
+run again tomorrow and be shown to be right.
+
+```bash
+crewship seed verify [flags]
+```
+
+| Flag | Default | Purpose |
+| --- | --- | --- |
+| `--dataset full` | unset | Read the selected workspace and report existing full dataset evidence. |
+| `--operator-attests-demo-scenarios` | `false` | With `--dataset full`, confirm that the installation and workspace have been configured for demo scenarios. |
+| `--complete-demo` | `false` | Also approve the local demo actions and verify completed Issues and outbox artifacts. **Changes demo state** — use a disposable demo workspace for this mode. |
+| `--pack <slug>` | (none) | Verify the legacy external packs instead of the business demo (repeatable): `ci-watch`, `docs-drift`. The packs are no longer installed by `crewship seed`; this explicit path is for workspaces that still carry them. |
+| `--timeout <duration>` | `30m` | Maximum wait per routine run. |
+| `--strict` | `false` | Treat a skipped check as a failure — for a scheduled run that must not quietly pass. |
+| `--skip-report` | `false` | (legacy packs only) Check files and probes only; do not run the agent report routines (no tokens spent). |
+| `--repo-dir <path>` | current directory if it is a git checkout | (legacy packs only) Local checkout used to fact-check the paths the docs-drift review cites, at the commit the scan read. |
+
+To inspect existing data without starting runs, use the full dataset verifier.
+
+```bash
+crewship seed verify --dataset full
+```
+
+Each row includes a surface, status, count and evidence IDs. A completed report exits with status 1 if any check returned `MISSING` or `FAILED`. An inaccessible private surface is `POLICY`, an unmet prerequisite is `PREREQ`, and optional content can be `SKIP`. The inbox checks distinguish open cards from resolved history. When the operator attests the demo configuration, the verifier can identify an unavailable scenario endpoint using a read-only request.
+
+For each story the default mode reports one row per step:
+
+| Step | What passes |
+| --- | --- |
+| `crew` | The story's crew exists. |
+| `files` | Every delivered story file (`story.py`, `catalogue.json`, `connector.py`, `live.py`) is byte-identical to the one in the binary. A crew running an older script is a failure, not a warning — the apply path reports success even when a runtime-owned file could not be overwritten. |
+| `check routine` | `demo-<story>-check` runs to completion. |
+| `check outcome` | The run's authoritative outcome is `SUCCEEDED` with no error — technical completion alone is insufficient, because a missing agent hand-off can leave `completed` next to `FAILED`. |
+| `Page provenance` | The `records` and `finding` panels of the story's Page carry this run's id. |
+| `checked records` | The inspect step names its Issue and returns the expected number of sample records. |
+| `Issue assignment and comment` | The Issue belongs to its story crew, is assigned to its agent and already carries the check comment. |
+| `Inbox notification` | The `<Project>: check completed` notification landed after the run started. |
+
+With `--complete-demo`, each story additionally resolves and approves the local
+demo action, then verifies the resolution outcome, the `outcome` and
+`resolved-records` Page panels, the Issue moving to **DONE**, and the local
+evidence: `shared/demo/business/outbox/<story>.json` must match its story and
+Issue, carry the proposed text and the `local demo only` delivery label, and
+include the source finding it was built from.
+
+Exit status is 1 when any check fails; with `--strict`, when any is skipped
+too. `--format json` (or `yaml` / `ndjson`, the same object) prints the rows
+under `checks` plus the `passed` / `failed` / `skipped` / `strict` totals for
+a script to read; the progress lines stay on stderr.
+
+```bash
+crewship seed verify --timeout 2m
+crewship seed verify --complete-demo --timeout 2m   # disposable workspace only
+crewship seed verify --pack ci-watch --timeout 20m  # legacy pack
+crewship seed verify --format json --strict
+```
+
+The legacy pack path keeps its own contract (probe verdicts against an
+independent GitHub read, `COUNTS:` reconciliation, cited-path fact-checks).
+Its independent read takes the first of `SEED_GITHUB_TOKEN`, `GH_TOKEN`,
+`GITHUB_TOKEN` set in the verifier's own environment; only `SEED_GITHUB_TOKEN`
+satisfies a pack's `env` gate.
+
+## Seed phases (in order)
+
+| Phase | What it does | Failure mode |
+| --- | --- | --- |
+| 1. Bootstrap / auth | Hits `/api/v1/bootstrap` on a fresh DB; falls back to existing CLI token | Fatal |
+| 0. Nuke (if `--nuke`) | Wipes workspace contents | Fatal |
+| 1b. RBAC users (if `--with-users`) | Adds four extra members (`ADMIN`/`MANAGER`/`MEMBER`/`VIEWER`) before crews land | **Fatal if any role is missing**; individual failures are reported, existing passwords and roles are preserved |
+| 2. Crews + members | Creates three crews — Sales & Shipping, Finance & Marketing, Operations (plus the optional Local AI crew) — and links the admin user | Fatal |
+| 2a. Crew connections | All-pairs bidirectional `crew_connections` so missions can hand off | Non-fatal (logs and continues) |
+| 2c. Demo story files | Delivers the business-story scripts and fixtures to each crew's shared volume (`shared/demo/business/…`) plus the Crewship Lab collector (`shared/scripts/…`) — before provisioning, while the host can still write the tree | Fatal; `seed verify` also compares the delivered bytes with the seed |
+| 2b. Provision crews | Triggers devcontainer image builds in parallel | Errors deferred to end |
+| 3. Agents | Inserts agents with system prompts, then a follow-up `PATCH` for the columns `POST /api/v1/agents` does not model — suggested questions and ask forms (see below) | Fatal |
+| 3b. Agent memory (if `--with-memory`) | Initialize every demo tier on the target server before provisioning; existing memory remains unchanged | Fatal on initialization failure |
+| 4–5. Skills + assignments | Workspace skills + per-agent skill bindings | Fatal |
+| 6–7. Credentials + assignments | Model login for the agents (Codex `auth.json` or the Anthropic key; optional Google, GitHub and Ollama credentials) + per-agent bindings, then the demo vault's two inert examples (an SMTP relay and a webhook signing secret) | Fatal for the model login; demo vault entries are non-fatal |
+| 8–9. Integrations + bindings | One `harbor-goods` MCP server per crew — a local stdio connector (`connector.py` on the crew's shared volume) exposing the demo records to agents | Fatal |
+| 9b. Business routines + Crewship Lab | Twelve story routines (check, optional AI draft and resolve per story), the Lab telemetry collector and the live monitor start/stop controls | Fatal — a failed starter definition aborts the seed instead of leaving broken Page actions |
+| 9c. Keeper watchdog | Leaves the sampled-behaviour watchdog OFF unless a working judge endpoint and model are configured | Non-fatal by construction |
+| Schedules | The normal seed creates no cron schedules. Create one explicitly after checking a routine, or use `crewship digest enable` for the workspace digest. | — |
+| 10. Issues | One TODO Issue per story plus the Crewship Lab issue, with their projects and labels (unless `--skip-issues`) | Fatal |
+| 10c. Pages | Six Pages (one per story, Crewship Lab, live monitor), their story folders and visual identity, demo payloads, then one run of every routine a panel names as producer | Fatal on spec, non-fatal per run |
+| 10d. Showcase (unless `--skip-showcase`) | Turns on the artifact and Craft feature flags for the seeded workspace, then creates Word documents, Sheets, the available PDF, CAD, FigCraft and presentation samples and twelve Apps with data and files — see [below](#showcase-documents-and-artifacts) | Non-fatal per item: an unavailable capability skips that item with one line; a step refused part-way is finished by the next seed |
+| 10b. Wait for provisioning | If `--wait-provision`, blocks until images are ready, then refreshes the Crewship Lab telemetry once the Ops sidecar exists | Fatal in sync mode, deferred otherwise |
+| 10c. Backup self-test | If `--test-backup`, full round-trip on one crew | Fatal |
+| 11. Summary | Prints `Seed complete: N crews, M agents` | — |
+| 12. Smoke test | If `--smoke-test`, one prompt per agent | Fatal on any failure |
+
+The async-by-default model means a plain `crewship seed` returns quickly (~seconds for the API mutations) while crew containers warm up in the background. Pair with `crewship crew provision status <slug>` to check on individual crews.
+
+## Showcase documents and artifacts
+
+A fresh install (and every `crew reset --yes` on a dev slot) opens with
+content for each editor, created through the same routes as the CLI
+commands named below. It needs no provider credential, so `--offline-demo`
+seeds it too; `--skip-showcase` leaves it out.
+
+| Slug | Name | Kind | Created like |
+| --- | --- | --- | --- |
+| `first-week` | Your first week with Crewship | Word | `crewship page create --allow-empty` + `crewship craft initialize --application word` |
+| `crew-cost-plan` | Crew cost plan | Sheet | `crewship craft initialize --application sheet` |
+| `cenova-nabidka` | Price quote (estimate) | Sheet | same; the full dataset's chat about a quote reads it |
+| `crewship-on-one-page` | Crewship on one page | PDF | Native PDF file with a form |
+| `how-to-share` | How to share your work | Word | same as `first-week` |
+| `harbour-office-plan` | Harbour office: floor plan | CAD | Native DXF file |
+| `crewship-on-your-phone` | Crewship on your phone | FigCraft | Native FigCraft file |
+| `meet-crewship-presentation` | Meet Crewship: presentation | Presentation | PowerPoint file; only where the server has DeckCraft |
+| `harbour-office` | Harbour office | App: a page for one client with a 3D model, a drawing, an offer, tasks, a diary and questions | `crewship page artifact create` + `page artifact data batch` + `page artifact files add --upload` |
+| `crew-at-work` | Crew at work | App: a sample week of three crews with charts | same, without files |
+| `meet-crewship` | Meet Crewship | App: a tour of the product and a first-week checklist | same as `harbour-office` |
+
+Six lines of work have a set of their own. An App shows the result, the
+documents belong to the same story:
+
+| Line of work | App | Documents |
+| --- | --- | --- |
+| Jobs for a client | `harbour-office` | `handover-protocol` (Word), `harbour-office-plan` (CAD) |
+| Accounting | `month-close` | `payment-matching` (Sheet), `papers-request` (Word), `client-month-summary` (PDF) |
+| Manufacturing | `part-bracket` | `quote-calculation` (Sheet), `bracket-quote` (PDF), `motor-bracket` (CAD) |
+| Agencies | `client-report` | `campaign-budget` (Sheet), `spring-banners` (FigCraft), `campaign-pitch` (Presentation) |
+| IT services | `service-status` | `cloud-costs` (Sheet), `incident-report` (Word), `it-quarter` (Presentation) |
+| Online shops | `shop-morning`, `product-lamp` | `margins-and-stock` (Sheet), `spring-catalogue` (PDF) |
+
+Three more Apps belong to no line of work: `crew-watch` shows what a crew looks
+after, `showroom` holds four 3D models, and `app-blocks` has every block an App
+can use. `template-weekly-report` and `template-meeting-notes` are Word
+documents to copy. All samples use the theme style `crewship` and its logo.
+
+Everybody in the workspace can read the Apps and edit the documents that the
+seed created. A sample that was there before keeps its sharing.
+
+The people, companies and numbers in these samples are made up, and each sample
+says so where it matters. Dates in the Apps are moved to around the day of the
+seed. Samples that an earlier version seeded stay in the workspaces that have
+them; a new seed neither changes nor removes them.
+
+Before the items, the phase enables five feature flags **for the seeded
+workspace only** — the one the seed bootstrapped or the one selected for the
+`--server` profile: `artifact_projects`, `artifact_interactive`,
+`artifact_dashboard_data`, `gridcraft_editor` and `craft_version_history`. Each is a per-workspace
+override (`PUT /api/v1/feature-flags/{key}/override`), which needs workspace
+`OWNER` or `ADMIN`; no instance default is changed. Each flag actually turned on
+is printed (`+ feature flag <key> enabled for workspace <id>`); a flag already on
+is left alone, and a flag this workspace has explicitly switched off stays off
+and is listed. Flags an earlier version of the seed turned on stay on. The one instance-wide write is the `craft_version_history`
+definition, created **off** when the instance has none — that needs an instance
+administrator. Refusals print one line and the phase continues.
+
+Behaviour:
+
+- **Idempotent by slug.** An item whose Page already holds content is reported
+  as already present and left untouched, so a re-seed never overwrites a
+  document somebody has edited.
+- **Self-completing.** A step refused part-way leaves the item *incomplete*,
+  reported as such (`! <slug>: incomplete (...)`), and the next seed finishes
+  exactly that step: an empty Page whose native initialization was refused is
+  initialized, and a sample App still at version 1 without its files gets its missing
+  rows and files. An App of your own at the same address is left as it is.
+  A new App is shared with the workspace for reading. One that only a later run
+  finishes is not: it stays private, and its owner has to share it.
+  Anything holding content is not touched.
+- **Fail-soft per capability.** Native Word or Sheet is skipped without creating
+  a Page when `GET /api/v1/documents/status` does not report that engine; if
+  that check itself fails, the line says so (`native document status check
+  failed`) rather than claiming the engine is missing. An App
+  refused by its flag or by artifact storage is skipped with the server's own
+  sentence.
+- **No lingering edit lease.** Native initialization opens a session holding the
+  edit lease; the seed releases it straight away, so the first person to open a
+  document is not asked to take it over. The session token is never printed.
+
+The content and its sources live in `cmd/crewship/seeddata/showcase/` — its
+README describes how the files are regenerated from the scripts next to them.
+
+## What the seeded chat surface shows
+
+A fresh workspace is meant to demonstrate the chat features, not ship them
+switched off, so every one of the nine default agents arrives pre-configured
+with the same three suggested questions, worded for its role — what the role
+does in this demo, the sample records and the next action, and what happened
+in the latest routine run:
+
+| Agent | Suggested questions | Ask form |
+| --- | --- | --- |
+| **Alex**, **Sam**, **Robin**, **Jordan**, **Morgan**, **Riley**, **Taylor**, **Jamie** | Three role-worded questions each (demo role, sample records and next action, latest routine run) | — |
+| **Casey** (Marketing Assistant) | The same three, for marketing | **Investigate a missing inquiry** |
+
+`Investigate a missing inquiry` is the seeded [ask form](/guides/ask-forms):
+the submission ID, the expected destination, what happened, and an optional
+screenshot — four fields across three field types, including the `photo`
+upload, on the agent whose story is a contact form that lost a delivery.
+Preview it without a browser:
+
+```bash
+crewship agent ask-preview casey check-form \
+  --var record=FORM-103 \
+  --var destination="Demo sales inbox" \
+  --var problem="The form was accepted but the inquiry never arrived." \
+  --var screenshot=IMG_4821.heic
+```
+
+Both columns are edited afterwards like any other agent field — `crewship agent
+update <slug> --suggested-prompts`/`--ask-forms`, or the agent's config tab.
+The definitions live in `cmd/crewship/seeddata/builtin/agents.yaml` and
+`cmd/crewship/seeddata/askforms/*.json`; the seed's own tests validate every
+form against `internal/askforms` before it can ship, so an invalid one is a red
+`go test` rather than a 400 mid-seed.
+
+<Note>
+  `POST /api/v1/agents` does not model `suggested_prompts` or `ask_forms` — a
+  create carrying them returns 201 and drops them. The seed therefore issues one
+  follow-up `PATCH` per agent that has either, which is also how the manifest
+  importer handles it (`crewship apply`). The PATCH runs on a re-seed too, so an
+  existing demo workspace picks the values up on the next `crewship seed`.
+</Note>
+
+## Common errors
+
+- **`bootstrap request failed (is the server running at http://localhost:8080?)`** — the server didn't answer. Start it with `crewship start` and retry.
+- **`DB already initialized. not logged in — run \`crewship login\` first`** — the database has a user but the CLI has no token. Log in (or use `crewship admin reset-password` if you've lost UI access).
+- **`--test-backup requested, but no crew successfully started provisioning`** — every crew failed to trigger provisioning. The seed wasn't going to be useful anyway; the explicit error is so CI doesn't go green on a broken pipeline.
+- **`demo file delivery: …`** — fatal. The story scripts and fixtures must land on the crews' shared volumes before provisioning (while the host can still write the tree); a demo without them has only broken buttons.
+- **`demo routines: …` / `demo seed incomplete: N starter routines failed`** — fatal. A routine definition that cannot be saved leaves broken Page actions behind, so the seed aborts instead of finishing around it.
+
+## See also
+
+- [`crewship init`](/cli/init) — minimal admin-only bootstrap if you don't want demo data.
+- [`crewship setup`](/cli/setup) — interactive template picker for a single-crew workspace.
+- [`crewship crew`](/cli/crew) — `crewship crew provision status <slug>` for checking background builds.
+- [`crewship apply`](/cli/apply) — declarative manifest as a longer-term alternative to seed.
+
+
+## crewship seed team-chat
+
+Add the same Chat demonstration to an existing workspace without running the
+full crew/routine seed or changing its owner:
+
+```bash
+crewship seed team-chat
+crewship seed team-chat --state-dir /private/crewship-team-demo
+crewship seed --with-team-chat
+```
+
+Thomas (ADMIN), Paul and Anna (MANAGER), Peter and Sofia (MEMBER), and Emma
+(VIEWER) are explicitly fictional demo accounts. Their email addresses include a
+stable workspace suffix, so independent demo workspaces do not reuse global
+accounts. Each user signs in normally, gets a bundled PNG portrait if their
+avatar is missing, and authors their own example DM and channel message. The
+shared channel is **Team lounge · demo**. No agent is invoked and no issue is
+created. Workspace roles are real: VIEWER has restricted work-management powers,
+but the current Chat policy allows viewer participation.
+
+The server must advertise `create_only` provisioning in its OpenAPI schema.
+Account setup uses owner provisioning and its setup token, without signup or
+email delivery. Existing accounts without locally owned state are rejected;
+changed roles or passwords are never overwritten. Owner profile and permissions
+remain unchanged. A rerun preserves personalized demo names/avatars and uses
+stable message IDs, avoiding duplicate messages or DMs.
+
+The private state directory is isolated by server and workspace, with mode 0700
+and an atomically written 0600 JSON file. It contains generated passwords; keep
+it outside Git. JSON output includes only account IDs, roles, room IDs and the
+protected file path. Concurrent seeds fail on an exclusive state lock. After an
+interrupted process, inspect the reported lock before removing it. A lost initial
+provision or channel-creation response fails closed rather than claiming an
+unrelated account/room. Successfully configured accounts are recovered only by
+normal login; missing workspace membership can then be restored without a
+password reset.
+
+`./dev.sh seed` includes this Chat pack by default. The direct `crewship seed`
+command keeps the flag opt-in; legacy `--with-users` remains the separate four-
+account RBAC fixture.
+
+Fresh account setup and login respect the server's auth rate limit. On `429`,
+only these auth requests retry, using the server's `Retry-After` (up to one minute
+per wait, at most three attempts). A normal six-person seed can therefore pause
+for about a minute. Cancellation stops the wait. Other writes are not silently
+replayed.
+
+## crewship seed rbac-matrix
+
+Add the 44 English demo RBAC accounts to an existing workspace without
+resetting crews, agents, Pages or other resources. Both target flags are
+required; provider credentials are not needed.
+
+```bash
+crewship seed rbac-matrix --server https://your-dev.example --workspace WORKSPACE_ID
+```
+
+The authenticated caller must be the workspace OWNER because the roster
+includes ADMIN profiles. Authority is checked before provisioning accounts.
+All new fixture accounts use `rbac-demo-1234`; bootstrap OWNER credentials do
+not change. Existing accounts must authenticate with their documented password;
+roles and capability edits are preserved, with visible failure on drift.
+See [the roster and profile table](/development/demo-rbac). Deployment alone
+does not provision accounts.

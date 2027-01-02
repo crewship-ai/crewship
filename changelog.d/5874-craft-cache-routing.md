@@ -1,0 +1,1 @@
+- **Unrelated CI edits forced a full Craft rebuild.** Changes confined to Go Lint, managed environments or Playwright PR jobs can reuse cached packages while keeping all Craft checks.

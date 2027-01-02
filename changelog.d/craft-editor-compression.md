@@ -1,0 +1,2 @@
+- **Documents open faster the first time.** The server sends the Word, Sheet, PDF, CAD, FigCraft and presentation editors compressed, which cuts the first download to about a third.
+- **Opening says what it waits for.** A PDF, drawing, design or presentation that takes long to open says that its application is being downloaded. In Safari and other browsers that cannot open it, the page names the browsers that can.

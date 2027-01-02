@@ -1,0 +1,1 @@
+- **Client links and public links show the approved name.** The page and the e-mail use the `title` in `app.json` of the version approved for clients. Renaming the App in Crewship changes the name for the team; clients get another name with the next approval. Photos of entries are sent only with cards that the client's App shows.

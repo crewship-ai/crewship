@@ -1,0 +1,1063 @@
+---
+title: "Conversations"
+description: "Message reactions, group-chat participants, mid-turn steering, and chat attachments — the read/write surface around chat sessions beyond the basic message list."
+icon: "messages-square"
+stability: stable
+tag: Stable
+---
+
+{/* docs-inventory: ignore-api-prefix /api/v1/internal/ reason=internal-IPC-is-not-in-public-OpenAPI */}
+# Conversations
+
+Endpoints for the chat surface beyond the basic message list: conversation
+search, emoji reactions on assistant messages, group-chat participants,
+mid-turn steering, file attachments uploaded for an agent, and the
+[workspace rooms](#workspace-rooms) — human DMs, private groups and channels —
+that live on `/api/v1/conversations`. See the
+[Chat & Sessions guide](/guides/chat-sessions) for the user-facing model.
+
+<Note>
+  Cost fields on this page are `OWNER` / `ADMIN` only. Other roles receive the same response with them left out — see [Who sees cost figures](/api-reference/paymaster#who-sees-cost-figures).
+</Note>
+
+Migration v57 (`add_chat_extras`) added the `message_reactions`, `chat_attachments`, `chat_branches`, and `workspace_files` tables that back this surface.
+
+<Note>
+  Endpoints require an authenticated session, except the shared-transcript reader, which requires its own dedicated share bearer.
+</Note>
+
+## Endpoints
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | [`/api/v1/chats/{chatId}/messages/{messageId}/reactions`](#list-reactions) | List aggregated reactions on a message |
+| POST | [`/api/v1/chats/{chatId}/messages/{messageId}/reactions`](#add-reaction) | Add a reaction |
+| DELETE | [`/api/v1/chats/{chatId}/messages/{messageId}/reactions/{emoji}`](#remove-reaction) | Remove a reaction |
+| GET | [`/api/v1/chats/{chatId}/participants`](#list-participants) | List the humans in a group chat |
+| POST | [`/api/v1/chats/{chatId}/participants`](#add-participant) | Add a participant (promotes the chat to a group) |
+| DELETE | [`/api/v1/chats/{chatId}/participants/{userId}`](#remove-participant) | Remove a participant |
+| POST | [`/api/v1/chats/{chatId}/steer`](#steer-a-chat) | Queue a mid-turn steering message |
+| POST | [`/api/v1/agents/{agentId}/chats/{chatId}/attachments`](#upload-attachment) | Upload a chat attachment |
+| GET | [`/api/v1/agents/{agentId}/chats/{chatId}/attachments`](/api-reference/agents#list-chat-attachments) | List a chat's attachments |
+| DELETE | [`/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}`](/api-reference/agents#delete-chat-attachment) | Delete one chat attachment |
+| GET | [`/api/v1/chats/{chatId}/stream`](#stream-a-run) | Watch a session's agent run as newline-delimited JSON |
+| GET | [`/api/v1/chats/{chatId}/artifacts-audience`](#artifacts-audience) | Who besides the chat can read what the agent makes in it |
+| POST | [`/api/v1/conversations/search`](#search-conversations) | Search conversation history — one agent, or the whole workspace |
+| GET | [`/api/v1/conversations`](#list-workspace-rooms) | List the workspace rooms the caller can reach |
+| POST | [`/api/v1/conversations`](#create-a-workspace-room) | Create a private group or a workspace channel |
+| POST | [`/api/v1/conversations/direct`](#open-or-reuse-a-human-dm) | Open, or reuse, a fixed two-person DM |
+| GET | [`/api/v1/conversations/{conversationId}`](#read-room-metadata) | Room metadata and the caller's read state |
+| GET | [`/api/v1/conversations/{conversationId}/messages`](#read-room-messages) | Latest page, older history or catch-up by sequence |
+| POST | [`/api/v1/conversations/{conversationId}/messages`](#send-a-room-message) | Send a message with a retry id and structured agent mentions |
+| POST | [`/api/v1/conversations/{conversationId}/read`](#mark-a-room-read) | Advance the caller's read cursor |
+| POST | [`/api/v1/conversations/{conversationId}/mute`](#mute-a-room) | Mute or unmute the room for the caller |
+| GET | [`/api/v1/conversations/{conversationId}/participants`](#list-room-participants) | List the room's human roster |
+| POST | [`/api/v1/conversations/{conversationId}/participants`](#add-a-room-participant) | Add a human to a group or channel (creator only) |
+| DELETE | [`/api/v1/conversations/{conversationId}/participants/{userId}`](#remove-a-room-participant) | Remove a human from a group or channel (creator only) |
+| GET | [`/api/v1/conversations/{conversationId}/agents`](#list-joined-room-agents) | List the agents joined to a channel |
+| POST | [`/api/v1/conversations/{conversationId}/agents`](#join-an-agent-to-a-channel) | Join an agent to a channel (creator only) |
+| DELETE | [`/api/v1/conversations/{conversationId}/agents/{agentId}`](#remove-an-agent-from-a-channel) | Remove an agent from a channel (creator only) |
+| GET | [`/api/v1/conversations/{conversationId}/agent-jobs`](#inspect-room-agent-jobs) | The mention jobs a room has queued |
+| GET | [`/api/v1/conversations/{conversationId}/activity`](#read-channel-activity-settings) | Whether a channel receives issue and routine events |
+| PUT | [`/api/v1/conversations/{conversationId}/activity`](#set-channel-activity-settings) | Set those settings (creator only) |
+| POST | [`/api/v1/conversations/{conversationId}/continue`](#continue-a-private-conversation-in-a-new-room) | Start a fresh group or channel from a private room |
+
+The room routes are documented under [Workspace rooms](#workspace-rooms); the
+CLI for them is [`crewship chat room`](/cli/chat#crewship-chat-room).
+
+Peer-to-peer crew messaging lives on the [internal IPC plane](#crew-messaging-sidecar-ipc), not the public API.
+
+## Conversation search
+
+### Search conversations
+
+```text
+POST /api/v1/conversations/search
+Content-Type: application/json
+```
+
+Searches indexed chat messages using BM25 relevance, in one of two scopes:
+
+- **agent scope** — `agent_id` given. The handler verifies that agent belongs
+  to the caller's workspace before searching it.
+- **workspace scope** — `agent_id` omitted. The handler reads the caller's
+  own agents (from the workspace on the request context, never from the body)
+  and runs ONE ranked query across them. This is what ⌘K sends: the user is
+  searching everything they can see and has no agent in mind to name.
+
+In both scopes the search backend is a filter, not an authorization boundary
+— the handler decides which agent ids it may ever see, and drops any hit that
+comes back for an agent outside that set.
+
+Workspace scope spans at most 400 agents (the most recently created ones);
+the bound exists because the agent ids are bound query parameters.
+
+**Auth:** authenticated session or CLI token with workspace context.
+
+### Request
+
+```json
+{"agent_id":"agent_123","query":"deploy pipeline","limit":20}
+```
+
+`query` is required. `agent_id` is **optional** — omitting it selects the
+workspace scope. `limit` is optional; the search store defaults or clamps it
+to its supported range (the CLI default is 20 and its maximum is 100).
+
+### Response
+
+```json
+{"count":1,"query":"deploy pipeline","scope":"workspace","hits":[{"id":"msg_abc","session_id":"sess-42","agent_id":"agent_123","agent_slug":"backend-bot","agent_name":"Backend Bot","role":"user","content":"deploy the staging pipeline","ts":"2026-06-01T10:00:00Z"}]}
+```
+
+`scope` is `agent` or `workspace`. `agent_slug` and `agent_name` are resolved
+by the handler (the search mirror stores only an agent id) so a caller can
+say who said it and link to the thread at
+`/chat/<agent_slug>?session=<session_id>` — the same URL chat notifications
+deep-link to.
+
+| Status | Condition |
+|---|---|
+| `200` | Search completed; `hits` is an array and may be empty. An agentless workspace is a `200` with no hits. |
+| `400` | Malformed JSON, missing `query`, or invalid search query. |
+| `401` | Workspace context is missing. |
+| `404` | The requested `agent_id` is absent from the caller's workspace. |
+| `503` | Conversation search is not configured, or the configured backend cannot span agents (workspace scope only). |
+
+---
+
+## Message reactions
+
+Reactions are scoped per `(chat, message, emoji, user)` — `UNIQUE(chat_id, message_id, emoji, user_id)` — so a user cannot double-react with the same emoji.
+
+The List endpoint returns **aggregated counts**, not a per-user list. Each row carries the emoji, the total count from any user, and `mine` (a boolean for the authenticated caller). This lets the FE render `👍 3 (you)` without a second join.
+
+### List reactions
+
+```
+GET /api/v1/chats/{chatId}/messages/{messageId}/reactions
+```
+
+**Path parameters:** `chatId` is the chat ID; `messageId` is the message ID.
+
+**Auth:** An authenticated workspace member. Chat tenancy is checked from the
+chat's workspace and the caller's membership.
+
+**Response:** `200 OK`
+
+```json
+{
+  "reactions": [
+    { "emoji": "👍", "count": 3, "mine": true },
+    { "emoji": "🚀", "count": 1, "mine": false }
+  ]
+}
+```
+
+Sorted by `count` descending then `emoji` ascending. Workspace tenancy is enforced **inside the handler** — the route does not run through the `wsCtx` middleware because `chatId` is the only path parameter; the handler joins `chats.workspace_id → workspace_members.role` to confirm the calling user has access.
+
+**Errors:**
+
+| Status | Condition |
+|---|---|
+| 404 | Chat not found, caller is not authenticated, or caller is not a member of the chat's workspace (same shape as "not found"). |
+| 500 | Database error while listing reactions. |
+
+### Add reaction
+
+```
+POST /api/v1/chats/{chatId}/messages/{messageId}/reactions
+Content-Type: application/json
+```
+
+**Request body:**
+
+```json
+{ "emoji": "👍" }
+```
+
+**Response:** `204 No Content` — no body. Idempotent: posting the same `(user, message, emoji)` twice succeeds the second time without creating a duplicate row, thanks to the UNIQUE constraint.
+
+**Errors:** `400` invalid emoji or empty body; `401` not authenticated; `404` chat not in workspace.
+
+### Remove reaction
+
+```
+DELETE /api/v1/chats/{chatId}/messages/{messageId}/reactions/{emoji}
+```
+
+**Path parameters:** `chatId` is the chat ID; `messageId` is the message ID;
+`emoji` is the reaction to remove.
+
+**Auth:** An authenticated workspace member. Chat tenancy is checked from the
+chat's workspace and the caller's membership.
+
+The emoji is **a path segment**, not a query parameter. URL-encode if it contains characters that need escaping (`👍` is multi-byte UTF-8 and works in modern HTTP clients without further encoding, but a safe-belt `encodeURIComponent` doesn't hurt).
+
+**Response:** `204 No Content` on success. Idempotent: removing a non-existent reaction returns `204`, not `404`.
+
+**Errors:** `401` not authenticated; `404` chat not found or caller is not a
+workspace member; `500` database error while removing the reaction.
+
+---
+
+## Chat participants
+
+The humans in a multi-user group chat. Adding the first extra participant
+promotes the chat to `visibility='group'`, after which the agent only
+responds when @mentioned rather than to every message — see the
+[Group chats on an agent session](/guides/chat-sessions#group-chats-on-an-agent-session-legacy) section of the Chat &
+Sessions guide for the user-facing model. CLI parity:
+[`crewship chat participants`](/cli/chat#manage-group-chat-participants).
+
+Scoped via `chats.workspace_id`, with no `workspace_id` in the path or body —
+the handler resolves the chat's workspace and checks the caller's membership
+itself. A cross-tenant or unknown `chatId` is `404` for every verb below.
+
+**Managing (`POST`/`DELETE`) requires the chat's creator or a workspace
+`OWNER`/`ADMIN`** — a plain member can list participants but not mutate the
+roster, otherwise any member could reshape any chat in the workspace. A
+participant whose per-row `role` is `owner` is **not** thereby granted this
+right; `role` is an informational label only (see [Add
+participant](#add-participant)).
+
+### List participants
+
+```
+GET /api/v1/chats/{chatId}/participants
+```
+
+**Auth:** Any authenticated workspace member with access to the chat.
+
+**Response:** `200 OK`
+
+```json
+{
+  "participants": [
+    { "user_id": "usr_42", "email": "jane@example.com", "full_name": "Jane Doe", "role": "owner", "joined_at": "2026-06-01T10:00:00Z" }
+  ]
+}
+```
+
+`participants` is `[]` for a private (never-promoted) chat, not an error.
+
+**Errors:** `404` unknown or cross-workspace chat, or caller is not a member.
+
+### Add participant
+
+```
+POST /api/v1/chats/{chatId}/participants
+Content-Type: application/json
+```
+
+**Request body:**
+
+```json
+{ "user_id": "usr_42", "role": "member" }
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `user_id` | string | **Required.** Must already be a member of the chat's workspace. |
+| `role` | string | Optional, `member` (default) or `owner`. Informational only — it does **not** grant manage-participants rights; that comes solely from being the chat creator or a workspace OWNER/ADMIN. |
+
+The chat's creator is seeded as an `owner` participant row on the first
+`POST` if it isn't already present, so a freshly promoted group lists
+everyone rather than leaving the creator implicit. The chat is promoted to
+`visibility='group'` in the same transaction.
+
+**Response:** `204 No Content`.
+
+**Errors:**
+
+| Status | Condition |
+|---|---|
+| 400 | Missing `user_id`, or `user_id` does not name a member of this workspace. |
+| 401 | Not authenticated. |
+| 403 | Caller is not the chat creator or a workspace OWNER/ADMIN. |
+| 404 | Unknown or cross-workspace chat. |
+| 409 | The chat was used for a private artifact. It has to stay private, so nobody can be added and nothing changes. |
+
+### Remove participant
+
+```
+DELETE /api/v1/chats/{chatId}/participants/{userId}
+```
+
+**Path parameters:** `chatId`; `userId` — the participant to remove.
+
+**Response:** `204 No Content`. Idempotent-adjacent: removing a user who
+isn't currently a participant still returns `204` (the `DELETE` has no
+existence check beyond the owner guard below).
+
+**Errors:**
+
+| Status | Condition |
+|---|---|
+| 400 | `userId` is the chat's creator — removing the implicit owner is rejected (`cannot remove the chat owner`) so the roster is never left ownerless. |
+| 401 | Not authenticated. |
+| 403 | Caller is not the chat creator or a workspace OWNER/ADMIN. |
+| 404 | Unknown or cross-workspace chat. |
+
+---
+
+## Mid-turn steering
+
+Redirect an agent that is already mid-turn — "actually, focus on the auth bug
+first" — without waiting for the current run to finish or racing a second run
+into the same container. See [Mid-turn
+steering](/guides/chat-sessions#mid-turn-steering) in the Chat & Sessions
+guide for the full behavioral model. CLI parity: [`crewship chat
+steer`](/cli/chat#chat-steer-<chat-id>).
+
+### Steer a chat
+
+```
+POST /api/v1/chats/{chatId}/steer
+Content-Type: application/json
+```
+
+**Auth:** Any authenticated caller allowed to operate the chat (workspace
+membership via `chats.workspace_id`, checked in-handler — same tenancy
+contract as the reactions endpoints).
+
+**Request body:**
+
+```json
+{ "message": "focus on the auth bug first" }
+```
+
+**Response:** `202 Accepted`
+
+```json
+{ "queued": true, "in_flight": true }
+```
+
+`queued` is `true` once the message is durably queued for the agent's next
+turn. `in_flight` reports whether a run was already live for the chat when
+the request landed — `true` means the steer lands after the current turn
+finishes; `false` means it lands at the start of the next turn you kick off.
+This slice is **queue-for-next-turn, not live injection**: interrupting a
+generation already in progress is a planned follow-up, not implemented here.
+
+**Errors:**
+
+| Status | Condition |
+|---|---|
+| 400 | Missing or empty `message`. |
+| 401 | Not authenticated. |
+| 404 | Unknown or cross-workspace chat. |
+| 422 | The steering message was rejected (e.g. a prompt-injection content-scan hit) — nothing is persisted. |
+| 503 | No chat bridge is wired on this server (steering unavailable). |
+
+---
+
+## Chat attachments
+
+Files attached by an operator to a chat session. The binary is written to the server's attachment store, outside every container. The agent is told the attachment id and copies the exact bytes into its run with `crewship agent attachment save`.
+
+Each upload also records a row in `attachments` (`owner_type = 'chat'`) carrying the filename, resolved content type, size, SHA-256 and uploader. The row is written **before** the bytes and promoted after they land, so a `201` always means both exist — a success can never mean "the file is stored and nothing recorded it". An upload that fails part-way leaves an unpublished row, which is never listed and is reclaimed with any bytes it named within about two hours (a one-hour grace period, collected by an hourly sweep). Before #1768 no row was written at all and the file on disk was the entire state; the dead `chat_attachments` table it was supposed to use was dropped in the same change.
+
+<Note>
+A new upload is stored content-addressed, like an issue attachment (`storage: "blob"`). Older uploads keep their file in the agent's output tree (`storage: "output"`). `storage_key` on the row is the authority on where any given attachment lives. The attachment id in the path is what makes one upload one identity at one location: two different files called `evidence.pdf` are two attachments with two checksums, and neither overwrites the other. Listing, download and deletion live on the agent route — see [List Chat Attachments](/api-reference/agents#list-chat-attachments), [Download Chat Attachment](/api-reference/agents#download-chat-attachment) and [Delete Chat Attachment](/api-reference/agents#delete-chat-attachment).
+</Note>
+
+### Upload attachment
+
+```
+POST /api/v1/agents/{agentId}/chats/{chatId}/attachments
+Content-Type: multipart/form-data
+```
+
+The path is **agent-and-chat scoped**, not just chat-scoped — the handler verifies the chat belongs to the agent so a stray `chatId` cannot land files in another agent's namespace. The role check requires the `create` permission (OWNER, ADMIN, MANAGER); MEMBER and VIEWER are 403.
+
+**Form fields:**
+
+| Field | Required | Description |
+|---|---|---|
+| `file` | yes | Binary file part. Filename and content-type from the multipart envelope. |
+
+**Cap:** the instance upload limit, 80 MiB per file by default. An administrator can change it under **Admin → Infrastructure → Limits** (`uploads.file_mib`). Only Excel workbooks (`.xlsx`, `.xlsm`) may go above 80 MiB, up to 256 MiB. Every API response carries the current limit in `X-Crewship-Upload-Limit-MiB`. Multipart spill files are deferred-cleaned to keep `os.TempDir()` from filling under repeated uploads.
+
+**Response:** `201 Created`
+
+```json
+{
+  "filename": "report.pdf",
+  "size": 482311,
+  "path": "attachments/cht_xyz/att_9f2a1c/report.pdf",
+  "agent_path": "",
+  "id": "att_9f2a1c",
+  "storage": "blob"
+}
+```
+
+The response also carries `id` and `storage`. `path` is the reference a message names. For `storage: "blob"` it is not a file, and `agent_path` is empty. For an older `storage: "output"` row, `agent_path` is the file's absolute path in the container.
+
+**Errors:**
+
+| Status | Condition |
+|---|---|
+| 400 | Missing `file`, or invalid multipart. |
+| 413 | A file is over the upload limit, the request is over its total, or a file over 80 MiB is not a valid Excel workbook. |
+| 403 | Insufficient role (need `create`), **or** chat exists but is scoped to a different agent. |
+| 404 | Agent not in workspace, or chat not in workspace. |
+
+---
+
+## Artifacts audience
+
+### Artifacts audience
+
+```
+GET /api/v1/chats/{chatId}/artifacts-audience?workspace_id={workspaceId}&page_id={pageId}
+```
+
+Whether what the agent makes in this chat stays with the people in it (Chat
+v5 Artifacts tab). The agent's files are readable to the agent's crew and to
+every trusted workspace member; a page has its own audience.
+
+**Auth:** Authenticated caller who can read the chat.
+
+**Request:** No body. Query parameters: `page_id`, repeatable up to 10, each
+matching `^[A-Za-z0-9_-]{1,128}$`, for the pages the agent made in this chat.
+
+**Response:** `200` with `ChatArtifactsAudience`, `Cache-Control: private, no-store`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `audience_confirmed` | boolean | True when `reasons` is empty |
+| `crew_name` | string | The agent's crew |
+| `outside_readers` | integer or null | Trusted workspace members outside the chat and the crew; null when not counted (`too_many_members`) |
+| `reasons[]` | string | `no_crew`, `too_many_members`, `agent_files_workspace_readable`, `page_unknown`, `page_shared_beyond_chat` |
+
+**Status:** `400` more than 10 `page_id` values or an invalid one, `401`
+unauthenticated, `404` unknown chat or one the caller cannot read, `500` on a
+read failure.
+
+CLI: `crewship chat artifacts-audience <chat-id> [--page <id>]`.
+
+## Run stream
+
+Watching an agent run used to require a WebSocket client: mint a short-lived JWT at `GET /api/v1/ws-token`, upgrade `/ws`, subscribe to the `session:{chatId}` channel. That is right for the browser and wrong for a script or an agent working from a shell. This endpoint streams the **same** frames over ordinary authenticated HTTP as newline-delimited JSON, so `curl -N` is a sufficient client.
+
+It is additive. The WebSocket path is unchanged and the dashboard still uses it. Both read one event source and one replay buffer, so ordering, sequence numbers and access control cannot drift apart between them.
+
+The user-facing walkthrough is [Watching agent runs](/guides/watching-agent-runs).
+
+### Stream a run
+
+```
+GET /api/v1/chats/{chatId}/stream
+Accept: application/x-ndjson
+```
+
+**Path parameters:** `chatId` is the chat (session) ID.
+
+**Query parameters:**
+
+| Parameter | Type | Default | Meaning |
+|---|---|---|---|
+| `last_seq` | integer | `0` | Resume watermark — replay buffered frames with `seq` greater than this. The `Last-Event-ID` request header is accepted as an alias; the query parameter wins. |
+| `follow` | boolean | `false` | Stay open past the run's terminal `done`, so the next run on the session streams too. |
+| `idle` | integer (seconds) | `300` | Close after this long with no run frame. Heartbeats do not reset it. `0` means "use the default"; values above `3600` are clamped. The bound cannot be disabled — an unbounded stream would let one caller hold a connection, an observer buffer and a goroutine indefinitely. |
+
+**Auth:** An authenticated caller who may subscribe to the chat's `session:{chatId}` channel — the same check the WebSocket subscribe and resume paths run. Tenancy comes from the chat's own workspace membership; this route takes no workspace context parameter and does not read `X-Workspace-ID`.
+
+**Response:** `200 OK`, `Content-Type: application/x-ndjson`, one JSON object per line, flushed as it is produced.
+
+```
+{"type":"stream.open","chat_id":"cht_xyz","from_seq":0,"active":true}
+{"type":"run_begin","seq":1,"from_seq":0}
+{"type":"thinking","seq":2,"content":"checking the failing test first"}
+{"type":"tool_call","seq":3,"content":"bash","metadata":{"command":"go test ./internal/api/"}}
+{"type":"text","seq":4,"content":"The assertion was inverted. Fixing."}
+{"type":"done","seq":5}
+{"type":"stream.end","reason":"run_complete","last_seq":5}
+```
+
+Two families of frame share the `type` field:
+
+- **Agent events** carry the event name verbatim: `run_begin`, `text`, `thinking`, `tool_call`, `tool_result`, `status`, `error`, `done`. These are the same events the WebSocket session channel emits, with the `{"type":"chat_event","payload":{…}}` envelope flattened away — a shell pipeline should not have to know about the transport's envelope.
+- **Control frames** are namespaced with a `stream.` prefix. No agent event name contains a dot, so the two are always distinguishable.
+
+| Control frame | Meaning |
+|---|---|
+| `stream.open` | Always first. Carries `chat_id`, the replay baseline `from_seq`, and `active` (whether a run is generating right now). |
+| `stream.heartbeat` | Keep-alive, roughly every 20 s of silence, so proxies and NAT tables do not reap an idle connection. Ignore it. |
+| `stream.reset` | The stream has a gap it cannot fill — `reason` is `replay_truncated` (the server's buffer overflowed during the run) or `slow_consumer` (this reader fell too far behind). On a **first attach** (no `last_seq`) a `replay_truncated` reset is informational: earlier output is unavailable, but the stream continues live. |
+| `stream.end` | Always last. `reason` is one of `run_complete`, `no_active_run`, `idle_timeout`, `replay_truncated` (resuming callers only), `slow_consumer`, `stream_closed`, `access_revoked`; `last_seq` is the resume watermark. Without `follow`, a chat with nothing generating gets `no_active_run` immediately — use `follow=1` (bounded by `idle`) to wait for a run to start. |
+
+**Authorization is continuous.** Delivery rechecks current account and chat/workspace access before each frame; the periodic hub sweep remains a backstop. The stream also retains its originating session or CLI-token identity and expiry. A committed credential revoke invalidates its in-memory lease and closes the stream, including an idle connection, without waiting for the sweep. Clients must treat EOF as loss of the connection and reconnect only with valid credentials. Revocation prevents the next frame admission; already authorized or in-flight bytes cannot be recalled. Closing the client stream does not itself cancel a running routine.
+
+**Which runs emit frames.** Every run that has a chat publishes here: chat messages, `crewship run` / `crewship ask`, routine `agent_run` steps, webhook triggers, scheduled (cron'd) agents and the internal agent-start IPC. Two cases do not, by design: a run executed with **no chat row** (there is no `session:` channel to publish on), and a **delegated or peer sub-agent**, whose events belong to the delegating agent's turn rather than to a turn of its own.
+
+**Sequence numbers and resume.** Every run frame carries a `seq` that is monotonic per session and survives run boundaries. Reconnect with `?last_seq=<n>` and the server replays the buffered gap before resuming live delivery. Replay is only offered while the run is still active: a finished run is persisted, so its transcript comes from `GET /api/v1/chats/{chatId}/messages` instead — replaying it here as well would double it. If the buffer overflowed (5000 frames or 8 MiB in one run), the server answers `stream.reset` with `reason: replay_truncated` rather than serving a partial stream that would render as complete.
+
+**Errors:**
+
+| Status | Condition |
+|---|---|
+| 400 | `last_seq`, `follow` or `idle` is not a valid value. |
+| 401 | Not authenticated. |
+| 404 | Chat not found, or the caller may not subscribe to it. The two are deliberately indistinguishable — a `403` would confirm the id exists in another tenant. |
+| 500 | The HTTP stack does not support streaming (no `http.Flusher`). |
+| 503 | The authorization check could not be completed, or this server has no WebSocket hub attached and therefore no run stream to serve. |
+
+CLI parity: [`crewship chat stream`](/cli/chat).
+
+---
+
+## Crew messaging (sidecar IPC)
+
+Peer-to-peer messages between agents in the same crew live on the **internal IPC plane**, not the public API. There is no equivalent public surface — operators see crew messages via the [Crew Journal](/guides/crew-journal) (entry types `peer.conversation` and `peer.escalation`).
+
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| `POST` | `/api/v1/internal/crew-messages` | `X-Internal-Token` | Send a peer message. Emits `peer.escalation` (for `kind=escalation`) or `peer.conversation` otherwise. |
+| `GET` | `/api/v1/internal/crew-messages` | `X-Internal-Token` | List peer messages for the calling agent's crew. |
+| `GET` | `/api/v1/internal/crew-files/{crewId}` | `X-Internal-Token` | Read a file in the crew's shared volume. |
+| `POST` | `/api/v1/internal/crew-files/{crewId}` | `X-Internal-Token` | Write a file in the crew's shared volume. |
+
+See [Internal IPC API — Crew messaging and files](/api-reference/internal#crew-messaging-and-files) for the full request/response shape.
+
+---
+
+## Tenancy
+
+- Conversation search: the scope comes from the request context. With
+  `agent_id`, cross-workspace returns 404; without it, another workspace's
+  caller searches only its own agents and simply gets no hits.
+- Reactions: handler joins `chats.workspace_id → workspace_members.role`. No workspace_id in path or body. Cross-workspace returns 404.
+- Participants: same `chats.workspace_id` join as reactions; mutating additionally requires being the chat creator or a workspace OWNER/ADMIN.
+- Steering: same `chats.workspace_id` join; any workspace member with chat access may steer.
+- Attachments: agent-and-chat both validated against the session's workspace. Cross-workspace returns 404; chat-not-on-agent returns 403.
+- Crew messaging is internal-only; the sidecar's `IPCConfig` carries the scope.
+
+## Related
+
+- [Chat & Sessions guide](/guides/chat-sessions).
+- [Crews API](/api-reference/crews).
+- [Crew Journal](/guides/crew-journal) — `peer.escalation`, `peer.conversation`.
+- [User Preferences](/api-reference/preferences) — UI/composer settings.
+
+## Continue a private conversation in a new room
+
+`POST /api/v1/conversations/{conversationId}/continue` creates a separate room
+with fresh history. It never changes the source's privacy or copies its messages.
+Either current participant of a DM can start a new private group; a member of a
+private group or DM can explicitly start a workspace-visible channel with an
+agent.
+
+```json
+{"kind":"group","title":"Planning","member_ids":["additional-user-id"],"client_id":"stable-request-id"}
+```
+
+`kind=group` requires a DM source and at least one additional workspace human;
+both original participants are included. It rejects `agent_id`. For a new
+workspace-visible channel, use `kind=channel` and a required `agent_id`; optional
+`member_ids` adds humans to the existing roster. Creating and joining the agent
+commit atomically; joining does not run the agent. Send a new structured mention
+to request an answer. Private history remains accessible only in the source.
+
+`title` is 1–120 characters, `member_ids` accepts at most 498 entries, and
+`client_id` is a required opaque retry ID of at most 128 UTF-8 bytes. Reuse that ID
+for the same request after a lost response: the server returns the existing new
+room (`200`); first creation returns `201`. Reusing it with different content
+returns `409`. The retry identity is scoped to the source and requesting human.
+Unauthorized source access or foreign-workspace invitees return `404`.
+
+Group creation starts empty. Channel creation contains only the new agent join
+notice, not prior private messages. Existing direct-pair reuse is unchanged.
+
+## Workspace rooms
+
+These rooms back Chat's human DMs, private groups and workspace channels. Their
+IDs and message sequences are separate from legacy agent `chats` sessions above.
+A DM is a `group` with `is_direct=true` and a fixed pair of humans. A public
+channel (`visibility=public`, the default) is visible to current workspace members;
+removing someone from its explicit roster does not revoke workspace visibility. A
+private channel (`visibility=private`) is listed, read, sent to and notified only
+for its roster. The creator adds and removes members, and a removed member loses
+access at once. Private channels take no agents.
+
+### Workspace room authentication and error contract
+
+**Auth:** every room request requires an authenticated user and workspace context
+(for example `?workspace_id=WORKSPACE_ID`). Private groups and DMs additionally
+require conversation membership. The server checks access on each request;
+authentication alone never grants access to a private room.
+
+**Request:** path IDs identify resources within that workspace. JSON bodies reject
+unknown fields and trailing JSON. Do not send author identity or trusted message
+`source_kind`: the server assigns those fields.
+
+**Errors:** JSON `{"error":"…"}` with `400` for invalid fields or unsupported room
+operations, `401` for missing authentication, `404` for absent or inaccessible
+rooms/targets, `409` for a conflicting retry ID, and `500` for an internal failure.
+Creator-only operations also conceal denied access as `404`, rather than exposing
+another participant's authority. The successful response for each operation is
+listed below.
+
+### List workspace rooms
+
+`GET /api/v1/conversations`
+
+**Query parameters:** `limit` defaults to 100 (1–100); `offset` defaults to 0 and
+must be nonnegative. **Response:** `200` with
+`{"conversations":[],"next_offset":null}`. A full page provides a numeric next
+offset; follow it until `null`. Only accessible rooms are included.
+
+### Create a workspace room
+
+`POST /api/v1/conversations`
+
+**Request body:** `{"kind":"group","title":"Planning","member_ids":["USER_ID"]}`.
+`kind` is `group` or `channel`; title is required (1–120 characters). Members must
+belong to this workspace; the creator is included automatically. `visibility` is
+optional and applies to channels only: `public` (default) or `private`. A group
+with a `visibility` returns `400`. Visibility is fixed at creation. **Response:**
+`201` with the conversation object. An optional `client_id` (at most 128 bytes,
+spaces included) names one creator's creation in this workspace for one set of
+people. The creator counts as one of them; order and repeated IDs don't matter.
+Repeating it, for example after a lost response, returns `200` with the room the
+first request made, even if the title differs or its members have changed since.
+Reusing it for another kind or visibility returns `409`. When you can no longer
+open that room, both return `404`. A different set of people names another
+creation, with a room of its own. A blank `client_id` counts as none, so each
+request makes a new room. Creating a public channel exposes its history
+to the workspace, and a private channel only to its members. Creating a room never
+invokes an agent.
+
+### Open or reuse a human DM
+
+`POST /api/v1/conversations/direct`
+
+**Request body:** `{"user_id":"OTHER_WORKSPACE_USER_ID"}`. The target must be a
+different current workspace member. **Response:** `201` for a new fixed-pair DM,
+or `200` with the existing conversation for the same pair. Repeating this request
+does not create a second DM or change its participants.
+
+### Read room metadata
+
+`GET /api/v1/conversations/{conversationId}`
+
+**Path parameters:** `conversationId`. **Response:** `200` with a conversation
+object: `id`, `workspace_id`, `kind`, `visibility` (`public` or `private`), `title`,
+`created_by`, timestamps, `last_sequence`, the caller's `last_read_sequence`,
+`unread_count`, `muted`, `access_scope` and `is_direct`. `access_scope` is
+`workspace` for a public channel and `participants` for everything else. A DM additionally exposes optional peer identity
+fields `direct_user_id`, `direct_user_name` and `direct_avatar_url`.
+
+### Read room messages
+
+`GET /api/v1/conversations/{conversationId}/messages`
+
+**Path parameters:** `conversationId`. **Query parameters:** `limit` defaults to
+100 (1–100). Omit cursors for the latest page; use positive `before_sequence` for
+older history, or nonnegative `after_sequence` for catch-up (`0` starts from the
+beginning). The two cursors are mutually exclusive. **Response:** `200` with
+`{"messages":[],"has_more":false}`; each page is in ascending sequence order.
+`has_more` means the page filled the limit, so another request may be empty.
+Messages include server ID, room ID, sequence, author identity, content, timestamp,
+retry ID, structured mentions and kind. Optional `source_kind=activity` marks a
+trusted system activity message; a missing author alone does not imply that.
+
+### Send a room message
+
+`POST /api/v1/conversations/{conversationId}/messages`
+
+**Request body:** `{"content":"Please review","client_id":"send-unique-1","mentioned_agent_ids":["AGENT_ID"]}`.
+Content must contain text and fit within 32768 UTF-8 bytes; a nonblank `client_id`
+is required (at most 128 bytes). Agents must already be joined to the channel.
+Plain `@name` text does not invoke an agent. **Response:** `201` with the persisted
+message; an identical retry returns `200` with the same message. Reusing the
+retry ID with different content/mentions returns `409`. Mention jobs are durable;
+message acceptance does not mean an agent has already completed its answer.
+
+### Mark a room read
+
+`POST /api/v1/conversations/{conversationId}/read`
+
+**Request body:** `{"last_read_sequence":42}` with a nonnegative sequence actually
+read by the caller. **Response:** `204 No Content`. The read cursor is per user
+and monotonic; this does not mark other participants' messages as read.
+
+### Mute a room
+
+`POST /api/v1/conversations/{conversationId}/mute`
+
+**Request body:** `{"muted":true}`; send `false` to unmute. **Response:** `204 No
+Content`. This changes the caller's notification preference, not membership or
+other users' preferences.
+
+### List room participants
+
+`GET /api/v1/conversations/{conversationId}/participants`
+
+**Path parameters:** `conversationId`. **Response:** `200` with
+`{"participants":[]}`; entries contain `user_id`, `name`, optional `avatar_url`
+and `joined_at`, with an informational `role`. For channels this is the explicit roster, not a restriction on
+which workspace members can read the room.
+
+### Add a room participant
+
+`POST /api/v1/conversations/{conversationId}/participants`
+
+**Auth:** room creator only. **Request body:** `{"user_id":"WORKSPACE_USER_ID"}`.
+**Response:** `204 No Content`, also when already joined. This grants existing
+room history. A fixed-pair DM rejects roster edits (`400`); use the continuation
+endpoint to create a separate group without exposing the private DM history.
+
+### Remove a room participant
+
+`DELETE /api/v1/conversations/{conversationId}/participants/{userId}`
+
+**Auth:** room creator only. **Path parameters:** `conversationId`, `userId`.
+**Response:** `204 No Content`. Supported for groups and channels, excluding the creator; fixed-pair DMs reject removal (`400`). Removing a public-channel member changes the roster, not workspace-wide access, read cursors or mute preferences. Removing a private-channel member ends their access. Reading, sending and muting do not enroll a user in the channel.
+
+### List joined room agents
+
+`GET /api/v1/conversations/{conversationId}/agents`
+
+**Path parameters:** `conversationId`. **Response:** `200` with `{"agents":[]}`.
+Entries include `agent_id`, `name`, `slug`, `joined_at`, and optional avatar URL,
+style and seed. Deleted or foreign-workspace agents are excluded.
+
+### Join an agent to a channel
+
+`POST /api/v1/conversations/{conversationId}/agents`
+
+**Auth:** room creator only. **Request body:** `{"agent_id":"WORKSPACE_AGENT_ID"}`.
+**Response:** `204 No Content`. Only public workspace channels support agents.
+Private groups and private channels return `400`, because an agent's reply runs as
+a workspace-readable assignment that carries the conversation. Joining records a visible history-access notice but does not
+start work. A later structured mention can supply the channel history to the agent.
+
+### Remove an agent from a channel
+
+`DELETE /api/v1/conversations/{conversationId}/agents/{agentId}`
+
+**Auth:** room creator only. **Path parameters:** `conversationId`, `agentId`.
+**Response:** `204 No Content`. Only channels support this operation; removal
+records an agent-left notice. Queued mention work revalidates access before execution.
+
+### Inspect room agent jobs
+
+`GET /api/v1/conversations/{conversationId}/agent-jobs`
+
+**Path parameters:** `conversationId`. **Response:** `200` with `{"jobs":[]}`.
+Job entries expose `id`, `message_id`, `agent_id`, `state`, `assignment_id` and
+`error`, allowing clients to distinguish accepted work from an
+answer already delivered to the transcript.
+
+### Read channel activity settings
+
+`GET /api/v1/conversations/{conversationId}/activity`
+
+**Path parameters:** `conversationId`, which must name a channel. **Response:**
+`200` with `{"issues":false,"routines":false}` by default. Private rooms return
+`400`; any current workspace member with channel access can read settings.
+
+### Set channel activity settings
+
+`PUT /api/v1/conversations/{conversationId}/activity`
+
+**Auth:** channel creator only. **Request body:** `{"issues":true,"routines":false}`;
+both booleans are required. **Response:** `200` with the saved settings. Enabling
+publishes future issue/routine lifecycle events into the channel, with no historical
+backfill and no agent jobs generated by those system messages.
+
+## Read-only chat shares
+
+These grants expose only ongoing user/assistant text of one human chat. They do
+not create workspace membership or authorize files, tools, streaming or agent
+execution. Tokens expire after 24 hours by default and at most seven days.
+All four responses carry `Cache-Control: no-store`. The browser reader is
+`/shared-chat`; management is available through `crewship chat share` and API.
+
+### Create a chat share
+
+```http
+POST /api/v1/agents/{agentId}/chats/{chatId}/shares?workspace_id={workspaceId}
+```
+
+**Auth:** Normal session or CLI bearer in the selected workspace; the caller
+must be the chat creator or a current OWNER/ADMIN. A scoped CLI token also needs
+`agents:write`. Machine-origin chats are not shareable.
+
+**Request:** `agentId` and `chatId` identify a live direct human chat in the
+selected workspace. Optional JSON body `{"ttl_seconds":86400}`; omission or zero
+uses 86400. Other accepted values are integers 1 through 604800. Unknown fields
+and multiple JSON documents are rejected.
+
+**Response:** `201 Created` with `{"share":{...},"token":"cshr_…"}`. The share has
+`id`, `workspace_id`, `agent_id`, `chat_id`, `issued_by_user_id`, `created_at`,
+`expires_at` and optional `revoked_at` (timestamps are RFC 3339). The plaintext
+token appears only here; the database retains its hash.
+
+**Statuses:** 400 invalid input; 401 missing login; 403 insufficient token scope;
+404 missing, mis-nested or unauthorized chat; 500 storage failure.
+
+### List chat shares
+
+```http
+GET /api/v1/agents/{agentId}/chats/{chatId}/shares?workspace_id={workspaceId}
+```
+
+**Auth:** Normal session or CLI bearer; current chat creator or OWNER/ADMIN in
+the selected workspace. Scoped CLI tokens need `agents:read`.
+
+**Request:** `agentId` and `chatId` path parameters; `workspace_id` selects the
+workspace. No request body. The list includes expired and revoked metadata.
+
+**Response:** `200 OK` with `{"shares":[...]}` using the metadata described above,
+newest first. No plaintext token or token hash is returned. No pagination yet.
+
+**Statuses:** 401 missing login; 403 insufficient token scope; 404 missing,
+mis-nested or unauthorized chat; 500 storage failure.
+
+### Revoke a chat share
+
+```http
+DELETE /api/v1/agents/{agentId}/chats/{chatId}/shares/{shareId}?workspace_id={workspaceId}
+```
+
+**Auth:** Normal session or CLI bearer; current chat creator or OWNER/ADMIN in
+the selected workspace. Scoped CLI tokens need `agents:write`.
+
+**Request:** `agentId`, `chatId`, `shareId` must match the selected workspace and
+one share. No request body. Repeating revocation preserves the revocation time.
+
+**Response:** `204 No Content`. The next read request with the token is denied;
+an in-flight read can finish, and previously downloaded copies remain.
+
+**Statuses:** 401 missing login; 403 insufficient token scope; 404 missing,
+mis-nested or unauthorized share/chat; 500 storage failure.
+
+### Answer again
+
+```http
+POST /api/v1/agents/{agentId}/chats/{chatId}/answer-again?workspace_id={workspaceId}
+Idempotency-Key: <1-128 visible ASCII characters>
+```
+
+**Auth:** Normal session or unscoped CLI bearer of a person who can read the
+chat in the selected workspace (the same audience as sending a message).
+Scoped CLI tokens are refused with 403; restricted members are not served (404).
+Only the author of the chat's last message can answer it again.
+
+**Request:** `agentId` and `chatId` identify the chat. JSON body
+`{"turn_id":"…","expected_revision":12}`: `turn_id` is the last answer's
+message id or run id (or the person's last message id when it has no answer);
+`expected_revision` is the integer `revision` of the history the client shows. Unknown
+fields are rejected. The `Idempotency-Key` header is required: a retry with the
+same key and body returns the first outcome and starts no second run (24 hours);
+the same key with a different body answers 422.
+
+**Response:** `202 Accepted` with `{"status":"accepted","kind":"answer_again",
+"run_id":"…","trigger_message_id":"…","superseded_message_ids":["…"],
+"revision":"…"}`. The new answer streams on the chat's live channel like any
+reply. The previous answer stays in the transcript flagged as superseded; files
+and actions of the previous run are not reverted.
+
+**Statuses:** 400 invalid input or missing key; 401 missing login; 403 scoped
+token; 404 missing or unauthorized chat; 409 refused with `reason`
+`not_last_turn`, `conversation_changed`, `run_active`, `agent_busy`,
+`unsupported_chat`, `unsupported_turn` or `environment_not_ready` (nothing
+changed); 422 key reused with another body; 503 no chat runtime, or the run is
+still starting (retry with the same key).
+
+### Edit the last message
+
+```http
+POST /api/v1/agents/{agentId}/chats/{chatId}/edit-last?workspace_id={workspaceId}
+Idempotency-Key: <1-128 visible ASCII characters>
+```
+
+**Auth:** As for answer again; only the caller's own last message can be edited.
+
+**Request:** JSON body `{"message_id":"…","content":"…","expected_revision":12}`.
+`message_id` must be the chat's last person message; `content` is the new text.
+Idempotency rules as above.
+
+**Response:** `202 Accepted` with the answer-again body and `"kind":"edit_last"`.
+The edited message and its answer become superseded; the new message carries
+`metadata.edit_of` with the replaced message id.
+
+**Statuses:** As for answer again.
+
+### Read the context summary
+
+```http
+GET /api/v1/agents/{agentId}/chats/{chatId}/context-summary?workspace_id={workspaceId}
+```
+
+**Auth:** Normal session or unscoped CLI bearer that can read the chat.
+
+**Request:** `agentId` and `chatId` path parameters. No body.
+
+**Response:** `200 OK` with `{"available":true,"run_id":"…",
+"summarized_messages":12,"summary":"…","created_at":"…"}`, or
+`{"available":false}` when the last run summarised nothing or the summary is
+withheld under strict content privacy.
+
+**Statuses:** 401 missing login; 403 scoped token; 404 missing or unauthorized
+chat; 500 storage failure.
+
+### Read a shared transcript
+
+```http
+GET /api/v1/shared-chats/{shareId}/messages
+Authorization: Bearer <share-token>
+```
+
+**Auth:** Dedicated `cshr_` bearer only. A normal session/CLI token and cookies
+do not satisfy this authentication. Each request checks token hash, expiry,
+revocation, current issuer membership/authority (the issuer is neither suspended
+nor a Guest) and the live chat/agent/crew/workspace binding. The token does not authenticate any ordinary API/WS route.
+
+**Request:** `shareId` path parameter. No body; all query parameters are rejected.
+
+**Response:** `200 OK` with `{"messages":[{"id":"…","role":"user","content":"…",
+"created_at":"2026-09-27T00:00:00Z"}]}`. Roles are `user` or `assistant` only.
+Structured messages expose text parts only; tool calls/results, thinking,
+attachments and internal metadata are omitted. Future text appears on refresh
+until expiry or revocation. A missing transcript file is an empty array.
+
+**Statuses:** 400 query parameters supplied; 401 missing/invalid bearer transport;
+404 wrong token, expired/revoked share or lost issuer/resource authority; 413
+source transcript over 16 MiB or 1,000 physical JSONL rows (including hidden rows),
+or encoded IPC response over 32 MiB; 502 IPC/read/decode failure; 503 unavailable
+store/service. Oversized or unreadable history is never silently truncated.
+
+
+## Durable issue references
+
+`GET /api/v1/chats/{chatId}/entity-refs`
+
+Requires authentication, the selected workspace and current chat access. Only
+ordinary trusted sessions are supported. Each issue is checked against current
+workspace access; unreadable objects are omitted. The response is not a count
+of actions hidden from the viewer. Responses set `Cache-Control: no-store`.
+
+| Query | Meaning |
+| --- | --- |
+| `limit` | 1–100 references, default 100. |
+| `cursor` | Opaque cursor returned by the previous response; omit for a fresh snapshot. |
+
+```json
+{"reset":true,"next_cursor":"opaque","snapshot_id":"snapshot","snapshot_complete":true,"has_more":false,"refs":[]}
+```
+
+A reset replaces the displayed list. Continuation pages share a snapshot ID.
+A completed cursor starts another replacement snapshot. Discard invalid cursors
+and restart without one. `400` means invalid cursor or limit; inaccessible
+chats return `404`; unavailable synchronization returns `503`. Never label a
+failed synchronization as live. See the [full contract](../specs/chat-entity-references.md)
+for entity, provenance, anchor and deletion-reference fields.
+
+## Read a chat operation
+
+`GET /api/v1/operations/{operationId}`
+
+Requires authentication, the selected workspace, current issue access and at
+least one readable source chat. The response includes `id`, `status`, `kind`,
+`verb`, `entity`, `provenance` and `revision_at_action`. It excludes stored
+mutation results, retry keys, request hashes and human authority receipts.
+
+```json
+{"id":"operation","status":"completed","kind":"issue","verb":"created","entity":{"id":"issue","identifier":"ENG-1","workspace_id":"workspace"},"provenance":{"actor":{"type":"agent","id":"agent"},"at":"2026-10-13T12:00:00Z"},"revision_at_action":{"revision":1,"aggregate_revision":1}}
+```
+
+Missing and inaccessible operations both return `404`. Backend failures return
+`503`. This endpoint only reads metadata and never executes or retries work.
+Responses set `Cache-Control: no-store`.
+
+## Issue proposals
+
+| Method | Endpoint | CLI |
+| --- | --- | --- |
+| GET | `/api/v1/chats/{chatId}/proposals` | `crewship chat proposal list` |
+| GET | `/api/v1/chats/{chatId}/proposals/{sourceId}` | `crewship chat proposal show` |
+| PATCH | `/api/v1/chats/{chatId}/proposals/{sourceId}` | `crewship chat proposal edit` |
+| POST | `/api/v1/chats/{chatId}/proposals/{sourceId}/confirm` | `crewship chat proposal confirm` |
+| POST | `/api/v1/chats/{chatId}/proposals/{sourceId}/discard` | `crewship chat proposal discard` |
+
+These endpoints implement the [E2 typed card contract](/specs/chat-e2-card-contract).
+Reads return a `ChatCardResponse`; list returns a `ChatCardPage` replacement
+snapshot with up to 100 cards and an opaque continuation cursor. HTTP reads are
+authoritative and use `Cache-Control: no-store`. Inaccessible source objects,
+including a proposal with any inaccessible item, return generic 404 and are
+omitted from lists without exposing their existence/count.
+
+PATCH accepts `expected_version`, `title` and a complete bounded `items` array.
+Discard accepts `expected_version`; confirm accepts `proposal_id` matching the
+path and `reviewed_version`. Scoped CLI tokens also require `crews:write`, matching canonical issue creation
+at `/api/v1/crews/{crewId}/issues`, for these mutations; ordinary
+chat ownership routes retain their existing scope policy. Every mutation requires `Idempotency-Key` (1–200
+bytes). Keys are scoped to the authenticated actor and workspace. Same-key
+retries recheck current read access and never execute effects again. Confirmation
+retries preserve the original created Issue IDs and accepted outcome. A late edit
+retry after a later revision or acceptance/discard/expiry returns the current
+authorized source snapshot,
+while retaining the immutable original operation receipt; it cannot revive a draft.
+Changed intent returns 409 without an unrelated result. A stale version returns
+409 `ChatCardVersionConflict` with a current authorized snapshot.
+
+Proposals expire 24 hours after creation. They hold 1–20 stable-ID items, titles
+of 1–240 Unicode code points and descriptions of at most 10,000 code points.
+Priorities are `none`, `urgent`, `high`, `medium`, `low`. `assignee_id` is resolved
+inside the mutation transaction against current workspace users and agents;
+exactly one matching active actor is required. Unknown or ambiguous IDs fail the
+whole operation. Optional projects and every crew must belong to the workspace.
+
+Confirmation rechecks current trusted membership, chat audience, issue creation
+role/capability, every crew/project and each assignee inside its write transaction.
+Guests/restricted viewers have no E2 surface. Selected issues, human attribution,
+accepted outcome, Issue card receipts and existing durable audit outbox entries
+commit together. Any failure rolls all of them back. Concurrency has one winner;
+other reviewed versions get 409. The proposing run may already have finished.
+Confirmation does not directly dispatch work: proposals contain no dispatch
+intent. Existing workspace automations still apply to created issues.
+
+Workspace bundle restores preserve source and operation receipts, so a same-key
+confirmation retry returns its original accepted outcome without repeating effects.
+This version does not restore a bundle as a copy. A copy an earlier release made
+has its own proposal/chat/agent/workspace and typed item/outcome references while retaining historical run/trigger IDs. Imported receipts grant
+no execution authority. Because its IDs change request intent, an original
+source key may return 409; terminal sources remain terminal and never create
+issues again.
+## Source-backed decision cards
+
+The [Chat decisions API](/api-reference/chat-decisions) projects verified TEXT
+escalations into a chat and resolves the same source as Inbox, with current
+human authorization, source versions and stable operation keys.
+
+## Configured chat run preflight
+
+### `GET /api/v1/chats/{chatId}/run-preflight`
+
+**Auth:** An authenticated current trusted member who can read the chat and its
+agent. Guests and restricted profiles have no E2 projection. Existing workspace
+selection applies; the response contains no credential secrets.
+
+**Request:** Supply the chat ID in the path and select the current workspace
+with the usual workspace context or `workspace_id` query parameter. No request
+body is accepted. CLI: `crewship chat run-preflight <chat-id>`.
+
+**Response:** `200 OK` returns `ChatRunPreflight`, with scope
+`configured_chat_agent`, agent/model identity, a visibility-filtered payer label,
+applicable budget balances, configured/predicted gate mode, and constraints.
+`estimate_state` is `unknown` and `estimate_usd` is null without a complete-run
+Paymaster estimate. Reads use `Cache-Control: no-store`.
+
+**Statuses:** `404` hides a missing or inaccessible chat, including access
+withdrawn during the read; `503` means current payer, policy, budget or chat facts
+could not be verified. A temporary failure is not proof of access withdrawal.
+
+This is a snapshot, not a reservation or approval. Model/provider overrides need
+a fresh launch-specific check; paid-provider admission still checks the current
+budget after a human wait. The default evaluator does not match ordinary
+`agent_run` calls, so configured sync mode alone does not promise a blocking gate.
+See [the run gate](/guides/harbormaster#where-the-run-level-mode-comes-from).

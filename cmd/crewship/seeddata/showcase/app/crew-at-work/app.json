@@ -1,0 +1,312 @@
+{
+  "schema_version": 1,
+  "lang": "en",
+  "logo": {
+    "file": "brand/crewship.png",
+    "alt": "Crewship"
+  },
+  "title": "Crew at work",
+  "theme": {
+    "style": "crewship",
+    "accent": "#12805F"
+  },
+  "screens": [
+    {
+      "id": "week",
+      "title": "This week",
+      "blocks": [
+        {
+          "id": "head",
+          "type": "heading",
+          "level": 1,
+          "text": "Crew at work"
+        },
+        {
+          "id": "sample",
+          "type": "text",
+          "content": [
+            {
+              "paragraph": "One week of a made-up company with three crews. All numbers are samples."
+            }
+          ]
+        },
+        {
+          "id": "numbers",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "runs",
+                  "type": "metric",
+                  "label": "Runs this week",
+                  "source": {
+                    "collection": "week",
+                    "document": "now"
+                  },
+                  "fields": {
+                    "value": "runs",
+                    "delta": "runs_change"
+                  },
+                  "good": "up"
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "closed",
+                  "type": "metric",
+                  "label": "Issues closed",
+                  "source": {
+                    "collection": "week",
+                    "document": "now"
+                  },
+                  "fields": {
+                    "value": "closed",
+                    "target": "planned"
+                  },
+                  "good": "up"
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "waiting",
+                  "type": "metric",
+                  "label": "Waiting for a person",
+                  "source": {
+                    "collection": "week",
+                    "document": "now"
+                  },
+                  "fields": {
+                    "value": "waiting"
+                  }
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "share",
+                  "type": "metric",
+                  "label": "Runs that finished",
+                  "source": {
+                    "collection": "week",
+                    "document": "now"
+                  },
+                  "fields": {
+                    "value": "finished"
+                  },
+                  "format": "percent"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "charts",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "by-day",
+                  "type": "chart",
+                  "kind": "bar",
+                  "title": "Runs by day",
+                  "source": {
+                    "collection": "days",
+                    "sort": "order"
+                  },
+                  "label": "day",
+                  "series": [
+                    {
+                      "field": "finished",
+                      "name": "Finished"
+                    },
+                    {
+                      "field": "stopped",
+                      "name": "Did not finish"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "by-crew",
+                  "type": "chart",
+                  "kind": "bar",
+                  "title": "Issues closed by crew",
+                  "source": {
+                    "collection": "crews",
+                    "sort": "order"
+                  },
+                  "label": "name",
+                  "series": [
+                    {
+                      "field": "closed",
+                      "name": "Closed"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "decisions",
+          "type": "table",
+          "title": "Waiting for a person",
+          "source": {
+            "collection": "decisions",
+            "sort": "order"
+          },
+          "columns": [
+            {
+              "field": "what",
+              "label": "What"
+            },
+            {
+              "field": "crew",
+              "label": "Crew"
+            },
+            {
+              "field": "who",
+              "label": "Who decides"
+            },
+            {
+              "field": "since",
+              "label": "Since"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "crews",
+      "title": "Crews",
+      "blocks": [
+        {
+          "id": "crews-head",
+          "type": "heading",
+          "level": 1,
+          "text": "Three crews, one week"
+        },
+        {
+          "id": "crew-cards",
+          "type": "cards",
+          "source": {
+            "collection": "crews",
+            "sort": "order"
+          },
+          "fields": {
+            "title": "name",
+            "subtitle": "job",
+            "text": "week",
+            "status": "status",
+            "state": "state"
+          }
+        },
+        {
+          "id": "trend",
+          "type": "chart",
+          "kind": "line",
+          "title": "Runs over eight weeks",
+          "source": {
+            "collection": "weeks",
+            "sort": "order"
+          },
+          "label": "week",
+          "series": [
+            {
+              "field": "sales",
+              "name": "Sales & Shipping"
+            },
+            {
+              "field": "finance",
+              "name": "Finance & Marketing"
+            },
+            {
+              "field": "ops",
+              "name": "Operations"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "report",
+      "title": "Friday report",
+      "blocks": [
+        {
+          "id": "report-head",
+          "type": "heading",
+          "level": 1,
+          "text": "One Friday report, step by step"
+        },
+        {
+          "id": "report-text",
+          "type": "text",
+          "content": [
+            {
+              "paragraph": "This routine belongs to Finance & Marketing. Each step leaves a record that you can open later in Routines."
+            }
+          ]
+        },
+        {
+          "id": "report-steps",
+          "type": "table",
+          "title": "Last run",
+          "source": {
+            "collection": "report",
+            "sort": "order"
+          },
+          "columns": [
+            {
+              "field": "time",
+              "label": "Time"
+            },
+            {
+              "field": "step",
+              "label": "Step"
+            },
+            {
+              "field": "who",
+              "label": "Who"
+            },
+            {
+              "field": "result",
+              "label": "Result"
+            }
+          ]
+        },
+        {
+          "id": "live",
+          "type": "section",
+          "title": "Make this page yours",
+          "blocks": [
+            {
+              "id": "live-text",
+              "type": "text",
+              "content": [
+                {
+                  "paragraph": "The numbers here are rows of data, kept apart from the design. When you or someone with Edit access writes new rows, the charts change without a new version."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

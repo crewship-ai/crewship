@@ -1,0 +1,1 @@
+- **A routine that comments on issues can be renamed again.** Changing only its name or purpose was refused with "this routine has none", although its agent was saved with it. Most of the demo routines were affected.

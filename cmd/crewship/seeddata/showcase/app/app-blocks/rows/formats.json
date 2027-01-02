@@ -1,0 +1,29 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "what": "Report",
+        "count": 1240,
+        "part": 0.62,
+        "day": "2027-04-09",
+        "at": "2027-04-09T15:12:00Z"
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "what": "Price offer",
+        "count": 86,
+        "part": 0.38,
+        "day": "2027-04-12",
+        "at": "2027-04-12T09:30:00Z"
+      }
+    }
+  ]
+}

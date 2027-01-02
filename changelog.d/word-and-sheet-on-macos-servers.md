@@ -1,0 +1,1 @@
+- **Word and Sheet can run on a macOS server.** Edit locks need a clock that goes on while the computer sleeps, and Crewship had one only on Linux, so every Mac server reported both applications as unavailable. macOS now uses its own such clock and the identity the system gives to each boot. Live co-editing (Mooring) still needs Linux.

@@ -1,0 +1,241 @@
+---
+title: "Rate Limiting & Security Headers"
+description: "Per-IP HTTP rate limits, security response headers, disabled Google sign-in, and state handling for credential-provider OAuth."
+icon: "lock"
+stability: stable
+tag: Stable
+---
+
+# Rate Limiting & Security Headers
+
+Crewship's HTTP layer applies three defensive controls to every request: response-header hardening, per-IP rate limiting, and CSRF-safe OAuth state handling. All three are wired at the router level — no handler opt-out.
+
+Code of record:
+
+- `internal/api/middleware.go` — `SecurityHeaders`.
+- `internal/api/ratelimit.go` — `RateLimiter`, `extractIP`.
+- `internal/api/router.go` — middleware composition and route buckets.
+- `internal/api/router_auth.go` — disabled Google sign-in and retained status metadata.
+- `internal/api/oauth_flow.go`, `internal/api/oauth_creds.go`, `internal/api/oauth.go` — credential-provider OAuth state lifecycle.
+
+## Security response headers
+
+`SecurityHeaders` wraps every response (static UI and API alike) with a fixed set of headers:
+
+| Header | Value | Purpose |
+|---|---|---|
+| `X-Content-Type-Options` | `nosniff` | Forbid MIME-type sniffing of responses. |
+| `X-Frame-Options` | `DENY` | Forbid rendering the UI inside a frame/iframe (clickjacking defence). |
+| `X-XSS-Protection` | `0` | Disable the legacy XSS auditor (known to introduce bugs; CSP is the modern path). |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` | Leak only origin — not path — to cross-origin navigations. |
+| `Permissions-Policy` | App pages (the bundled UI): `camera=(self), microphone=(self), geolocation=()`. Everything else (API, uploaded files, `/exposed/`, `/openapi`, probes): `camera=(), microphone=(), geolocation=()` | The UI may ask for the microphone (chat dictation) and the camera (capture) for its own origin only; the browser still asks the person. Untrusted content never gets them: the API (which also serves uploaded files), exposed user apps, the workbook editor origin and the page runtime deny both. |
+| `Cross-Origin-Opener-Policy` | `same-origin` | Isolate the browsing context so a top-level cross-origin opener cannot access `window` references (Spectre / XS-Leak hardening). |
+| `Cross-Origin-Embedder-Policy` | `credentialless` | Opt the page into cross-origin isolation while stripping credentials from cross-origin `no-cors` fetches — keeps CDN images / third-party badges that lack CORP headers working. Not set on `/exposed/`. |
+| `Cross-Origin-Resource-Policy` | `same-origin` | This origin's own resources must never be embedded from a different origin. Not set on `/exposed/`. |
+| `Strict-Transport-Security` | `max-age=31536000; includeSubDomains` | Force HTTPS for a year, including subdomains. `preload` is deliberately omitted (opting into Chrome's preload list is a one-way door). Not set on `/exposed/`. |
+| `Content-Security-Policy` | path-aware (see below) | Lockdown for API / health / WS surfaces; SPA-friendly policy for the bundled Next.js UI. |
+
+`X-Content-Type-Options`, `X-Frame-Options`, `X-XSS-Protection`, `Referrer-Policy`, and `Permissions-Policy` (always the deny value there) are stamped by both `api.SecurityHeaders` (API router) and `server.securityHeadersMiddleware` (outer wrapper). `Cross-Origin-Opener-Policy`, `Cross-Origin-Embedder-Policy`, `Cross-Origin-Resource-Policy`, and `Strict-Transport-Security` are set only by the outer `server.securityHeadersMiddleware`.
+
+### Path-aware CSP
+
+`securityHeadersMiddleware` (`internal/server/security_headers.go`) inspects the request path and applies one of three policies:
+
+| Path | CSP value |
+|---|---|
+| SPA UI (anything outside `/api/`, `/healthz`, `/readyz`, `/metrics`, `/ws`, `/ws/terminal`, `/exposed/`) | `default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://logos.composio.dev; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'` |
+| API / health / WebSocket | `default-src 'none'; frame-ancestors 'none'; base-uri 'none'` (reapplied by `api.SecurityHeaders` inside the API router so the lockdown survives even if the outer wrapper is bypassed) |
+| `/exposed/` (port-exposed user apps) | `sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads allow-pointer-lock allow-presentation`, without `allow-same-origin`, so the app runs on an opaque origin and cannot use the viewer's session. The app's own CSP is sent next to it. The proxy removes `Set-Cookie`, `Service-Worker-Allowed` and `Clear-Site-Data` from the app's responses and refuses service worker script fetches. It sets `X-Content-Type-Options: nosniff` and `X-Frame-Options: DENY`, and `Access-Control-Allow-Origin: *` when the app sets no CORS policy of its own. |
+
+The SPA `img-src` allows one extra host, `https://logos.composio.dev`, which serves the managed-integration brand logos (Gmail, GitHub, Slack, …) shown in the connector catalog — scoped to that one host, not a blanket `https:`.
+
+The SPA's style/font sources are same-origin (`style-src 'self' 'unsafe-inline'`
+and `font-src 'self' data:`), not external Google Fonts. Asset allowlists and
+provider brand logos do not enable Google user sign-in or register OAuth
+login routes. Credential-provider OAuth, including connections to Google APIs,
+is a separate flow.
+
+<Note>
+  HSTS **is** set (`max-age=31536000; includeSubDomains`) on every non-`/exposed/` response, so a browser that reaches Crewship over HTTPS is pinned to it for a year. `preload` is omitted on purpose. For plain-HTTP dev the header is inert (browsers ignore HSTS delivered over HTTP). When you terminate TLS at a reverse proxy in front of Crewship, the header still rides through; there is nothing extra to configure at the proxy.
+</Note>
+
+## Per-IP rate limiting
+
+`RateLimiter` is a token-bucket limiter keyed by client IP, implemented with `golang.org/x/time/rate`. Two independent buckets guard different route families:
+
+| Route family | Limit | Handler |
+|---|---|---|
+| `GET /api/auth/*` (read-only NextAuth: `session`, `csrf`, `providers`, `signin`, `error`) | **12000 req/min** per IP | Polled on every dashboard page load (≥2 calls/load). Credential-free reads, so they ride the general bucket — see note below. |
+| `/api/auth/*` (non-GET), `/api/v1/auth/*`, `/api/v1/bootstrap` | **600 req/min** per IP | Credential-submitting auth endpoints (login callback, token refresh, sign-out, pairing) — strict because these gate the entire system. |
+| `POST /api/v1/users/me/password` | **600 req/min** per IP | Same strict bucket, matched by exact path rather than prefix. It verifies the caller's *current* password, so it is a credential-guessing surface wearing a `/users/me/` URL — and the attacker it matters for is holding a session or CLI token, which the general bucket exempts. Failures also count toward the sign-in lockout, the same as failed sign-ins. |
+| `/api/v1/credentials/test`, stored-credential test paths | **600 req/min** per IP | Credential-test endpoints hit external provider APIs; a tighter bucket keeps them from being used as a free key-validation oracle for stolen secrets. |
+| `/api/*` (all other), with a **valid CLI token** | **no rate limit** | Authenticated CLI/admin bulk operations (`crewship seed`, template import, bulk-create) exempt from the per-IP bucket — see below. |
+| `/api/*` (all other) | **12000 req/min** per IP | Public API endpoints. |
+| `/api/v1/internal/*` | **no rate limit** | Sidecar IPC. Authenticated via `X-Internal-Token`, not IP. |
+| Static UI / other paths | **no rate limit** | Served from the embedded Next.js export. |
+
+The limiter can be disabled entirely (dev only) by setting `CREWSHIP_RATELIMIT_DISABLED` — but in production (`CREWSHIP_ENV=prod`/`production`) the toggle is ignored and the limiter always runs.
+
+### Runtime tuning (admin "Limits")
+
+The per-IP bucket sizes — and every other tunable limiter in the system (login lockout, the notification anti-storm bucket, crew provisioning, agent webhooks) — are **adjustable at runtime** by an instance administrator, without a redeploy. The shipped defaults above are unchanged until an operator overrides them.
+
+- **UI:** Admin Console → **Infrastructure → Limits** — a table of every limiter with its current value, default, and an inline editor + reset-to-default.
+- **CLI:** `crewship admin ratelimits list | set <key> <value> | reset <key>` (see the [admin CLI reference](/cli/admin)).
+- **API:** `GET /api/v1/admin/rate-limits`, `PUT /api/v1/admin/rate-limits/{key}` (`{"value": N}`), `DELETE /api/v1/admin/rate-limits/{key}`.
+
+These admin endpoints require an instance administrator; a workspace ADMIN or
+OWNER is not enough. GET has no body and returns `200` with a
+`limiters` array; PUT takes `{"value": N}` and returns `200` with the updated
+limiter; DELETE has no body and returns `200` with the reset limiter. Invalid
+JSON or out-of-range values return `400`, unknown keys return `404`, and an
+unavailable configuration store returns `503` (all admin routes return `403`
+to anyone who is not an instance administrator). See the [Admin API rate-limit contract](/api-reference/admin#rate-limits).
+
+Overrides persist in the instance-global `rate_limit_overrides` table and apply immediately: the per-IP HTTP buckets are retuned live (`RateLimiter.SetReqPerMin`); the other limiters read their value on next use. The registry of keys, defaults, and bounds lives in `internal/ratelimitcfg`. A value out of a limiter's `[min, max]` range is rejected (`400`); an unknown key is `404`.
+
+<Warning>
+  These overrides are **instance-wide**, not per-workspace — the write is gated by the OWNER/ADMIN role check (like the other instance-scoped admin operations: re-encrypt, prune, backups), but its effect applies to the whole daemon. On a **multi-tenant** deployment, treat OWNER/ADMIN on any workspace as the authority to retune (and therefore weaken) rate limiting for every tenant. On a single-tenant self-hosted instance — Crewship's primary shape — this is a non-issue.
+</Warning>
+
+<Note>
+  Raising the **auth** bucket (`http.auth_per_min`) is the knob for an instance whose users are being logged out under heavy refresh traffic behind a shared NAT. The read-only session polls that caused the original refresh-logout no longer touch this bucket at all (they ride the 120/min general bucket), so most instances never need to change it.
+</Note>
+
+Dispatch happens in `Router.routeWithRateLimiting`:
+
+```go
+// Skip rate limiting for internal routes (sidecar IPC, X-Internal-Token auth)
+if strings.HasPrefix(path, "/api/v1/internal/") { r.mux.ServeHTTP(w, req); return }
+// Read-only NextAuth GETs (session/csrf/…) are polled on every page load —
+// route them through the general 120/min bucket, not the strict auth one.
+if req.Method == http.MethodGet && strings.HasPrefix(path, "/api/auth/") { r.apiRateLimitedMux.ServeHTTP(…); return }
+if strings.HasPrefix(path, "/api/auth/") || … { r.authRateLimitedMux.ServeHTTP(…); return }
+if path == "/api/v1/credentials/test" || … { r.credTestRateLimitedMux.ServeHTTP(…); return }
+if strings.HasPrefix(path, "/api/") {
+  if token := extractToken(req); token != "" && IsCLIToken(token) {
+    // negative cache of failed lookups keeps spoofed CLI-prefix bearers
+    // from forcing an unthrottled DB lookup per request
+    if !r.cliExemptNeg.has(key, now) {
+      if IsValidCLIToken(req.Context(), r.db, token) {
+        r.cappedMux.ServeHTTP(w, req); return // authenticated CLI — exempt (#1333)
+      }
+      r.cliExemptNeg.put(key, now)
+    }
+  }
+  r.apiRateLimitedMux.ServeHTTP(w, req); return
+}
+r.mux.ServeHTTP(w, req)
+```
+
+### Authenticated-CLI exemption (#1333)
+
+A `crewship seed` or template-import run fires far more requests than the 120/min general bucket in seconds — 429ing mid-run used to leave a half-seeded tenant. Requests bearing a **genuinely valid** CLI token (`crewship_cli_…` or `crewship_admin_…`, hash-matched against `cli_tokens`, non-revoked, non-expired — checked via `IsValidCLIToken`, not just the token's prefix shape) skip the per-IP bucket entirely and go straight to the body-capped mux. This check is side-effect-free: it never writes the ADMIN per-use audit row or touches `last_used_at` — the real `RequireAuth` validation (with its audit trail) still runs exactly once, downstream in the handler.
+
+The exemption applies **only** to the general `/api/*` bucket. The auth endpoints (`/api/auth/*`) and the credential-test anti-oracle bucket (`/api/v1/credentials/test`) are unaffected — a valid CLI token does not bypass either, since both exist specifically to throttle actions that stay dangerous even when authenticated (login/signup credential stuffing, key-validation oracling). A CLI-token-*shaped* bearer that doesn't hash-match a live row (forged, revoked, expired) gets no exemption and falls through to the normal per-IP bucket like any other request.
+
+Because the validity check runs *before* the limiter, failed lookups are remembered in a small bounded negative cache (SHA-256 of the bearer, 30 s TTL, 1024-entry cap) so a flood of spoofed CLI-prefix bearers cannot force an unthrottled database lookup on every request. Only failures are cached — a valid token is re-checked on every request, so revoking or expiring it removes the exemption immediately.
+
+### Read-only auth GETs stay out of the login bucket
+
+The dashboard's auth provider polls `GET /api/auth/session` (and `GET /api/auth/csrf`) on **every** page load. If those reads shared the stricter auth bucket, a handful of rapid refreshes would drain it; the resulting `429` was interpreted by the frontend session probe as "logged out", bouncing the user to `/login`.
+
+Two independent guards close this:
+
+1. **Router split** — `GET /api/auth/*` requests carry no credentials, so they route through the general bucket (**12000 req/min** by default). Only credential-*submitting* auth requests (the login callback, token refresh, sign-out — all non-GET) stay on the auth bucket (**600 req/min** by default), so brute-force protection is untouched. See `Router.routeWithRateLimiting` (`internal/api/router.go`).
+2. **Frontend resilience** — the session probe (`hooks/use-auth.tsx`) treats a `429`, a `5xx`/`408`, or a network error as a *transient* failure: it backs off and retries (honouring `Retry-After`) instead of dropping the session. An existing authenticated session is **never** downgraded to logged-out by a transient response — only a definitive `200 {}` (empty), `401`, or `403` unauthenticates.
+
+### Burst, cleanup, 429 response
+
+- Bucket **burst** equals the per-minute limit (full bucket on first visit).
+- Stale per-IP entries are swept every 3 minutes; anything not seen in the last 5 minutes is evicted.
+- Exceeding the bucket returns:
+  ```http
+  HTTP/1.1 429 Too Many Requests
+  Retry-After: 60
+  X-RateLimit-Limit: 120
+  X-RateLimit-Remaining: 0
+  X-RateLimit-Reset: 1717000000
+  Content-Type: application/json
+
+  {"error": "Too many requests"}
+  ```
+  `X-RateLimit-Limit` is the bucket burst (the per-minute limit); `X-RateLimit-Reset` is a Unix timestamp 60 s out. The values come from the limiter's own state, not hard-coded, so well-behaved clients can back off intelligently.
+
+### IP extraction
+
+`extractIP` (`internal/api/ratelimit.go`) honours `X-Forwarded-For` / `X-Real-IP` **only when the immediate connecting hop (`r.RemoteAddr`) is itself a trusted proxy.** Untrusted clients cannot spoof their way into a fresh token bucket:
+
+1. If the immediate hop is **not** in the trusted-proxy set, forwarding headers are ignored and the client IP is `r.RemoteAddr` (host portion).
+2. If the immediate hop **is** a trusted proxy, `X-Forwarded-For` is parsed **right to left**, skipping trusted-proxy hops, and the first untrusted entry is returned. `X-Real-IP` is consulted only if that yields nothing.
+3. `r.RemoteAddr` (host portion) is the final fallback.
+
+The trusted-proxy set defaults to loopback (`127.0.0.0/8`, `::1/128`). Operators behind a non-local reverse proxy must add its address:
+
+| Env var | Default | Purpose |
+|---|---|---|
+| `CREWSHIP_TRUSTED_PROXY_CIDRS` | loopback only | Comma-separated CIDRs (or bare IPs) of proxies whose `X-Forwarded-For` / `X-Real-IP` headers are trusted. Invalid entries are dropped at startup with a stderr warning; loopback is always kept as a floor. |
+
+Right-to-left parsing defeats the append-style proxy spoof: with nginx's default `proxy_add_x_forwarded_for`, an attacker who pre-seeds `X-Forwarded-For: 8.8.8.8` produces `8.8.8.8, <real-attacker-ip>`, and the right-to-left walk correctly reads the real client past the forged prefix.
+
+<Warning>
+  If you run a non-local reverse proxy (nginx, Caddy, Traefik) without setting `CREWSHIP_TRUSTED_PROXY_CIDRS`, its address is **not** trusted, so every request is keyed by the proxy's IP and all clients share one bucket. Set the CIDR so the true client IP is used. Conversely, exposing Crewship directly to the internet is safe against XFF spoofing by default — the headers are ignored unless the peer is a trusted proxy.
+</Warning>
+
+## OAuth CSRF state
+
+Google user sign-in is disabled: its redirect and callback routes are not
+registered, even with Google client settings present. The retained status
+metadata always reports disabled. The unregistered `auth_google.go` handler
+must not be treated as an active login flow or as evidence for the current
+credential-connector contract.
+
+The supported credential-provider flow creates state for an existing OAuth
+credential and consumes it on callback. It connects a provider credential;
+it does not sign a person into Crewship.
+
+State handling in `oauth_flow.go` and `oauth_creds.go`:
+
+- **Single-use** — every path that reads a stored state consumes the row with
+  `DELETE … RETURNING`; in the callback, a missing or previously consumed state
+  returns `400 Invalid or expired state token`.
+- **Age check** — a stored state older than 15 minutes is refused with
+  `400 OAuth state expired`, in the callback and in manual `Exchange`. A state
+  whose creation time cannot be read is refused as well.
+- **PKCE** — the verifier is encrypted before storage and read for the code
+  exchange. This is separate from the disabled Google sign-in handler.
+
+Manual `Exchange` reads a stored state only when no code verifier was supplied;
+a client that sends its own verifier is not checked against stored state.
+`Initiate` and auto-connect attempt cleanup of old SQL state rows when creating
+another SQL state. Loopback keeps its state separately in memory, outside these
+checks.
+
+### State lifecycle
+
+```
+POST /api/v1/oauth/initiate (authorized credential connection)
+  → generate 32 random bytes of state, represented as hex
+  → INSERT oauth_states with credential/workspace context and encrypted PKCE verifier
+  → return auth_url and state as JSON; the client opens the provider URL
+
+GET /api/v1/oauth/callback?state=<token>&code=<code>
+  → DELETE … RETURNING the credential context, verifier, and creation time
+  → reject a missing state, one older than 15 minutes or an unreadable creation time
+  → exchange the provider code and update the existing credential
+```
+
+## Reviewing behaviour in practice
+
+| Symptom | Likely cause |
+|---|---|
+| `429 Too Many Requests` on `/api/auth/login` | Auth rate limiter (`http.auth_per_min`, 600 req/min by default). Retry after 60 s or behind a different IP. |
+| `400 OAuth state expired` in the credential-connection tab | The stored state is older than 15 minutes. Callback and manual Exchange both check this. Restart the credential connection. |
+| `400 Invalid or expired state token` from the credential callback on back-button replay | Callback could not find the state row, for example because it was already consumed. Restart the credential connection. |
+| Legitimate internal caller rate-limited | Request hit the `/api/*` bucket because it was not sent under `/api/v1/internal/*`. Fix the route prefix; internal callers go through `X-Internal-Token` auth. |
+| `crewship seed` / template import 429s mid-run | Should not happen with a valid CLI token — the authenticated-CLI exemption (#1333) covers this. If it still 429s, confirm the CLI is actually sending `Authorization: Bearer crewship_cli_…`/`crewship_admin_…` and that the token isn't revoked/expired. `CREWSHIP_RATELIMIT_DISABLED` is no longer needed for seeding. |
+
+## See also
+
+- [RBAC](/security/rbac) — role-gated authorisation layered on top of these controls.
+- [Encryption](/security/encryption) — credential + memory at-rest protection.

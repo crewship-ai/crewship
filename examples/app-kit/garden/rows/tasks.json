@@ -1,0 +1,50 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "terrace",
+      "ifVersion": 0,
+      "value": {
+        "task": "Build the terrace",
+        "note": "Larch boards, 10 by 3 metres",
+        "due": "2027-03-26"
+      }
+    },
+    {
+      "id": "pond",
+      "ifVersion": 0,
+      "value": {
+        "task": "Dig and line the pond",
+        "note": "With the stone edge and the stepping stones",
+        "due": "2027-04-09"
+      }
+    },
+    {
+      "id": "trees",
+      "ifVersion": 0,
+      "value": {
+        "task": "Plant four trees",
+        "note": "We need the car moved from the drive that day",
+        "due": "2027-04-23"
+      }
+    },
+    {
+      "id": "beds",
+      "ifVersion": 0,
+      "value": {
+        "task": "Plant both beds and the hedge",
+        "note": "After you confirm the colours",
+        "due": "2027-05-07"
+      }
+    },
+    {
+      "id": "handover",
+      "ifVersion": 0,
+      "value": {
+        "task": "Walk through the garden together",
+        "note": "You also get a care plan for the first year",
+        "due": "2027-05-14"
+      }
+    }
+  ]
+}

@@ -1,0 +1,1814 @@
+---
+title: "Pages"
+description: "Panel dashboards a routine or script pushes data into — permissioned per panel, never queried, and honest about when a number goes stale."
+icon: "layout-template"
+stability: stable
+tag: Stable
+---
+
+# Pages
+
+A **panel Page** is a workspace-scoped, slug-addressable record holding an ordered
+list of **panels**. Each panel declares:
+
+- a **schema** — one of a closed set of five (below),
+- an **owner** — a crew, which is the panel's permission anchor,
+- a **producer** — the routine, script, agent or webhook allowed to write its data,
+- a **freshness contract** — how often data is expected, and what happens when it stops.
+
+A page holds no query, no datasource, no connection string, and no
+credentials. It cannot reach a database. It renders the last payload a
+producer pushed, plus the metadata Crewship attached to that push. Everything
+a page might show — a Postgres row count, a queue depth, a calendar, an
+uptime check — is reachable because the producer already runs next to that
+data: on the host that holds the credentials, as a routine step, or as an agent
+inside a crew container. The page itself never sees any of them.
+Adding a data source to Pages is a scripting job, not a connector-engineering
+one.
+
+Two layers, two formats, both validated:
+
+- **Layer 1 — the page definition.** Human-authored YAML, `apiVersion:
+  crewship/v1`, `kind: Page`. Declares which panels exist, who owns them, and
+  who may produce their data.
+- **Layer 2 — the panel payload.** Machine-produced JSON, one push per
+  update, validated against the panel's declared schema. See [`crewship page
+  set`](/cli/page#crewship-page-set) for how a producer pushes it.
+
+```yaml
+apiVersion: crewship/v1
+kind: Page
+metadata:
+  name: Flotila .201
+  slug: fleet-201
+spec:
+  panels:
+    - id: sluzby
+      schema: status.v1
+      title: Jede to?
+      owner: crew/lookout            # permission anchor, not a label
+      producer: script/watch-services.sh
+      sla: 30s
+      span: 8
+    - id: incident
+      schema: narrative.v1
+      owner: crew/devops
+      producer: routine/incident-rozbor
+      sla: 1h
+      span: 12
+```
+
+## Create and edit a Doc
+
+Open **Artifacts** to find Docs alongside panel Pages. **New Doc** is available
+when Documents are enabled and your workspace access permits Page creation.
+Choose **New Doc**, enter a name and Page address, then select **Create Doc**.
+The new Doc is owned by you. You and the workspace owners and admins can open
+it; others can open it only after you share it. It is not listed in **My space**,
+which holds only Documents whose audience is you alone.
+
+Write in the document editor and wait for **Saved** before closing the tab.
+Reload the Page to reopen its saved content. Its existing Page address stays
+the same.
+
+If initialization fails, **Retry initialization** uses the original confirmed
+Page. If Page creation cannot be confirmed, check the list before starting
+again; do not assume that another creation attempt is safe. Follow any recovery
+message and download your unsaved draft before reopening the saved document.
+An unavailable service pauses editing while retaining local changes in the tab.
+The Doc view does not offer a **Share** button.
+
+## The five panel schemas
+
+The set is **closed** — a new panel kind is a server release, never a
+user-supplied string.
+
+| Schema | Payload core | Renders |
+|---|---|---|
+| `metric.v1` | `{value, unit?, delta?, target?, sparkline?[]}` | one number, delta, optional target and sparkline |
+| `series.v1` | `{unit, labels[], series[{name, values[]}]}` | bar / line chart; one unit per panel |
+| `status.v1` | `{items[{name, state: ok\|warning\|critical, label}]}` | status grid; state carries glyph and text, never colour alone |
+| `table.v1` | `{columns[{key,label,align?}], rows[]}` | table; rows are **keyed objects** matching `columns`, not positional arrays |
+| `narrative.v1` | `{blocks[{kind: paragraph\|list, text}], verdict?}` | prose and an optional verdict; it may **not** declare actions in this release |
+
+### Panel icons
+
+A panel's icon is derived from its schema, which is right until a page carries
+three `status.v1` panels — "is it running", "who is on call", "what deployed
+today" wear one face, and the header stops telling the reader which panel they
+are looking at. Declare `icon:` to say what the panel is *about*:
+
+```yaml
+    - id: pamet
+      schema: metric.v1
+      title: Volná paměť
+      icon: memory                    # optional; default is the schema's own
+      owner: crew/lookout
+      producer: script/free.sh
+      sla: 30s
+      span: 4
+```
+
+**The set is closed**, for the reason the schema vocabulary is: an open string
+would be a name the server accepts and the browser cannot draw, and a blank
+panel header reads as a design decision rather than as an error — a quieter
+failure than an unknown schema, which at least renders a fallback that says so.
+An icon outside the set is refused when the page is saved, and the refusal
+names every value you could have used instead.
+
+| Group | Names |
+|---|---|
+| The machine | `memory` (RAM), `cpu`, `disk`, `network`, `container` |
+| What it talks to | `database`, `queue` |
+| Time | `clock` (uptime, latency, how long since), `calendar` |
+| The business | `money`, `people` (headcount, who is on call), `deploy`, `alert` |
+
+Thirteen, and deliberately short enough to read in one go: a vocabulary nobody
+can hold in their head is one you pick from by grepping, which is an open
+string with extra steps.
+
+There is **no `check` and no `warning`**, and no per-icon colour. The panel
+already renders a verdict — `status.v1` draws ✓ / ! / ✕ per item, the frame
+draws the freshness word, and colour on this surface means state
+(`ok`/`warning`/`critical`). A tick in the header would be a second verdict on
+the same card and you could not tell whether it described the subject or the
+state. `alert` is admitted because an incident board is a real *subject*; it
+draws a siren, never the triangle a broken panel uses. The icon carries
+identity; the state carries colour.
+
+A `metric.v1` `delta` is directionless by default — it renders with a sign and
+an arrow in a neutral tone, because green-up on a rising error rate would be a
+lie. An optional `delta_good: "up" | "down"` opts into success/destructive
+colour. `target` is a ceiling, rendered as a ratio meter. `sparkline` points
+are evenly spaced by contract — a producer that pushes irregularly should use
+`series.v1` instead, not stretch `metric.v1`'s sparkline to fit.
+
+## The x axis of a `series.v1` panel — name the ticks that matter
+
+A `series.v1` payload carries one label per category, and a label may be
+`null`: a tick you are deliberately not naming. The category is still there —
+it keeps its place in every series' `values`, its bars and its tooltips — it
+just carries no word under it.
+
+```json
+{
+  "unit": "ms",
+  "labels": ["-90s", null, null, null, null, null, "-60s", null, null, null, null, null, "now"],
+  "series": [{ "name": "google.com", "values": [41, 39, 44, 40, 38, 43, 39, 45, 42, 40, 41, 39, 40] }]
+}
+```
+
+The split is the point. **You decide which ticks mean something; the panel
+decides how many of those names it can draw.** A producer cannot know the
+panel's width — the same payload lands on a half-width tile and on a printed
+page — so a producer that names all 24 points of a rolling window is not being
+thorough, it is guessing. Name the ends and the round numbers, pass `null` for
+the rest.
+
+The panel then thins what is left if even that does not fit: it drops whole
+labels at an even stride, anchored on the last named tick, rather than
+truncating every one of them into `-1…`. It never thins a data point. Every
+category you send is drawn, and the name of a tick that lost its place on the
+axis is still on that tick's own bars, in the tooltip.
+
+Two rules survive from before:
+
+- `""` is refused, and so is a label of nothing but spaces. An empty string is
+  what a broken format expression produces, so a blank you meant has to look
+  different from a blank you shipped — the same reason `null` and `0` are
+  different claims in `values`. (A label of spaces used to slip past the
+  length check and draw an empty tick. It is now refused with a message that
+  names the field; `null` is how you ask for an unnamed tick.)
+- At least one label must be named. The panel may thin the names down to one;
+  it may not be handed zero, because an axis with no name anywhere states no x
+  meaning at all.
+
+Fully named axes are unaffected: with the one exception named above, every
+payload that validated before this still validates, so nothing already pushing
+has to change.
+
+## Tabs — several screens, one page
+
+A page is a fixed structure you return to, and past about six panels it stops
+being glanceable and becomes a scroll: the thing you came for is below the
+fold. Declare a `tab:` and the page grows a bar under the breadcrumb, one
+screen at a time — the shape an ordinary website has had for thirty years.
+
+```yaml
+spec:
+  panels:
+    - id: dosah
+      schema: status.v1
+      owner: crew/ops
+      producer: script/ping-go
+      sla: 30s
+      tab: Síť                        # optional; no tab anywhere = no bar
+
+    - id: latence
+      schema: metric.v1
+      owner: crew/ops
+      producer: script/ping-go
+      sla: 30s
+      tab: Odezva
+
+    - id: http
+      schema: series.v1
+      owner: crew/engineering
+      producer: script/ping-py
+      sla: 30s
+      tab: Odezva                     # same name = same tab
+```
+
+One key on the panel, and **no `tabs:` block**. Adding a tab is one word on the
+panel that needs it rather than a new section plus an entry in it — and there
+is no second list that can disagree with the panels, so a tab with no panels,
+a panel listed twice and a panel nobody listed are all states this format
+cannot represent.
+
+Three rules, and they are all you need to predict what renders:
+
+- **Bar order is first appearance.** The spec is read top to bottom and the
+  page is drawn the way it reads, exactly as panel order is the layout.
+- **A panel with no `tab` lands on the first tab.** So declaring one on a
+  single panel of an existing page gives you a working page rather than an
+  error. If you want the first tab to be named after those panels, name it on
+  the first panel — the first tab is the tab of the first panel that declares
+  one.
+- **A page where nothing declares a `tab` has no bar at all** and renders
+  exactly as it did before tabs existed.
+
+### A tab hides panels, so the bar carries state
+
+This is the part that is not layout. The claim this whole feature rests on is
+that a panel which stops reporting *says so* — and a critical panel sitting on
+the third tab, behind a click nobody made, would be perfectly silent. So:
+
+- **Every tab carries the worst state of its own panels** — `failed` over
+  `stale` over `never_produced` over `fresh` — drawn as a glyph beside the
+  name, never as colour alone. The tab that is broken looks broken from the
+  tab you are standing on.
+- **The page's freshness summary is computed over every tab, never the visible
+  one.** The word top-right does not change when you switch tabs. A page that
+  read FRESH while a hidden tab was failing would be the old-numbers failure
+  with one extra click in front of it.
+- **A tab whose panels are all sealed to you still appears**, with its
+  placeholders under it. The page has the same shape for everyone: a bar that
+  reflowed per reader would, by what it left out, say whose data was on it.
+  Such a tab carries no state glyph — the server sends no state for a panel you
+  may not see, and the bar does not guess one.
+
+### Deep links, print and phones
+
+The selected tab is in the URL — `/pages/sit?tab=odezva` — so a link opens on
+the screen you meant. An unknown tab falls back to the first one rather than
+rendering nothing.
+
+**Print ignores tabs.** Paper cannot be clicked, so printing a page renders
+every tab's panels, in bar order, each under its tab name, and the bar itself
+is not printed.
+
+On a phone the bar scrolls sideways rather than wrapping into a stack of rows,
+and the panels below it are the same single column they always were.
+
+**The bar is one tab stop, and every tab names the panels it reveals.** Tab
+enters the bar once and the arrow keys move along it — Home and End jump to
+the ends — rather than costing a keypress per tab to walk past. Each tab
+points at its own group of panels and each group points back at its tab, so a
+screen reader announces which panels a tab revealed instead of leaving them to
+be hunted for elsewhere on the page.
+
+### What is refused
+
+A tab name is a word on a bar, so the authoring gate refuses what cannot be
+drawn as one, with the reason:
+
+| Refused | Why |
+|---|---|
+| a blank name (`tab: "   "`) | draws nothing on the bar and still hides the panels under it |
+| longer than 32 characters | pushes every other tab off a phone screen |
+| a newline or control character | a tab name is one line of text |
+| two names differing only in case | `Odezva` and `odezva` are two tabs a reader sees as one |
+| more than 8 tabs on a page | past that the bar cannot be scanned, and the page is a site |
+
+`tab: ""` is treated as "no tab", the same way an empty `title:` or `icon:` is —
+omitting the key and declaring it empty mean the same thing.
+
+**`tab: "   "` is not the same as `tab: ""`**, which is why the table above
+refuses one and this paragraph accepts the other. An empty string says "this
+panel has no tab". A string of spaces says "this panel has a tab" and then names
+it nothing — the shape a broken template expression produces — so it is refused
+rather than quietly read as the first. Same distinction the payload layer draws
+between a `null` and a measured `0`. Names are trimmed
+but never case-folded: the bar draws the word you wrote.
+
+## Where a producer pushes from
+
+A producer is whatever runs closest to the thing being measured. Crewship does
+not care what language it is written in or where it lives; it cares that the
+push arrives with an identity it can check. There are four doors — and **the
+door you come through decides which `producer:` declarations you can satisfy**,
+because each door carries a different identity. Pick the door from where your
+code runs, then declare the producer that door can prove.
+
+| Your producer is | It pushes through | Identity comes from | The panel must declare |
+|---|---|---|---|
+| a script on a host you control | `crewship page set <page>/<panel>` | a CLI token | `producer: script/<name>`, and the pusher is the page's owner or holds a `produce` grant |
+| a step in a routine | the `page.write` verb | the run the dispatcher injected | `producer: routine/<slug>` — the routine that is running |
+| an agent inside a crew container | `PUT /pages/{page}/{panel}` on the sidecar | the agent's own token, held by the sidecar | `producer: agent/<slug>` — the agent that pushes, named by the page's owner |
+| a third-party system | a panel webhook | the webhook token, bound to one panel | whatever the human who minted the token could push themselves |
+
+In every row a `produce` grant a human issued is the alternative to the
+declaration — that is what the grant is for.
+
+Naming an agent as a panel's producer hands that agent the panel's data, so
+only the page's owner does it. When a workspace admin, an Edit grantee or an
+agent creates, updates, rolls back or publishes a spec that newly names
+`agent/<slug>` as a producer, the save is refused with 403. A person who imports
+a bundle with no owner, or names a crew they belong to, owns the result, so its
+agent producers are theirs and stay live. An import that names a crew the
+importer does not belong to, or that an agent makes, is stored with its agent
+producers ended. A page an agent saves for its own crew is stored, but its agent
+producers are ended as they land, because no human owner named them. An edit that keeps a panel's producer unchanged is allowed. If
+the page changes owner, the designating owner leaves the owning crew, or the
+owning crew is deleted, the designation ends for good: the panel shows the
+reason as its fault, the agent can no longer push, and an audit entry
+`page.agent_producer.retired_not_owner` records it. Saving the page again with
+the same producer does not restore it.
+
+Such a panel reads **Producer not authorized by the owner**, names the agent,
+and says that only the page's owner can authorize it. The owner sees an
+**Authorize producer** button on the panel; anyone else is told to ask the
+owner. The button, `crewship page authorize-producer <page> <panel>` and
+`POST /api/v1/pages/{slug}/panels/{panelId}/producer/authorize` all do the same
+thing. They make the producer the spec already declares the owner's own
+designation, write the audit entry `page.agent_producer.authorized`, and the
+agent can push again. Only the owner can do this, and only as a person: an
+admin, an Edit grantee or an agent gets 403, and a private artifact, which
+delegates nothing to agents, answers 409. Like any designation, it ends if
+the page changes owner. The owner can also grant the agent `produce`, or point
+the panel at another producer, which is a new designation. The same holds
+for designations made before this rule: the upgrade reads who wrote each one
+from the page's version history and ends those the owner did not make. A page
+an agent creates for its own crew has no human owner behind its agent
+producers, so those producers push only after a member of the crew grants the
+agent `produce`. Granting a crew `produce` is owner-only for the same reason:
+the crew's agents and routines push with it.
+
+The four doors are one write. They share the schema validation, the 64 KiB
+payload cap, the push-rate floor, and the same refusal sentences — the entry
+point and the identity it carries are the only things that differ.
+
+**`script` is the odd one, and the difference is worth understanding.** The
+other three name a principal the server can check: a run, an agent, a token.
+`script/watch-services.sh` names nothing — it is a label saying "a script
+writes this", and the real principal is whichever human's CLI token invoked it.
+So the server admits it on the CLI door, where a human is present, and gates it
+on ownership of the page instead. That is also what makes a `script` panel the
+one kind a person can correct by hand while a producer keeps writing it.
+
+**A routine's push is governed twice.** The producer check is the first gate;
+the author crew's autonomy level is the second. `page.write` maps to the
+`page_write` policy action, and under `strict` autonomy it is held for operator
+approval — which on an unattended run (a schedule, an automation, a wake gate)
+**is a refusal**, so the panel is not written. `guided`, `trusted` and `full`
+all write and journal. See [Governance](/guides/routines#governance-—-agent-proposes-human-approves-the-risky-ones).
+A panel that never fills on a strict crew is this, not a broken producer.
+
+### From inside a crew container
+
+An agent does not get a CLI token, and **there is no `crewship` binary inside
+the sandbox image** — it ships `curl`, `jq`, `git` and little else, so
+`crewship page set` is not a command an agent can run. It pushes to its sidecar
+on localhost instead, and the sidecar attaches the identity:
+
+```bash
+printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
+  curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/pages/sit/rozbor -X PUT \
+  -H "Content-Type: application/json" --data-binary @/dev/fd/9 9<<'CREWSHIP_BODY'
+{"blocks":[{"kind":"paragraph","text":"Latence se vrátila pod 50 ms."}]}
+CREWSHIP_BODY
+```
+
+This is how every sidecar call carries its token: a bearer token
+passed as `-H` is visible in the container's process table to anything else
+running in it.
+
+The body is the payload, exactly as it is for `crewship page set`. Add
+`?state=failed` when the producer ran and could not measure — that is the only
+part of its own state a producer gets to assert.
+
+**What the agent cannot do is claim to be someone else.** `workspace_id`,
+`crew_id` and `agent_id` are written by the sidecar from the container's own
+configuration and the token on the request; the same fields inside the payload
+are inert. A sibling agent sharing the sidecar pushes as itself, not as the
+agent the container booted with, and a forged token pushes as nobody. This is
+why the door exists at all: handing a container a CLI token would work, and
+would put the one credential the sidecar is there to hold inside the process it
+is holding it against.
+
+**The panel has to be declared for this door.** The sidecar stamps an
+`agent_id` and deliberately no run id, so the panel this push lands on must
+declare the agent that is pushing:
+
+```yaml
+    - id: rozbor
+      schema: narrative.v1
+      owner: crew/devops
+      producer: agent/devops-lead     # not script/…, not routine/…
+      sla: 1h
+```
+
+A panel declaring `producer: script/watch.sh` **cannot be written from a
+container**, even though the script is sitting right there in it. On this door
+the server asks two questions and only two: is the acting agent the panel's
+declared producer, or did a human issue it a `produce` grant covering the
+panel? A `script` producer answers neither — it names no principal — so the
+push is refused, and the refusal says so:
+
+```
+panel latence is produced by script/ping-go; this routine is not that
+producer and holds no produce grant covering the panel
+```
+
+So if you want a container-resident script to fill a panel, you have two honest
+options and no third: declare the panel `producer: agent/<slug>` and push as
+that agent, or leave the declaration alone and have a human issue that agent a
+grant — `crewship page grant <page> --agent <slug> --level produce --panels <id>`.
+
+### Filling such a panel by hand, to see it work
+
+The seed cannot do it, and that is not a gap to be closed. The sidecar is not a
+service that waits: it is started when an agent RUN is dispatched, and
+`$CREWSHIP_AGENT_TOKEN` is minted on the same path and injected into that
+agent's process — not into the container. So a `docker exec` from outside lands
+in a shell with no token, and the only way to get one there would be to read
+another process's command line. A seed that needed a model to cooperate, a
+container to boot and a token to be scavenged is not a seed.
+
+What works is asking the agent, which is the designed path and the same thing a
+wake gate asks for:
+
+```bash
+crewship crew start ops
+crewship run riley "Push this payload onto the Crewship page panel
+  from-a-container/report through your sidecar, then reply with the response
+  body: {\"items\":[{\"name\":\"riley\",\"state\":\"ok\"}]}"
+```
+
+Ask for the outcome rather than dictating the command. An agent told to run a
+`curl` with `-H "Authorization: Bearer $CREWSHIP_AGENT_TOKEN"` will refuse it —
+correctly, because that puts the token in the process table — and then do the
+same push the safe way from its own guidelines.
+
+### What a container producer gets, and what it does not
+
+This is the part people get wrong, so it is a table rather than a sentence.
+
+| You have | You do not have |
+|---|---|
+| `curl` and `jq` in the image | the `crewship` CLI — it is not installed, so `crewship page set` is out |
+| `$CREWSHIP_AGENT_TOKEN` and a sidecar on `127.0.0.1:9119` | any credential that reaches the public API |
+| one push per invocation, while the agent has a run in progress | `cron` — nothing inside the container schedules anything |
+| whatever the agent writes during its own run | a channel that provisions a producer *script file* into the container; Pages provides none |
+
+The consequence: **a container is not where you put a polling producer.** If a
+panel should refresh on a cycle, its producer is a routine on a schedule, or a
+script on a host you control with a real cron and a CLI token. The container
+door is for the agent that has just concluded something and wants it on the
+board — which is exactly what a wake gate asks it to do.
+
+See [Producer authority](#producer-authority-is-separate-from-viewer-authority)
+for the full rule.
+
+## What a Page is not
+
+This is the part worth reading before you build on top of one.
+
+**There is no ad-hoc time-range selection.** You cannot re-query a panel for
+"what did this look like last March." A page answers *what is happening now,
+and what did the system do about it* — it does not answer *show me last
+March*. When someone needs that, the honest answer is a routine that queries
+and pushes a `series.v1` panel on its own schedule, which is more reviewable
+than a dashboard's query string ever was.
+
+**There is no query language, no datasource plugin, and no credential of any
+kind in the page layer.** A page cannot be pointed at a database. Every
+number on it arrived because something with real access pushed it.
+
+**The panel vocabulary is closed at five schemas**, and there is no plugin
+system for adding your own. A single sandboxed `embed` panel (an iframe,
+cross-origin, CSP-scoped) is reserved as the escape hatch for everything that
+does not fit — maps, calendars, custom HTML — but it ships in a later stage
+than the five schemas above and is not available from day one.
+
+**History, alerting, and correlation do not live in the panel.** They live
+where Crewship already keeps them:
+
+| Concern | Lives in |
+|---|---|
+| History | [the journal](/guides/crew-journal) — every push emits an entry |
+| Alerting | [automations](/guides/automations) — a panel's `wake` gate compiles to an automation rule |
+| Correlation | [chains](/cli/chain) — the causal walk across runs |
+| Ad-hoc time range | **not supported, by design** |
+
+A bounded ring of previous payloads (newest 200, hard age cut at 7 days) is
+kept per panel — enough for a sparkline and for "what did this look like
+right before it broke," not enough to be a time-series database.
+
+**The wake gate is the payoff for living with those limits.** A panel can
+declare a threshold that wakes an agent:
+
+```yaml
+wake:
+  - when: any(state == "critical") for: 5m
+    agent: crew/devops
+    writes: incident
+```
+
+This compiles to an ordinary [automation](/guides/automations) rule under the
+covers — Pages does not add a second eventing path, it emits `page.panel.*`
+journal entries and lets the existing matcher → debounced run pipeline do the
+rest.
+
+## The freshness contract
+
+A dashboard that silently shows old numbers is worse than no dashboard. Pages
+takes its behavior from push-based uptime monitors (Uptime Kuma,
+Healthchecks.io, Gatus), not from a metrics pushgateway that keeps a value
+forever until something remembers to delete it.
+
+**Every panel declares `sla`.** There is no default that means "never mind" —
+a panel without one does not validate.
+
+**Four states, computed server-side, never by the producer:**
+
+| State | Meaning |
+|---|---|
+| `fresh` | within `sla` |
+| `stale` | past `sla` — the age is shown in absolute terms, never "a while ago," and the value renders dimmed, never as if it were current |
+| `failed` | the producer's last run failed, or it explicitly pushed a failure |
+| `never_produced` | no payload has ever landed for this panel — the server sends this state explicitly rather than leaving a client to infer it from an absent field |
+
+The boundary is `age >= sla` → stale, tested at exactly that instant. Freshness
+is never stored — there is no column a producer could write a timestamp into
+— it is computed from the server's own `produced_at` on every read, so a
+producer cannot claim to be fresher than it is.
+
+**The newest payload always survives the retention cut.** Without this rule,
+a producer dead for eight days would have nothing left inside a seven-day
+retention window, and the panel would flip from *"stale, last value 12:40"* to
+*"never produced"* — the system forgetting a failure instead of reporting it,
+which is the one thing this contract exists to prevent.
+
+**`on_failure: {issue: crew/<slug>}`** opens an issue on that crew. A page that
+quietly stops updating must generate work for a human, not just a dimmed tile
+nobody happens to look at.
+
+What notices is a sweeper, once a minute. It has to be a sweeper: freshness is
+computed when a page is READ, and the case this rule exists for is the page
+nobody is reading. So the check runs whether or not anybody is watching, and
+the largest delay it adds is one interval — a panel with a 30s SLA is reported
+between 30 and 90 seconds after it goes quiet.
+
+Each lapse is reported **once**, not once per check:
+
+- The edge is recorded in the database, so a panel dead for a week produces one
+  issue and one notification rather than ten thousand. A restart, a deploy or a
+  missed tick delays the report by one interval; it cannot duplicate or drop it.
+- The record is cleared when data arrives inside the SLA again, and a
+  `page.panel.recovered` entry says so. The NEXT outage is a new edge and opens
+  a new issue — a monitor that reports only your first outage is worse than
+  none.
+- A panel with no `on_failure` still reports its lapse: the page owner gets the
+  `pages.stale` notification, nobody gets an issue. Awareness and work are
+  different things, and only the second one needs an owner.
+- The issue is opened on the crew `on_failure` names and assigned to that
+  crew's lead agent, so it can be started without being edited first. A crew
+  with no lead agent cannot be given work — the lapse stays unreported and
+  loudly logged until one exists, rather than being silently swallowed.
+
+A panel that has never received anything is not an incident on the day it is
+authored. It becomes one once it has existed for longer than its own SLA and
+still has nothing: a producer that was never wired up is exactly the silent
+failure this section exists to catch.
+
+Setting `on_failure` needs the right to create issues; see
+[Who may set a rule](#who-may-set-a-rule).
+
+**Every panel footer carries provenance** — the producer, the timestamp, and the
+run id *when a routine pushed it* (a CLI, sidecar or webhook push has no run
+behind it) — and it is server-attached, never producer-claimed.
+
+## Wake gates — the panel as a sensor
+
+This is the part that makes a Page more than a dashboard. A cheap script
+pushes, a threshold wakes an agent, and the agent writes its analysis back onto
+the same page:
+
+```yaml
+- id: sluzby
+  schema: status.v1
+  owner: crew/lookout
+  producer: script/watch-services.sh
+  sla: 60s
+  wake:
+    - when: any(state == "critical")
+      for: 5m
+      agent: crew/devops
+      writes: incident
+```
+
+**`when` is not an expression language.** It is two forms:
+
+| Form | Panel | Examples |
+|---|---|---|
+| `any(...)` / `all(...)` over `state` | `status.v1` | `any(state == "critical")`, `all(state == "ok")`, `any(state != "ok")` |
+| a comparison on `value` | `metric.v1` | `value > 90`, `value <= 0.5`, `value != 0` |
+
+A predicate the panel's schema cannot satisfy — `value > 90` on a `status.v1`
+panel — is refused when you save the page, not accepted and then silently never
+matched. So is a state outside the closed set (`ok`, `warning`, `critical`), and
+so is a `writes:` naming a panel that is not on this page.
+
+**`for` requires the condition to hold.** It is measured against the panel's
+own stored payloads: the gate fires when the oldest unbroken run of matching
+pushes is at least `for` old. One good scrape in the middle restarts the
+window, and a panel that pushed once and went quiet never satisfies a non-zero
+`for` — that is `on_failure`'s case, not this one. Omit `for` and the gate
+fires on the first push that crosses the threshold.
+
+**What actually happens when it fires.** The gate opens an issue on the crew
+named by `agent:`, assigned to that crew's lead agent, saying which panel
+crossed which threshold and — if `writes:` is set — where the answer goes.
+`writes` is a declaration, not a grant: the woken agent still needs produce
+authority on that panel, and if its push is refused, that is the ACL working.
+
+**It fires once per crossing.** Two things make that true, and both matter:
+
+- a burst of pushes inside the rule's debounce window is coalesced into one
+  issue — 200 events, one issue, which is what makes a gate safe to point at a
+  panel pushed every five seconds;
+- while the issue is open, the same gate does not open a second one. When the
+  condition clears, the gate re-arms and the next crossing opens a new issue.
+
+**Under the covers it is an automation.** Each gate compiles at save time to a
+row in `automations` named `page <slug>/<panel> wake <n>`, matching on the
+`page.panel.updated` journal entry that every accepted push already emits.
+There is no second eventing path, which means gates inherit the debounce, the
+hourly burst brake and the visibility that
+[automations](/guides/automations) already have — `crewship automation list`
+shows them.
+
+Those rows are owned by the page spec. Every save rewrites them, deleting the
+page deletes them, and editing one by hand does not stick.
+
+## `refresh` — the panel that pulls itself
+
+A wake gate tells a *human* something happened. `refresh:` tells a *routine*.
+It names the event that **runs this panel's producer**:
+
+```yaml
+- id: sluzby
+  schema: status.v1
+  owner: crew/lookout
+  producer: script/watch-services.sh
+  sla: 60s
+  wake:
+    - when: any(state == "critical")
+      agent: crew/devops
+      writes: incident
+
+- id: incident
+  schema: narrative.v1
+  owner: crew/devops
+  producer: routine/incident-rozbor
+  refresh: on:wake          # run incident-rozbor when a gate on this page fires
+  sla: 1h
+```
+
+The cheap script notices `critical`, the gate opens an issue on crew/devops,
+and `incident-rozbor` runs — so the analysis is already on the page when the
+human arrives, instead of starting when they get there.
+
+**It is a trigger, not a hint.** A page holds no query and no datasource, so
+nothing polls: the only way a panel's contents change is a producer pushing to
+it. A `refresh:` that did not *run* the producer could not refresh anything, so
+it runs it.
+
+**The vocabulary is closed — two values:**
+
+| Value | Fires when |
+|---|---|
+| `on:wake` | a `wake:` gate **anywhere on this page** fires |
+| `on:panels-changed` | the page's **panel list** changes — added, removed, reordered, or edited |
+
+`on:wake` is page-scoped rather than gate-scoped because the panel being
+refreshed is rarely the panel being watched — in the example above they are two
+different panels. `on:panels-changed` is for a producer whose output is *about*
+the page ("what is on this board"), which is stale the moment somebody edits it.
+A **rename is not a panel change**: correcting a title does not run anything.
+
+**Under the covers it is an automation**, exactly like a wake gate. Each
+declaration compiles at save time to a row in `automations` named
+`page <slug>/<panel> refresh <value>`, with `action_kind: routine` pointing at
+the panel's own producer. So a refresh inherits everything that table already
+does — debounce, coalescing, the hourly burst brake, chain-depth pricing against
+composition loops — and `crewship automation list` shows it. The rows are owned
+by the page spec: every save rewrites them, removing `refresh:` deletes the
+rule, and deleting the page deletes it.
+
+The routine is handed the context it needs as inputs: `page`, `panel` (the
+panel it is expected to write), `refresh`, `reason`, and — on `on:wake` —
+`trigger_panel` and `issue`.
+
+**Four things are refused when you save the page**, each because it would
+otherwise be a declaration that is stored, believed and never acts:
+
+- **a value outside the two.** `refresh: on:push` is a routine that never runs
+  and never says why.
+- **a producer Crewship cannot run.** `refresh:` requires
+  `producer: routine/<slug>`. A `script/` producer is a path inside somebody's
+  container and Crewship never executes it — the script pushes to us, we do not
+  call it. A `webhook/` producer is a door *into* Crewship with nothing on the
+  other side to call. An `agent/` producer is woken by a gate's `writes:`, which
+  is the mechanism for asking an agent to write a panel. The refusal names all
+  three.
+- **`on:wake` on a page that declares no gate.** Nothing on the page could ever
+  fire it.
+- **`on:wake` on a panel that declares its own `wake:` gate.** That is a loop:
+  the producer runs, pushes to the panel, the push arms the panel's own gate,
+  the gate fires, and the producer runs again. Put the gate on the panel being
+  *watched* and the refresh on the panel being *written*.
+
+<Warning>
+  **One cycle is not statically visible, and is not refused.** Nothing in a
+  spec says what a routine writes, so panel A declaring a gate, panel B
+  declaring `refresh: on:wake`, and B's routine pushing to A is an arrangement
+  Crewship cannot see. It is bounded rather than prevented: a gate fires once
+  per *open* alert rather than once per push, every enqueued run is priced
+  against the composition-depth budget, and `max_per_hour` (60) caps the rest.
+  If a routine is running far more often than you expect, that shape is the
+  first thing to check.
+</Warning>
+
+<Note>
+  `refresh:` does **not** travel in an export bundle, alongside `wake:`,
+  `actions:` and `on_failure:` — and it could not travel alone, because
+  `refresh: on:wake` is refused on a page with no gate on it. Re-declare it
+  after importing, or apply the page from a manifest, which does carry it.
+</Note>
+
+### Who may set a rule
+
+`wake:` and `on_failure:` create issues and `refresh:` runs a routine, so adding
+or changing one takes the right to do that yourself: `issue.create` or
+`routine.run`, which workspace managers and admins have. You can edit the rest
+of the page, and remove a rule, without it.
+
+A rule acts for the person who set it. While they are suspended, or after they
+leave or lose the right, it does nothing, and the page's owner (for a crew's page,
+the crew's managers) gets an inbox message with the reason. An `on_failure` that
+was held does not catch up on a failure already reported; it acts at the next one.
+
+A rule that is on hold is listed at the top of the page's panels in the editor:
+which panel it is on, what it does, why it waits and which crew or public link it
+reaches. The page itself shows people who may edit it a notice with a link there.
+Choose **Allow** to turn it on; from then on it acts with your rights. If you may
+not set that rule, you see who can. In the CLI:
+
+```bash
+crewship page rule list flotila
+crewship page rule approve flotila --panel sluzby --hash 5f0c...
+```
+
+Saving the page does not turn on a rule that is on hold, also not when you edit
+it: the edited rule waits for **Allow** with its new content. A rollback turns
+nothing on either: a rule it brings back waits too. A command-line token acts as
+the person it belongs to, so an approval made with it is recorded as theirs. A
+token limited to scopes needs `workspace:admin` for `refresh` and `public`, and
+`crews:write` for `wake` and `on_failure`.
+
+When an agent or a routine builds a page, its rules (and `public: true`) always
+wait for **Allow**, whoever asked for the page. The page's owner gets a message
+at once, and the agent is told so it can tell you. The same goes for a rule an
+agent wrote into a custom application's draft: the review lists it before you
+publish, and a rule you do not allow there is published on hold.
+
+Rules on older pages act for the person who first added them. If the page's
+retained history no longer shows who that was, the rule waits for **Allow**.
+Rules an agent saved before the upgrade keep acting while the agent is in the crew
+that owns the page and that crew may save pages on its own.
+
+## Actions — the interactive half
+
+A page that cannot *do* anything is a report. A panel may declare **actions**:
+buttons an operator clicks to run a routine, open an internal entity, or fold a
+panel away.
+
+```yaml
+actions:
+  - id: restart-api
+    kind: call                 # call | link | toggle | custom
+    label: Restart API
+    style: danger
+    routine: restart-api
+    confirm:
+      title: Restart the API?
+      body: In-flight requests are dropped.
+    inputs:
+      - name: reason
+        type: text
+        required: true
+```
+
+Dispatch one with
+[`crewship page action`](/cli/page#crewship-page-action),
+or from the panel itself.
+
+### The button posts an id, not a routine
+
+This is the load-bearing decision, and it is what makes "actions come from the
+page's declared allow-list only" verifiable rather than aspirational.
+
+A click posts to
+`POST /api/v1/pages/{slug}/panels/{panelId}/actions/{actionId}`, and the body
+carries **only the collected inputs**. The server resolves the action id against
+the page's stored spec and dispatches the routine named *there*. A compromised
+client, an injected narrative panel, or an agent cannot name a routine at click
+time, because the wire format has no field for one.
+
+An agent may write a panel's data. It can never author the button underneath it.
+
+### A link carries an entity, never a URL
+
+A `link` action names an internal entity by kind and id — `issue`, `run`,
+`page`, `agent` — and the renderer builds the address. There is no URL field
+anywhere in the action schema, deliberately: Slack AI's private-channel
+exfiltration in 2024 was a rendered link, and CamoLeak (CVE-2025-59145) proved
+that proxying through a trusted first-party host is not a defence. The schema
+simply has nowhere to put one.
+
+### Confirmation is drawn by the host, and only where it earns its place
+
+A `confirm` block is rendered by the application chrome, never by panel content,
+so an injected panel cannot fake or skip it. And it is calibrated to blast
+radius rather than applied universally: a read-only or reversible action
+declares none. A dialog on every click is a rubber stamp, not a control.
+
+For the same reason, a `narrative.v1` panel — the one whose content an agent
+writes — may not declare actions in this release. A panel that both displays
+untrusted prose and can trigger an action is the shape that turns a prompt
+injection into an operation.
+
+### Clicking returns when the run is queued
+
+The endpoint answers `202` with a pending id, never the run's result. A button
+on a ten-minute routine must not hold a connection open, and no surface in the
+product waits on one.
+
+Three answers follow from that, and all three are the same construction rather
+than three features:
+
+- **A double-click is one run.** Every dispatch carries an `Idempotency-Key`;
+  the same key with the same inputs resolves to the original dispatch.
+- **A replayed key with *different* inputs is refused** (`409`) rather than
+  silently resolved onto the first run. A key that quietly returned somebody
+  else's result would report a click that never happened as a success.
+- **"Already running" is an answer, not a queue.** A second dispatch while the
+  first is still in flight gets `429` with `Retry-After`.
+
+### What the browser does with those answers
+
+The button is drawn by the page, not by the panel's payload, and every state it
+can be in comes from one of the answers above:
+
+| You see | Because |
+|---|---|
+| A dialog with the action's own title and body | the action declares `confirm`. Nothing is sent until you answer it, and the dialog is application chrome — a panel supplies four strings, never markup. |
+| A small form | the action declares `inputs`. The fields come from the server's declaration; only *required* is checked here, everything else is the server's to judge. |
+| **Queued. It has not started yet.** | the `202`. The click enqueued a run; the button says so rather than claiming the work is done. |
+| The routine's run rail, inline under the panel | the routine the receipt named turned up in the workspace's active-run feed. It is the same rail the Routines surface draws — the button did not invent a second progress view. |
+| **Running…**, and the button greyed | that routine is still in flight. Clicking again would only earn a `429`. |
+| **…already running — try again in 5 s.** | the `429`, quoting the server's own sentence and the `Retry-After` it sent. This is an answer, not a failure. |
+| The server's refusal, in the server's words, with your inputs still in the form | a `4xx`/`5xx`. Nothing is cleared, because a retry needs it. Press the action again to re-send the values as they now stand. |
+
+A `toggle` folds the panels it targets away and back. It is local to your
+browser: no request is made, nothing is saved, and a reload brings them back.
+
+### Who may click
+
+Two halves, and both must hold: you can **see the panel** (crew membership, or a
+workspace admin role), and you hold what the **routine itself** requires
+(MANAGER+, and the routine must be `active`). A page button is never a cheaper
+way to run a routine than the routine's own surface.
+
+A caller who cannot see the panel gets `404` — the same answer as an action that
+does not exist. A `403` would confirm that the action exists for somebody else,
+which is precisely what the sealed placeholder is designed not to disclose.
+
+Every dispatch is journalled with who clicked, which action, and which routine
+the server resolved it to.
+
+## A page's own icon and colour
+
+A page wears an icon and a colour the way a crew, an agent and a folder do,
+so the list on the left can tell eight pages apart by something other than
+their freshness glyph. The quick way is the tile beside the page's name — on
+the page and in its **Edit** header: click it, pick a colour or an icon, and
+it is saved on the spot, the way a routine's is; the list on the left redraws
+at once. The **Content** card in Edit has the same choice as a field —
+**Choose…** opens the full picker, **Remove** clears both — for the case
+where you are editing the name anyway; it saves with **Save changes**, and it
+only sends the icon when you changed it there.
+
+The freshness state keeps its own glyph, always, right after the icon — a
+green check, an amber clock, a red cross, a dashed circle — and the STATUS
+filter reads that, never the colour you chose. Colour on a panel means state;
+colour on the page's icon means nothing but your choice.
+
+The icon and colour are stored on the page, not in its document: re-applying
+a document with `crewship page update --file` leaves them alone, a rollback
+does not restore an older pair, and an export bundle does not carry them.
+From the CLI, `crewship page update <slug> --icon rocket --color amber` sets
+them without a document; `--icon ""` clears one.
+
+## Finding a page from the command palette
+
+Press <kbd>⌘K</kbd> (<kbd>Ctrl</kbd>+<kbd>K</kbd>) anywhere and type the
+page's name or slug: every page you reach in the workspace is a row in a
+**Pages** group, drawn with its own icon and colour, with the folder it is
+filed in — or the crew that owns it — on the right, and `app` on a page that
+carries a published application. Enter or a click opens `/pages/<slug>`. The
+generic **Pages** row under Navigation still opens the overview.
+
+The rows are the same authorised list the overview draws, fetched when the
+palette opens and never in the background: a page you cannot reach is not
+offered, and the palette searches page names and slugs, never panel data or
+application source.
+
+**Recent** — the rows at the top of the palette — is kept per signed-in user
+and per workspace in this browser. A page you opened stays there only while
+it is still in the list the server just returned, under its current name: a
+page that was deleted or whose access was revoked is dropped, and while the
+list has not answered (or answered with an error) no page row is shown at
+all. Switching workspace or signing in as somebody else shows that identity's
+history, never the previous one's. History recorded before this change was
+stored under one shared key and is cleared once rather than migrated.
+
+## The editor
+
+**Edit** on a page opens one editor in the content column, with the Pages
+list still beside it, and a rail of four sections:
+
+| Section | What it holds |
+|---|---|
+| **Content** | Name, description, icon and colour, the panels — and, on a page with a custom application, the review of any change an agent has submitted ([below](#custom-applications)). |
+| **Data & actions** | Where each panel's data comes from, and the actions it offers. |
+| **Access** | Who reads the page, who may push data to it, the folder it inherits from, public links and webhook tokens. |
+| **History** | Panel versions, application source revisions and publications. |
+
+The address carries the section: `/pages/<slug>?mode=edit&section=access`
+opens the editor on Access, and `content`, `data` and `history` name the
+others, so a reload, Back, Forward and a pasted link all land where they
+should. A section holding unsaved changes asks before the address moves.
+
+## Folders
+
+A **folder** is a named group of pages owned by one crew, with an icon from
+the same set crews use and an optional colour. One level only, and a page is
+in at most one folder; every page outside one sits under **Unfiled**.
+
+The Pages list groups by folder when the server has them: one section per
+folder you may read, its icon and colour in the header and beside them the
+number of its pages you can open — never the number that exist. A folder with
+nothing in it is still drawn, with its zero, because a folder that only
+appears once something is filed in it cannot be filed into. The filter panel
+offers **Group by: Folder | Owner**; Owner is the grouping described below,
+and the choice is remembered with the folds.
+
+Every row has a **⋯** menu — on hover, on focus, and on Shift+F10 or the
+ContextMenu key — with **Move to folder…** and, for a filed page, **Remove
+from folder**. The move dialog lists every folder and Unfiled; the same
+dialog opens from **Change…** on the Folder line of the editor's **Properties**
+card. A move carries the page's membership version and the target
+folder's permission version, and the server refuses a stale one: if somebody
+else moved the page or changed the folder's sharing meanwhile, the dialog
+re-reads both — and the target's sharing — says *The folder or the page
+changed; try again*, and asks again with a fresh preview. It never retries
+on your behalf.
+
+To move several pages at once, press **Select** in the rail's toolbar: every
+row gains a checkbox, Space toggles the focused row, Shift+click takes a
+range, and **Move to folder…** files them all in one request — all or
+nothing. A refusal names the page it was about.
+
+### Folder sharing
+
+A folder's permissions are inherited by every page that is in it right now,
+including pages added later, and they change when a page is moved. A page's
+own grants can add to that and never take from it. Panels owned by another
+crew stay sealed whatever the folder says.
+
+**Sharing…** on a folder's header menu opens the folder's sharing. A manager
+of the owning crew, or a workspace admin, sees the table: the owning crew
+first, whose managers administer the folder — being in that crew does not by
+itself open the pages in it; then each person or crew with a two-state
+control, **Can view** or **Can edit** — editing implies viewing, there is no
+third state; then **Everyone in this workspace**, off until you turn it on.
+*Can edit* means renaming the folder, changing its icon and colour, editing
+the pages in it, and removing pages from it — which takes the inherited
+access away from everyone else, and the sentence above the table says so.
+*Can edit* is `write` on every page in the folder with no workspace-role
+floor: a member whose workspace role is VIEWER edits those pages through it,
+exactly as a page `write` grant would let them, and the dialog says so.
+Nobody edits a folder's sharing but the owning crew's managers and admins;
+anyone who needs to becomes a manager in that crew. An entry stays until a
+manager changes it, even after the person who set it has left.
+
+Everyone else sees, instead of the table, which of five things the folder
+is — *Only the owning crew and workspace admins*, *Shared with named people*,
+*Shared with named crews*, *Shared with named people and crews*, *Shared with
+everyone in this workspace* — the product's own sentence about who may see more, and,
+when a page in the folder is open, their own paths to it. A folder shared
+with the whole workspace carries a small globe in the rail, titled *Shared
+with everyone in this workspace*.
+
+The move dialog shows **After the move** for whatever target is chosen: a
+manager of the target's crew reads it with names (*Visible to crew Support
+and everyone in this workspace; crew Ops can edit*), everyone else in
+general (*Visible to everyone in this workspace*, *Visible to members of the
+shared crews*, *Visible to the owning crew only*). There is no "restore
+sharing": moving a page back is another move, with the same preview.
+
+The editor's Access section gains a read-only **From folder** card under the
+page's own lists: for a manager, the folder's entries and a way to its
+Sharing; for everyone else, the marker and their own paths. And a page's own
+grants accept **Everyone in this workspace** as a subject, for read and write
+only — the workspace never produces.
+
+Who may do what: creating a folder takes a manager's standing in the owning
+crew or a workspace admin; renaming and recolouring the same, or *Can edit*
+on the folder; changing the folder's sharing is the owning crew's managers'
+and admins' alone; moving a page in takes both the page's owner (or an
+admin) and *Can edit* on the target (or a manager's standing in its crew) —
+the refusal names who can, and *Can edit* alone never lets you take somebody
+else's page; removing a page from a folder is the page owner's, an admin's,
+or anyone with *Can edit* on the folder; deleting a folder is allowed only
+when it is empty, counting pages you cannot see, and the refusal says so.
+
+## Filter My space
+
+My space lists your private Documents. The filter bar narrows them by type, scope (private, in a folder, audience unknown), owner and state (fresh, stale, failed, no data yet; these are the states of the panels in a Document). A group that cannot vary on the current list is not shown. Counts come only from the items you can see; items you may not read are never counted or previewed. The Recent view is not part of this list yet.
+
+Moving a Document into a working folder and Duplicate are built but not enabled in released builds: they need server routes that do not exist yet. Once enabled, the move dialog will say who gains the content and history before you confirm, that the item keeps its ID, and that a copy is made only with Duplicate, and moving several items will report a result for each.
+
+## Permission model
+
+Permissions are per **panel**, not per page — this is the property most
+dashboard products (Grafana, Looker, Tableau, Power BI, Metabase, Superset)
+deliberately stop short of, and it is why one page can render differently for
+different viewers.
+
+### Who reaches a page
+
+Two questions, decided separately, and the confusion between them is the one
+thing worth reading this section slowly for:
+
+- **Can you open the page?** You can if you own it or belong to the crew
+  that owns it, if you are a workspace ADMIN/OWNER, if one of your crews owns
+  a panel on it, if the [folder](#folders) it is in is shared with you, one
+  of your crews or the whole workspace, or if a grant names you, one of your
+  crews or everyone in the workspace. Otherwise the page is not in your
+  `crewship page list` and opening it by slug answers *not found* — the same
+  answer as a page that was never created, so the endpoint cannot be walked
+  to learn what exists. `crewship page list` reports which of these paths
+  reach you in its REACH column (`owner`, `role`, `crew:<slug>`,
+  `panel_crew:<slug>`, `folder:<slug>`, `grant`), and
+  `crewship page access <slug> --me` spells them out for one page.
+- **Can you read a panel on it?** Only if you are in that panel's owning crew
+  (or are an admin). Nothing else opens a panel — not ownership of the page,
+  and not any grant.
+
+The Pages list in the browser is drawn from the first answer. It is grouped by
+[folder](#folders) by default — one section per folder you may read, then
+**Unfiled** — and the filter panel's **Group by: Owner** switches it to
+**Mine**, then the crews you belong to, then the other crews, then **Owned by
+others** for the personal pages of other people that reach you, with the owner
+named once in each group's header. Owner grouping is also what you get on a
+server without folders. Groups fold and remember it per user and workspace,
+as does the grouping choice; a search opens every group that has a match and
+hides the rest; the arrow keys walk the rows, and Left and Right fold and
+unfold. When the server reports *how* you reach each page, the filter also
+offers **Shared with me**: the pages you reach through a grant and nothing
+else.
+
+### Panel visibility is crew membership
+
+**A panel's visibility is its owning crew's visibility.** `owner` on a panel
+is not decoration; it is the access-control list. If you are not a member of
+that crew, the panel arrives as a **sealed placeholder** — its id, its slot
+and its owning crew's name, and nothing else. No schema, no producer, no SLA,
+no data. It is filtered server-side, before serialisation; it never renders as
+an error, and it is never delivered to a client that then hides it — a
+hidden-but-delivered panel would be a data leak.
+
+A page therefore has the same *shape* for everyone — the placeholder holds the
+slot, the grid never reflows — even when its *content* differs by viewer. "Look
+at the panel top right" has to mean the same thing to two people on a call.
+
+### The three verbs
+
+A grant is not a single "can touch this page" bit. It is one of three
+independent verbs, plus a feedback-only `comment` level for people:
+
+| Verb | Means | Typical holder |
+|---|---|---|
+| `read` | Opens the page, and nothing more — the panels on it are still only the ones the grantee's own crew membership already permits | humans, crews, an agent that summarises the page |
+| `comment` | Opens the page, and may leave feedback on an artifact project's current shared version — no edits, restore, sharing or agent execution | people only; never issued to an agent |
+| `propose` | Opens the page, and may propose changes on a shared schema-4–6 Document; a person accepts or rejects each one. Never edits | agents only; the default when you name an agent without a level |
+| `produce` | Opens the page, and may push payloads into named panels | the routine or script that owns those panels |
+| `write` | Opens the page, and may edit its spec — add, remove, and rearrange panels | the agent or human in charge of the page |
+
+`produce` can be scoped to specific panel ids, so an agent granted `produce`
+on one panel cannot overwrite another agent's panel on the same page.
+
+Every level opens the page, so `read` is the floor the others are built on
+rather than a separate thing you also have to issue. The alternative reads
+absurdly in both directions: a `write` grantee who may rewrite a page but
+cannot open it, or a `produce` grantee who must be told its panel ids out of
+band because the page they push to is invisible to them.
+
+### A grant widens reach to the page, never to a crew's data
+
+Grants live in one table (`page_grants`), not scattered across panel
+properties, and they compose with — never override — crew-based visibility.
+**A grantee still only sees the panels their own crew membership and
+workspace role already permit.** A page owner cannot use a grant to leak
+their crew's panel to somebody outside it. (A workspace ADMIN sees the crew's
+panels anyway, since an admin's effective role is already the max of their
+workspace and crew role — so this rule costs an admin nothing, and it closes
+the escalation path for everyone else.)
+
+### Administrators read, and edit only with Edit
+
+A workspace ADMIN or OWNER opens every page and artifact in the workspace, and
+reading somebody else's artifact is recorded in the audit log. The role alone
+does not change it: the page's name, panels and layout, its project source, a
+Document, Word file, Sheet or Design, restoring a version and accepting or
+rejecting a proposal are for the owner, the owning crew and people with
+`write`. An administrator who needs to edit gives themselves `write` in
+**Access**, and that grant is recorded like any other. A private artifact takes
+no grants: an administrator only reads it, and edits it after its ownership is
+transferred to them. Managing access, deleting, public links and transferring
+ownership stay with the administrator.
+
+The visible consequence: grant somebody `read` on a page whose panels all
+belong to crews they are not in, and they get the page with **every panel
+sealed**. That is the grant working. They were given the board, not the numbers
+on it — and if you meant them to read the numbers, the answer is crew
+membership, not a wider grant. Where even the existence of a panel is
+sensitive, move it to its own page.
+
+### Producer authority is separate from viewer authority
+
+Being able to *see* a panel does not mean you can *write* it. Only the
+declared producer for a panel may push its payload — see
+[`crewship page set`](/cli/page#crewship-page-set). For a `script` or `webhook`
+panel, the page's owner may push by hand too. Anyone else, a workspace ADMIN or
+OWNER included, needs a `produce` grant to push by hand or to issue a webhook
+for the panel. The webhook needs the same each time it is called: when the
+person who issued it loses the grant or the page, it stops writing. Webhooks
+issued before the update that brought this rule keep working through their
+issuer's ADMIN or OWNER role; issue a new one to put them under the rule.
+
+An agent pushes from its own crew while one of its runs is in progress. After
+the run, nothing is stored. A script the agent left behind usually gets the
+refusal inside the crew's container, so only the script sees it, and the panel
+goes stale by its SLA. To update a panel on a schedule, use a routine or a page
+webhook. When such a push does reach the server, the page's owner gets one inbox
+message for that panel.
+
+### Only the owner delegates Edit to an agent
+
+Giving an agent `write` or `produce` is a delegation, and only the page's
+owner makes it: the owning user, or a member of the owning crew. `produce`
+lets the agent push the page's data, so it is Edit of the data. A workspace
+admin can still grant an agent `read`, grant people and crews any level, and
+revoke any grant, but the admin role alone does not let anyone hand an agent
+Edit. In the Access form an agent is offered only `read` unless you own the
+page.
+
+The rule holds at use time too. An agent `write` or `produce` grant that the
+owner did not issue shows as inert with the reason and authorises nothing.
+Crewship ends such a grant for good, with an audit entry, when it is stored,
+when the page changes owner, when its issuer leaves the owning crew, and when
+the owning crew is deleted. A deleted crew's members no longer count as the
+owner for delegating to an agent or for lending an agent run their write. It
+does not come back if its issuer later owns the page; the owner issues a new
+grant instead.
+
+The same rule covers an agent you start from a chat or from a document. The
+agent edits an artifact with your rights only while you own it. You may be able
+to edit someone else's Document, Design, Slides, Dashboard or Library project
+through an Edit grant. Even so, your agent cannot
+write it, propose changes to it or save a new version of it unless the owner
+gave that agent `write`. Your own edits are unaffected.
+
+Reads also differ by artifact. On a Design, such an agent still reads what you
+can read. Slides, Dashboards and Library projects serve agent runs only for
+their owner. On a Document, an agent that is not working for the owner works
+only through the grant the owner gave it.
+
+An agent never holds `comment`, and `read` does not let an agent propose
+document changes.
+
+### Only a human issues a grant
+
+An agent holding `write` may rebuild a page's layout freely, but it can never
+widen who reaches the page — not even to another agent in its own crew. When
+an agent needs another agent's help on a page, it asks a human, and that
+request shows up as a normal inbox item.
+
+Two consequences worth knowing:
+
+- **Layout and data are separate authorities.** An agent with `write` may
+  place a panel owned by a crew it cannot see — that is what lets one agent
+  assemble a cross-crew page for a team whose numbers it is not entitled to
+  read. It does not receive that panel's data: the server filters it exactly
+  as it would for any other viewer, and the agent sees the same sealed
+  placeholder a human without access would see.
+- **An unauthorised `produce` attempt is treated as a signal, not noise.** It
+  writes a journal entry and notifies the page owner — it is equally likely
+  to be a misconfiguration or an injection, and either way it deserves
+  attention on the first occurrence, not the hundredth. The caller gets `403`
+  if they can reach the page some other way, and `404` if they cannot: the
+  refusal never confirms that a page exists to somebody who may not see it,
+  and the journal entry is written either way.
+
+An agent's authority is always a **subset** of the authorising human's, never
+a superset, and it is evaluated at use time — if that human later loses
+access to a crew, every grant they issued to an agent narrows with them
+automatically. A grant that ended this way stays ended: if the human regains
+the access, the grant has to be issued again.
+
+### Ownership
+
+A page has exactly one owner: a user or a crew, never both. An agent-created
+page records the authorising human as owner and the agent as its creator —
+an agent never owns permissions, it only ever acts under someone's. If the
+owning user leaves the workspace, the page transfers to a crew rather than
+being deleted or orphaned, and a workspace ADMIN/OWNER is notified so a role
+that does not leave can reassign it.
+
+**Two things are called `owner` and they answer different questions.** A
+*panel's* `owner:` is written in the page document and is the ACL for **seeing**
+that panel — not a member of that crew, and you get a sealed placeholder. The
+*page's* owner is not in the document at all; it is a create-time argument
+(`crewship page create --owner crew/ops`) and it decides who may **edit the
+spec** and who may **hand-write a `script`- or `webhook`-produced panel** when
+the producer got a number wrong. A crew-owned page counts every member of that
+crew for the second question, which is what turns a personal page into a team's
+board.
+
+Neither owner grants the other's authority. Owning the page does not open a
+panel belonging to a crew you are not in, and owning a panel's crew does not let
+you edit the page's spec.
+
+Ownership is decided once. There is no transfer command: it moves only when the
+owning user is erased from the workspace, and then only to a crew. A re-applied
+spec never moves it either — `page update` replaces panels, not ownership.
+
+### Re-applying a spec
+
+`crewship page update` — and a re-run of `crewship seed` — re-applies a spec
+onto the page that is already there rather than replacing the page:
+
+- **A panel that survives keeps its payload ring**, its history and its
+  freshness clock. Panels are reconciled by id.
+- **A panel the new spec dropped is deleted**, and its payloads go with it.
+- **Grants, webhook tokens and version history are untouched.** They belong to
+  the page, not to the spec.
+- **Every save appends a version** (the last 50 are kept) and rewrites the
+  page's `wake:` and `refresh:` automation rows.
+
+The sharp edge: `update --file` **replaces** the spec, it does not merge into
+it. A panel field left out of the file is deleted — including `tab:`, `icon:`,
+`public:`, `actions:`, `wake:`, `on_failure:` and `refresh:`.
+
+Keep the document you authored, because nothing gives it back to you verbatim:
+`page get --format json` returns the read shape (`sla_seconds`, plus the state
+and data the server attached) which `update` refuses, and `page export` returns
+a bundle in a third format that drops the gates and the publication flag on
+purpose. Rebuilding a lost spec from `page get` means converting it by hand.
+
+### Managing grants
+
+```bash
+crewship page grant  fleet-201 --agent devops-bot --level produce --panels sluzby,zatizeni
+crewship page grant  fleet-201 --crew  finance     --level read
+crewship page grant  fleet-201 --user  ops@example.com --level write
+crewship page revoke fleet-201 --agent devops-bot
+crewship page grants fleet-201
+```
+
+See the [Page commands](/cli/page) reference for the full flag surface.
+
+The same ACL is editable in the browser: open a page and press **Edit**; the
+editor's **Access** card lists every grant with the human
+who issued it and the server's use-time verdict — a grant whose issuer has
+since left the workspace, or lost ADMIN, is shown **inert** with the reason
+rather than hidden, because "the grant you added is doing nothing" is exactly
+what a page owner needs to be told. Revoking asks first.
+
+<Note>
+"Inert" now means exactly one thing: the human who issued the grant no longer
+has the standing to issue it. It is not a comment on the level — `read`,
+`produce` and `write` all decide something for as long as their issuer stands
+behind them. `comment` behaves the same way. Losing that standing ends the
+grant for good: promoting or restoring the person does not bring it back, and
+the list says it must be issued again. Issuing it again is a new grant, with
+its own journal entry.
+</Note>
+
+### What a page is, and what changed it
+
+The same editor answers the other half: its header and **Properties** card
+give the page's owner (a user or a crew), its slug, description and panel
+count, when it was created and when its spec last changed — and the
+**History** card holds the retained version history, each version
+credited to the human or agent that saved it. Any version can be restored
+from there, with the same confirmation `crewship page rollback` deserves: a
+panel a rollback brings back arrives with no data, because old payloads are
+never resurrected and shown as current.
+
+## Public pages
+
+A page can be published for someone with no Crewship account at all — an
+accountant, a client, an external auditor — optionally behind a password.
+This is the highest-risk surface in the feature, and it is a **different
+product, not a looser permission level**: a public page is served from a
+separate URL space (`/p/{token}`) that shares no session, no cookie, and no
+workspace context with the app. Nothing about it is "the same page with a
+wider grant" — it is a distinct rendering path, which is what makes it
+auditable.
+
+Six rules govern it:
+
+1. **Read-only. No actions, ever.** A public page renders no buttons. A
+   button behind a public link would be remote code execution with a URL for
+   a credential, so action definitions are stripped server-side before the
+   response is built — not merely hidden in CSS.
+2. **Opt-in per panel, not per page.** Publishing a page only publishes the
+   panels an author explicitly marked `public: true`. The default is deny;
+   publishing is never a bulk action over panels nobody has looked at. Only
+   someone who may create the link can mark a panel public, or change the
+   owner, producer or schema of a public one. The panel leaves the link when
+   that person can no longer publish the page, and stays through edits by
+   others that do not touch it.
+3. **Only a human publishes.** An agent can build the page, but it cannot
+   make it public, and it cannot add a panel to an already-public page
+   without a human separately marking that panel public too. "Public" is the
+   widest reach a page can have, and only a human may grant the widest reach.
+   That human is the page's owner, a MANAGER (or higher) of its owning crew,
+   or a workspace admin; a crew VIEWER or MEMBER can read a crew page but not
+   publish it. A link stops opening while the person who created it is
+   suspended or no longer in the workspace, and opens again if they return.
+   Only the same people see a page's links and who created them, or revoke
+   them; whoever created a link can always revoke it.
+4. **Every public link expires.** A required expiry, default 30 days,
+   maximum 1 year. Tokens are high-entropy and individually revocable, and a
+   page may have several — revoking the accountant's link never breaks the
+   client's.
+5. **Provenance is stripped by default.** Run ids, agent slugs, crew slugs,
+   and producer names are internal vocabulary; a public panel shows the
+   value, the unit, and the age, nothing that maps your org chart for an
+   outside reader. An author can opt provenance back in per page.
+6. **Not indexable, rate limited, and logged.** `noindex`, no referrer
+   leakage, a per-token request cap, and a journal entry on each token's
+   first view of the day, so the owner can tell the link is being used and
+   roughly by whom.
+
+### Staleness on a public page: show the age, never the reason
+
+A public panel always carries when its data was produced — an outsider
+acting on a stale number is the worst version of the failure the whole
+freshness contract exists to prevent; internally someone would catch it,
+externally they will invoice on it. But the *reason* a panel is stale or
+failed stays internal: container names, routine slugs, and crew names are not
+for an outside reader. A public failed panel reads as "data not current, last
+value at 12:40" and nothing more; the detail stays on the internal page for
+the people who can act on it.
+
+### Password
+
+Optional, per token. Stored hashed, never reversible, never carried in the
+URL. A wrong password is rate limited per token, and the failure response
+does not distinguish "wrong password" from "unknown token."
+
+### What stays out of a public page
+
+No public actions, no public writes, no public streaming, and no embedding a
+public page inside a third-party site.
+
+## The `embed` panel — the escape hatch, and everything it refuses
+
+Five schemas cannot draw everything, so there is exactly one hatch:
+`embed.v1`, a cross-origin sandboxed iframe. There is no plugin system, and
+there is not going to be one — Grafana's open panel-plugin ecosystem produced
+130 plugins in fifteen years, and Perses' cleaner runtime-pluggable design
+produced about twenty.
+
+**It is off unless an operator turns it on.** An instance with no vetted
+destinations refuses an `embed.v1` panel in the page spec, refuses every push
+to one, and renders one that already exists as a sentence explaining why. That
+is the default, and it is the state every Crewship is in until somebody
+changes it.
+
+```bash
+# One entry per destination: name=url, comma separated. https only.
+CREWSHIP_PAGES_EMBED_SOURCES="grafana-fleet=https://grafana.example.com/d/abc/fleet,status=https://status.example.com/"
+```
+
+Each URL is checked when it is read, not when it is used: `https` only, no
+`user:pass@`, no fragment, no literal address in a private or link-local range
+— and **never this Crewship's own origin**, because a same-origin frame shares
+cookies and storage with the page that framed it and would be a sandbox in
+name only. One bad entry refuses the whole list rather than being skipped.
+
+### The payload names a destination; it never carries one
+
+```json
+{ "source": "grafana-fleet", "caption": "eu-west · since the 12:40 incident" }
+```
+
+That is the entire schema. There is no `url`, `src`, `html`, `srcdoc`,
+`sandbox`, `allow`, `width` or `height` field, and none is coming — they are
+absent from the schema rather than stripped from the payload, the same way
+`narrative.v1` has no image field.
+
+The reason is worth stating plainly, because "it's just a link to a dashboard"
+is the intuition it contradicts. **An iframe `src` is fetched by the reader's
+browser, from the reader's network, at the moment the page is opened.** A URL a
+producer could change on every push is therefore an outbound channel: encode a
+panel's numbers into the path, push, wait for someone to open the page, and the
+data has left the workspace with a colleague's IP on the request. That is the
+shape of the two incidents this product's panel rules are written from — a
+leak through a trusted image proxy, and a leak through a rendered link — and an
+iframe is worse than either, because it fetches *and* it executes. No sandbox
+attribute and no CSP closes it; the only `frame-src` that does is one naming
+origins a human already approved, which is the same statement as "a human
+authored the URL."
+
+So a human authors it and a machine selects from it — the same split the
+action allow-list already uses. A producer's whole influence over what the
+browser fetches is *which of the approved destinations is showing*. An
+undeclared name is refused and named back to you, never fetched to find out
+what it was:
+
+```
+$ echo '{"source":"whatever"}' | crewship page set fleet-201/board --data -
+"whatever" is not a declared embed source on this instance; the vetted set is: grafana-fleet, status
+```
+
+### How the frame is drawn
+
+`sandbox="allow-scripts"` and nothing else. Not `allow-same-origin` — the two
+together are the documented way for a framed document to reach its own frame
+element and delete the sandbox attribute. Not `allow-top-navigation`, so an
+embed cannot steer the tab somewhere else; not `allow-forms` or
+`allow-popups`, so a credential prompt cannot be drawn inside Crewship's
+chrome; not `allow-modals`, `allow-downloads`, `allow-pointer-lock` or
+`allow-presentation`.
+
+Alongside it: `allow=""` denies every delegated permission (camera,
+microphone, geolocation, payment), `referrerpolicy="no-referrer"` keeps the
+page's own URL — which carries an internal slug — out of the embedded site's
+logs, and `credentialless` keeps the reader's cookies for that site out of the
+frame. Size is the panel's, never the payload's: a producer-supplied height is
+a panel that can cover the page it sits in.
+
+**An embed never renders on a public page.** A public link that framed a third
+party would report every anonymous reader — their IP, their timing, the fact
+that the link exists — to a site the reader never chose to visit. Public pages
+already strip provenance for a smaller version of the same reason.
+
+<Note>
+  The frame also has to be permitted by the app's own
+  `Content-Security-Policy`. Crewship's UI policy has no `frame-src`
+  directive, so it falls back to `default-src 'self'` and the browser blocks
+  every cross-origin frame — including a correctly configured embed. Until
+  that policy is widened to the configured origins, `CREWSHIP_PAGES_EMBED_SOURCES`
+  enables the panel on the server side and the frame is still blocked in the
+  browser.
+</Note>
+
+## Making one of your own
+
+A page does not have to belong to a routine, and most do not. This is the whole
+flow, and every step of it is verified against a running server.
+
+**1. Decide who owns the page.** The default is you. Hand it to a crew and every
+member of that crew can edit the spec and hand-write its `script`-produced
+panels — which is what you want for anything a team looks after.
+
+**2. Decide who may SEE each panel.** That is the panel's own `owner:`, and it
+is always a crew. A reader outside that crew gets a sealed placeholder rather
+than an omission, so the page has the same shape for everyone.
+
+**3. Decide who may WRITE each panel.** That is `producer:`, and this is the
+choice people get stuck on. Four kinds, and only two of them have to exist
+before you can save the page:
+
+| `producer:` | Must already exist? | Who ends up writing it |
+|---|---|---|
+| `script/<any name>` | **no** — there is no table of scripts | you, or anything with a CLI token: a cron, a laptop, a CI step |
+| `webhook/<any name>` | **no** | whatever you hand the token to |
+| `routine/<slug>` | **yes**, the routine must be there | that routine, when it runs |
+| `agent/<slug>` | **yes**, the agent must be there | that agent, from inside its crew container |
+
+So a page you want to fill yourself is a `script/` page. The name is a label —
+`script/whatever.sh` is fine even before the script exists — and it is the only
+kind whose panel the page's owner may also write by hand.
+
+```yaml
+apiVersion: crewship/v1
+kind: Page
+metadata:
+  name: Moje stránka
+  slug: moje
+spec:
+  panels:
+    - id: moje-vec
+      schema: status.v1
+      title: Moje věc
+      owner: crew/ops              # who may SEE it
+      producer: script/cokoliv.sh  # who may WRITE it — no such file needed yet
+      sla: 1h
+      span: 6
+```
+
+```bash
+crewship page create --file moje.page.yaml --owner crew/ops
+echo '{"items":[{"name":"disk","state":"ok","label":"volno"}]}' \
+  | crewship page set moje/moje-vec --data -
+```
+
+That is a working page with data on it, bound to no routine and no run.
+
+### Letting other people in
+
+Reach is closed by default: someone outside the owning crews gets a **404**, not
+a 403 — the endpoint is not an existence oracle, and the page is absent from
+their `page list` entirely.
+
+```bash
+crewship page grant moje --user someone@example.com --level read
+crewship page grant moje --crew quality --level read
+crewship page grant moje --agent devops-bot --level produce --panels moje-vec
+crewship page grant moje --everyone --level read
+```
+
+Three verbs, four kinds of subject (`--user`, `--crew`, `--agent`, and
+`--everyone` for every current human member — `read`, `comment` or `write`, since
+everyone is not a producer):
+
+| Level | Means |
+|---|---|
+| `read` | may reach the page and see the panels their crew membership already admits |
+| `produce` | may push payloads into **named** panels (`--panels`), and nothing else |
+| `write` | may edit the spec — add, remove and rearrange panels |
+
+Two properties worth knowing before you rely on them, because both surprise
+people:
+
+- **`read` is not a skeleton key.** A grantee who is in none of the owning crews
+  reaches the page and sees a grid of sealed placeholders. Panel visibility is
+  crew membership and a grant does not widen it.
+- **`produce` does not let you SEE what you write.** Every level opens the
+  page — `read` is the floor the other two are built on, not a separate grant
+  you also have to issue — but opening it is not the same as unsealing a panel.
+  A subject can be the writer of a panel whose contents it may not look at, and
+  that is deliberate: it lets a producer feed a board it has no business
+  reading.
+
+Only a human issues a grant, and only the page's owner or a workspace admin. An
+agent holding `write` can rebuild the page freely and can never widen who
+reaches it — otherwise "grant my agent access" would be a privilege-escalation
+primitive.
+
+The same three verbs are in the editor's **Access** card in the app, with each
+grant showing who issued it and whether it is still live.
+
+## Seeing one without building one
+
+`crewship seed` creates a page called **Operations**: five panels, one per
+schema, each on its own tab, and a payload pushed into every one — so a fresh
+workspace opens on a page that shows something rather than on five panels
+reading "never produced".
+
+One panel per tab is unusual and deliberate. Tabs exist because a page past
+about six panels becomes a scroll, so a real page groups several panels under
+one tab; this one is a *catalogue* of the five payload shapes, and what a reader
+learning the format wants is to look at exactly one shape at a time.
+
+Its panels are owned by different seeded crews on purpose. Log in as a member of
+only one of them and the rest arrive as sealed placeholders, which is the
+per-panel permission model doing its job rather than a rendering fault.
+
+**The `services` panel is also where the seed shows the other half of the
+feature.** It declares a `wake:` gate (`any(state == "critical")`, held for five
+minutes), an `on_failure:` route that opens an issue on ops when the producer
+stops, an action that runs the seeded `feed-watch-probe` routine, and
+`public: true`. So `crewship page publish operations` works against a fresh
+seed with nothing to edit first, and the gate is a real compiled automation you
+can see with `crewship automation list` — not a line of YAML that has never been
+exercised.
+
+The definition is `cmd/crewship/seeddata/builtin/pages.yaml`, and it is a
+readable example of the authoring format: five schemas, a sparse series axis, an
+em-dash cell, a `delta_good`, tabs, and the icons. Every payload in it is
+validated against its panel's schema at build time, and every page is re-parsed
+as though a human had authored it, so a demo that would refuse to load fails the
+test suite instead.
+
+### Three writers, one panel
+
+The seeded page is handed to **crew/ops** rather than kept by the account that
+ran the seed, and its panels all declare a `script` producer. Those two choices
+together are what let three different writers fill the same panel without a
+single grant being issued:
+
+- **the seeder**, once, at seed time;
+- **a script**, whenever you run it — `examples/pages/operations.sh` measures
+  whatever host it runs on with `free`, `uptime`, `df` and one HTTP probe, and
+  pushes all five panels through `crewship page set`;
+- **any member of ops**, by hand, at any time.
+
+That last one is the part worth understanding. Page ownership decides who may
+push to a `script`- or `webhook`-produced panel, and ownership of a *crew*-owned
+page counts every member of that crew. So a number a producer got wrong can be
+corrected by whoever is looking at it, without stopping the producer and without
+anyone issuing a permission.
+
+```bash
+./examples/pages/operations.sh              # one pass
+./examples/pages/operations.sh --loop 60    # keep it fresh
+```
+
+Hand it to a crew when you author your own page:
+
+```bash
+crewship page create --file page.yaml --owner crew/ops
+```
+
+Without `--owner` the page belongs to whoever ran the command, which is right
+for a personal page and wrong for a team's board. Ownership is a create-time
+decision — `page update` re-applies a spec and never moves it, because a
+re-apply that silently transferred a page would be a permission change nobody
+asked for.
+
+<Note>
+  A hand-written payload is still attributed to the panel's *declared* producer
+  in the footer, because `producer:` is a name rather than a principal. If you
+  need to tell the two apart, the journal records who actually pushed.
+</Note>
+
+### The second seeded page shows the loop, not the snapshot
+
+Operations is filled and then it ages: nothing re-pushes it unless you run
+the script, so it goes stale exactly as a real page whose producer stopped
+would.
+
+The seed also creates **Watch**, and its two panels declare
+`producer: routine/page-watch`. That one word changes who may write them: a
+routine producer is not the page owner, and [producer
+authority](#producer-authority-is-separate-from-viewer-authority) admits only
+the declared producer, so the seeder *cannot* fill these panels the way it fills
+the others — a demo payload authored for them would come back a 403. They are
+filled by running their producer, which the seeder does once at the end of
+seeding.
+
+So the four seeded pages together show **every door a producer can push
+through** — a script on a host (Operations), an agent inside a crew container
+(From a container), a third-party system holding a token (From outside), and a
+routine through the dispatcher (Watch) — and Operations carries the sensor,
+action and publish halves on top of that. Re-running it is the shortest way to watch a panel
+refresh:
+
+```bash
+crewship routine run page-watch --inputs '{"note":"anything"}'
+```
+
+The seed creates no schedules, by design, so nothing re-runs it on its own —
+which is why those panels carry a six-hour SLA rather than the sixty seconds a
+monitored service would want. A one-minute SLA on a page nobody refreshes says
+"broken" when what happened is "nobody wired a schedule".
+
+`crewship seed --nuke` removes pages before crews, because a panel's owning crew
+carries `ON DELETE RESTRICT` — a workspace still holding pages cannot have its
+crews deleted.
+
+## Related
+
+- [Page commands](/cli/page) — the full CLI reference, including the producer
+  script pattern for `page set`.
+- [Automations](/guides/automations) — what a panel's `wake` gate becomes.
+- [Crew Journal](/guides/crew-journal) — where a page's history actually lives.
+- [Roles & Permissions](/security/rbac) — the workspace-role layer a page's
+  grants sit on top of.
+- [Operate Pages applications](/guides/pages-apps-operations) — installing the
+  compiler and runtime origin a custom application needs, backups and upgrades.
+
+
+### Writing a complete collector payload from a routine
+
+A `crewship` step with `action: page.write` can use a whole-object template for
+`args.data`, for example `data: "{{ steps.collect.output.services }}"`. The result
+must be a JSON object. Numbers, arrays and booleans inside that object retain
+their types; a missing reference, invalid JSON, `null`, array or scalar fails
+before the write. Normal authored data objects remain supported. This conversion
+is limited to the complete `page.write` data template; other verbs keep ordinary
+string interpolation. See `examples/pages-apps/custom-operations.routine.yaml`.
+
+
+## Custom applications
+
+A page can carry a **custom application**: a small React/TypeScript program,
+compiled offline on the server, that draws the page's panels its own way and
+dispatches the actions they declare. The panels, their producers and their
+grants are unchanged by it — the application is a different way of showing
+the same data, and withdrawing it leaves the panel page exactly as it was.
+It is optional and needs an operator to have installed the compiler and the
+runtime origin; see [Operate Pages applications](/guides/pages-apps-operations).
+
+The lifecycle has five steps, and writing and publishing are deliberately
+separate acts, usually by separate parties:
+
+1. **Draft.** An agent in the page's owning crew writes the source through
+   its `page_project` tool — or a person does the same by hand:
+   `crewship page project init` prints the starter, and
+   `crewship page project set <slug> --file …` saves it against the page.
+   Every save is a **revision**, checkpointed in Git; the live page does not
+   move.
+2. **Build.** The revision is compiled by the pinned compiler image; a build
+   is `running`, `ready`, `failed` or `interrupted`. A ready build of the
+   current draft is a **candidate** — the exact thing that would go live.
+3. **Review.** In the editor's **Content** section, the **Application** card
+   says whether a candidate is waiting. When one is, the card becomes the
+   review: what the candidate changes in the page's definition (derived by
+   the server, never the agent's own summary), the routines each `call`
+   action would run and whether their definitions moved, the source diff,
+   and the build. **Open preview** runs the candidate against the page's live
+   data in the isolated runtime. Panels owned by crews you are not in are
+   withheld from the comparison and the review says how many; if one of
+   them differs, publishing is blocked for you — ask an administrator or a
+   member of that crew.
+4. **Publish.** Ticking *I reviewed this candidate's code, definition changes
+   and behaviour* and pressing **Publish application** makes it live for
+   every reader and pins the page's definition to it. Only the page's owner
+   — the user, or a member of the owning crew — or a workspace ADMIN/OWNER
+   may publish; a `write` grant lets someone draft, build and review, never
+   ship code to other people's browsers. The publication is fenced on what
+   you were shown: if the page's definition or a routine changed between
+   the review and the click, the server refuses and the card says what
+   moved. Each publication is a numbered, immutable receipt.
+5. **Withdraw.** **History → Application publications → Withdraw
+   application** hides the application again and returns readers to the
+   panel page. Nothing is deleted: the receipts stay, the draft stays, and
+   publishing the identical candidate is how a withdrawal is undone.
+   **Publish this version** on an older receipt republishes it under a new
+   number — a rollback goes forward, never back.
+
+There is no *Reject*. A review that finds the candidate wrong is closed
+without publishing, and the disagreement goes to the agent in chat; the
+draft is retained. The same five steps are available from the CLI as
+`crewship page project build|review|check|publish|unpublish|rollback` — the
+[Page commands](/cli/page#custom-react-projects-experimental) reference has the
+flags and the fence values a scripted publication must send.
+
+## Shared company colors
+
+Workspace administrators can set custom Page colors under **Settings → General
+→ Pages appearance**. The React starter uses the workspace palette through
+`--crewship-page-accent`, `--crewship-page-background`, `--crewship-page-surface`,
+`--crewship-page-text`, `--crewship-page-muted` and `--crewship-page-border`.
+The SDK also exposes `usePageTheme()` and a derived contrasting button text token,
+`--crewship-page-on-accent`. These are optional design tokens: your Page retains
+its own components and layout.
+
+A palette update reaches open Pages without rebuilding their code. Older
+applications must first adopt the tokens and be built with the supporting SDK.
+Importing a Page inherits the destination workspace palette; it does not change
+that company's settings. Workspace color updates require OWNER/ADMIN and are
+audited. Custom animations should honor `prefers-reduced-motion`, as the seeded
+Operations Lab does.
+
+### Opening custom applications
+
+The page keeps a loading surface in the workspace background color until the
+runtime has received the first snapshot and had two rendering opportunities.
+The application then fades in over 300 ms. Normal data updates do not replay
+this transition, and reduced-motion preferences disable it. If initialization
+does not finish within 20 seconds in a visible tab, close and reopen the
+application to retry. This loading signal is not an application health check;
+a custom app remains responsible for its own asynchronous content and errors.

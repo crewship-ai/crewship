@@ -1,0 +1,1 @@
+- **Apps can run their own scripts on a separate runtime site.** Enable `artifact_interactive`, Projects and App data, and configure `CREWSHIP_PAGE_RUNTIME_ORIGIN`. The app uses the viewer’s permissions to read or update its data. Guests see a static preview. Interactive mode is off by default. Setting `CREWSHIP_ARTIFACT_INTERACTIVE_ENABLED=true` enables it across workspaces.

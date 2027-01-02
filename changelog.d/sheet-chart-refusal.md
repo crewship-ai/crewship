@@ -1,0 +1,1 @@
+- **A refused chart in a Sheet says what to send instead.** When an agent asks for a chart or a new sheet with parameters the Sheet engine does not take, the answer now names the parameter to put right, such as one rectangle with the names in its first column.

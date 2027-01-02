@@ -1,0 +1,1 @@
+- **Codex could report a blocked shell command as recovered without an exit code.** Crewship now requires a successful exit code from the retry. If the code is missing, `crewship inspect` shows an unknown outcome and the original block remains in effect.

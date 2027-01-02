@@ -1,0 +1,1 @@
+- ⚠️ **Behaviour change:** **`crewship logs` and the agent log API are for workspace owners and admins.** Other members read a run in its chat and its status in Activity.

@@ -1,0 +1,57 @@
+# CLI parity exemptions — read by `go run ./scripts/docs-inventory` (cliparity.go).
+#
+# One exemption per line: an optional HTTP method, a public API path, then
+# whitespace and the reason it has no dedicated command. A line with a method
+# (`PUT /api/v1/crews/{crewId}  reason`) exempts that one operation; a line
+# with only a path exempts every method on it. A line with no reason is a
+# parse error, and so is a method that is not an upper-case HTTP method.
+# Paths are matched by shape ({crewId} and {id} are the same segment), so
+# spell them as the OpenAPI document does. The tool prints a notice for every
+# line here whose operations have since gained a CLI caller or left the spec;
+# delete those lines.
+#
+# This gate tracks dedicated callers. Every public operation also has an
+# schema and a request command through its operation ID.
+
+# --- Browser flows, callbacks and compatibility aliases ------------------------------------------------------
+
+/api/health                                        unauthenticated liveness probe; `crewship doctor` reads /healthz
+GET /api/v1/auth/google/status                     retained legacy compatibility metadata, always enabled=false; current CLI and UI do not support Google sign-in and there is no CLI authentication action
+GET /api/v1/auth/invitations                        recipient listing command deferred. Recipients use /join to list invitations and `crewship workspace invite accept --id` to accept a known invitation
+/api/v1/oauth/callback                             provider redirect target; the browser lands here, `crewship oauth` only names it
+/api/v1/pages/runtime/bootstrap                    serves the page-runtime iframe HTML (#2472)
+/api/v1/client/{id}/open                           client without an account, authenticated by a personal link; `crewship page artifact clients` manages it
+/api/v1/client/{id}/close                          client without an account, authenticated by a personal link; `crewship page artifact clients` manages it
+/api/v1/client/{id}/app                            client without an account, authenticated by a personal link; `crewship page artifact clients` manages it
+/api/v1/client/{id}/data                           client without an account, authenticated by a personal link; `crewship page artifact clients` manages it
+/api/v1/client/{id}/files/{sha256}                 client without an account, authenticated by a personal link; `crewship page artifact clients` manages it
+/api/v1/client/{id}/forms/{form}                   client without an account, authenticated by a personal link; `crewship page artifact clients` manages it
+/api/v1/client/{id}/messages                       client without an account, authenticated by a personal link; `crewship page artifact clients` manages it
+/api/v1/client/links                               client without an account, authenticated by a personal link; `crewship page artifact clients` manages it
+/api/v1/public/pages/{token}                       anonymous share-link viewer, authenticated by the URL token
+/api/v1/public/pages/{token}/unlock                anonymous share-link viewer, password step
+/api/v1/waitpoint-tokens/{token}                   one-click approve/reject link sent by notifications; `crewship routine waitpoints` covers the authenticated path
+/api/v1/page-webhooks/{token}                      public dispatch route: the external sender drives it, `crewship page webhook` manages it
+/api/v1/webhooks/{token}                           public dispatch route: the external sender drives it, `crewship routine webhooks` manages it
+/api/v1/webhooks/{token}/github-pull-request       public dispatch route for GitHub's PR events (#2558); management is `crewship routine webhooks`
+/api/v1/webhooks/{crewId}/{agentId}/trigger        public dispatch route signed with the agent webhook secret; `crewship agent rotate-webhook-secret` manages it
+PUT /api/v1/crews/{crewId}                         alias of PATCH on the same handler; `crewship crew update` sends PATCH
+
+POST /api/v1/pages/{slug}/craft/import/{id}/initialize  browser publishes the converted document held by the server; craft import retrieves it and uses the ordinary initialize command path
+GET /api/v1/pages/{slug}/craft/document/action       the mounted Sheet editor checks its session's available actions and recovers receipts after disconnects
+POST /api/v1/pages/{slug}/craft/document/action      the mounted Sheet editor saves pending cells and freezes input before changing rows or columns under its live admission
+
+# --- Pre-existing gaps: authenticated routes with no command when this gate was
+# introduced (2026-09-15). Listed so the count can only go down; each needs a
+# command, and the line goes when it lands.
+/api/v1/templates                                  legacy alias of /workflow-templates over the same table; frontend still uses it (`crewship workflow` drives /workflow-templates)
+/api/v1/templates/{templateId}                     legacy alias of /workflow-templates over the same table; frontend still uses it (`crewship workflow` drives /workflow-templates)
+/api/v1/agents/{agentId}/chats/{chatId}/content-requests/{requestId}  the card in the chat; only the owner, signed in on the web, decides this; a token, which an agent may hold, is refused (403 content_needs_session)
+GET /api/v1/pages/{slug}/artifact/client-preview/files/{sha256}  pictures and files of that screen; `crewship page artifact files get` reads the files of the App
+PUT /api/v1/pages/{slug}/artifact/content-access  only the owner, signed in on the web, decides this; a token, which an agent may hold, is refused (403 content_needs_session)
+PUT /api/v1/pages/{slug}/artifact/public-link  only the owner, signed in on the web, decides this; a token, which an agent may hold, is refused (403 public_link_sign_in)
+GET /api/v1/pages/{slug}/artifact/proposals  what waits for the owner, for a screen in the web; a token, which an agent may hold, is refused (403 content_needs_session)
+GET /api/v1/pages/{slug}/artifact/proposals/{proposal}/photos/{sha256}  photos of that screen; a token is refused (403 content_needs_session)
+POST /api/v1/pages/{slug}/artifact/proposals/{proposal}  only the owner, signed in on the web, decides this; a token, which an agent may hold, is refused (403 content_needs_session)
+POST /api/v1/pages/{slug}/artifact/data/{collection}/{document}/photos/show  only the owner, signed in on the web, decides this; a token, which an agent may hold, is refused (403 content_needs_session)
+POST /api/v1/pages/{slug}/artifact/data/{collection}/show  only the owner, signed in on the web, decides this; a token, which an agent may hold, is refused (403 content_needs_session)

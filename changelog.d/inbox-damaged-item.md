@@ -1,0 +1,1 @@
+- **One damaged item no longer breaks the search, the filters and the counts of the Inbox.** An item whose details could not be read made them fail for everybody in the workspace.

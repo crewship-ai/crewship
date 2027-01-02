@@ -1,0 +1,1 @@
+- ⚠️ **Behaviour change:** **The text and history of agent memory are for owners, admins and managers.** Other members see that a note exists. Searching memory and previewing proposed memory rules need one of these roles too. The history of an agent's persona stays open to every member.

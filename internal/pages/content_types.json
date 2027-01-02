@@ -1,0 +1,338 @@
+[
+  {
+    "type_id": "panels",
+    "schema_version": 1,
+    "viewer": "panel-grid",
+    "editor": "page-spec",
+    "storage_adapter": "page-panels-v1",
+    "projection_adapter": "panel-data-v1",
+    "anchor_kinds": [
+      "tab",
+      "panel"
+    ],
+    "export_formats": [
+      "page-bundle"
+    ],
+    "execution_profile": "declarative-panels",
+    "authoring_skill": ""
+  },
+  {
+    "type_id": "application",
+    "schema_version": 1,
+    "viewer": "page-application",
+    "editor": "page-project",
+    "storage_adapter": "page-project-v1",
+    "projection_adapter": "page-publication-v1",
+    "anchor_kinds": [],
+    "export_formats": [],
+    "execution_profile": "react-vite-typescript/v1",
+    "authoring_skill": ""
+  },
+  {
+    "type_id": "html",
+    "schema_version": 1,
+    "viewer": "static-artifact",
+    "editor": "static-artifact",
+    "storage_adapter": "page-artifact-revisions-v1",
+    "projection_adapter": "static-html-v1",
+    "anchor_kinds": [
+      "document",
+      "viewport-point"
+    ],
+    "export_formats": [
+      "html.txt"
+    ],
+    "execution_profile": "static-html-v1",
+    "authoring_skill": "crewship-artifacts"
+  },
+  {
+    "type_id": "board",
+    "schema_version": 1,
+    "viewer": "page-board",
+    "editor": "page-board",
+    "storage_adapter": "page-boards-v1",
+    "projection_adapter": "excalidraw-scene-v1",
+    "anchor_kinds": [
+      "board",
+      "board-element"
+    ],
+    "export_formats": [
+      "board-draft.json"
+    ],
+    "execution_profile": "declarative-board",
+    "authoring_skill": "crewship-artifacts"
+  },
+  {
+    "type_id": "doc",
+    "schema_version": 1,
+    "viewer": "page-document",
+    "editor": "page-document",
+    "storage_adapter": "documents-yjs-v1",
+    "projection_adapter": "prosemirror-v1",
+    "anchor_kinds": [
+      "block",
+      "text-range"
+    ],
+    "export_formats": [
+      "markdown"
+    ],
+    "execution_profile": "managed-docs-v1",
+    "authoring_skill": "crewship-documents"
+  },
+  {
+    "type_id": "doc",
+    "schema_version": 2,
+    "viewer": "page-document",
+    "editor": "page-document",
+    "storage_adapter": "documents-yjs-v2",
+    "projection_adapter": "prosemirror-v2",
+    "anchor_kinds": [
+      "block",
+      "text-range"
+    ],
+    "export_formats": [
+      "markdown"
+    ],
+    "execution_profile": "managed-docs-v1",
+    "authoring_skill": "crewship-documents"
+  },
+  {
+    "type_id": "doc",
+    "schema_version": 3,
+    "viewer": "page-document",
+    "editor": "page-document",
+    "storage_adapter": "documents-yjs-v3",
+    "projection_adapter": "prosemirror-v3",
+    "anchor_kinds": [
+      "block",
+      "text-range"
+    ],
+    "export_formats": [
+      "markdown"
+    ],
+    "execution_profile": "managed-docs-v1",
+    "authoring_skill": "crewship-documents"
+  },
+  {
+    "type_id": "doc",
+    "schema_version": 4,
+    "viewer": "page-document",
+    "editor": "page-document",
+    "storage_adapter": "documents-yjs-v4",
+    "projection_adapter": "prosemirror-v4",
+    "anchor_kinds": [
+      "block",
+      "text-range"
+    ],
+    "export_formats": [
+      "markdown"
+    ],
+    "execution_profile": "managed-docs-v1",
+    "authoring_skill": "crewship-documents"
+  },
+  {
+    "type_id": "doc",
+    "schema_version": 5,
+    "viewer": "page-document",
+    "editor": "page-document",
+    "storage_adapter": "documents-yjs-v5",
+    "projection_adapter": "prosemirror-v5",
+    "anchor_kinds": [
+      "block",
+      "text-range"
+    ],
+    "export_formats": [
+      "markdown"
+    ],
+    "execution_profile": "managed-docs-v1",
+    "authoring_skill": "crewship-documents"
+  },
+  {
+    "type_id": "doc",
+    "schema_version": 6,
+    "viewer": "page-document",
+    "editor": "page-document",
+    "storage_adapter": "documents-yjs-v6",
+    "projection_adapter": "prosemirror-v6",
+    "anchor_kinds": [
+      "block",
+      "text-range"
+    ],
+    "export_formats": [
+      "markdown"
+    ],
+    "execution_profile": "managed-docs-v1",
+    "authoring_skill": "crewship-documents"
+  },
+  {
+    "type_id": "slides",
+    "schema_version": 1,
+    "viewer": "page-slides",
+    "editor": "page-slides",
+    "storage_adapter": "slides-canonical-v1",
+    "projection_adapter": "native-react-v1",
+    "anchor_kinds": [
+      "slide",
+      "element"
+    ],
+    "export_formats": [],
+    "execution_profile": "none",
+    "authoring_skill": ""
+  },
+  {
+    "type_id": "slides",
+    "schema_version": 2,
+    "viewer": "page-slides",
+    "editor": "page-slides",
+    "storage_adapter": "slides-canonical-v2",
+    "projection_adapter": "native-react-v2",
+    "anchor_kinds": [
+      "slide",
+      "element"
+    ],
+    "export_formats": [],
+    "execution_profile": "none",
+    "authoring_skill": ""
+  },
+  {
+    "type_id": "gridcraft-workbook",
+    "schema_version": 1,
+    "viewer": "unavailable",
+    "editor": "unavailable",
+    "storage_adapter": "gridcraft-revisions-v1",
+    "projection_adapter": "none",
+    "anchor_kinds": [
+      "cell"
+    ],
+    "export_formats": [],
+    "execution_profile": "headless-worker/v1",
+    "authoring_skill": ""
+  },
+  {
+    "type_id": "mooring-app",
+    "schema_version": 1,
+    "viewer": "mooring",
+    "editor": "mooring",
+    "storage_adapter": "mooring",
+    "projection_adapter": "mooring",
+    "anchor_kinds": [],
+    "export_formats": [],
+    "execution_profile": "host-json",
+    "authoring_skill": ""
+  },
+  {
+    "type_id": "artifact-project",
+    "schema_version": 1,
+    "viewer": "artifact-preview-frame",
+    "editor": "artifact-comment-queue",
+    "storage_adapter": "artifact-version-store-v1",
+    "projection_adapter": "artifact-project-html-v1",
+    "anchor_kinds": [
+      "element"
+    ],
+    "export_formats": [],
+    "execution_profile": "artifact-project-html-v1",
+    "authoring_skill": "crewship-artifacts",
+    "release": "1.1.0",
+    "contract_version": 1,
+    "content_locations": [
+      "version-store"
+    ],
+    "required_features": [
+      "artifact_projects"
+    ],
+    "mcp_tools": [
+      "artifact_create",
+      "artifact_versions",
+      "artifact_publish",
+      "artifact_restore",
+      "artifact_comments",
+      "artifact_reply"
+    ]
+  },
+  {
+    "type_id": "artifact-dashboard",
+    "schema_version": 1,
+    "viewer": "artifact-dashboard-preview",
+    "editor": "artifact-comment-queue",
+    "storage_adapter": "artifact-version-store-v1",
+    "projection_adapter": "inert-dashboard-v1",
+    "anchor_kinds": [
+      "element"
+    ],
+    "export_formats": [],
+    "execution_profile": "inert-dashboard-v1",
+    "authoring_skill": "crewship-artifacts",
+    "release": "1.1.0",
+    "contract_version": 1,
+    "content_locations": [
+      "version-store",
+      "data-store"
+    ],
+    "required_features": [
+      "artifact_projects",
+      "artifact_dashboard_data"
+    ],
+    "mcp_tools": [
+      "artifact_create",
+      "artifact_versions",
+      "artifact_publish",
+      "artifact_restore",
+      "artifact_comments",
+      "artifact_reply",
+      "artifact_data_batch",
+      "artifact_data_read",
+      "artifact_data_collections"
+    ]
+  },
+  {
+    "type_id": "artifact-slides",
+    "schema_version": 1,
+    "viewer": "artifact-slides-preview",
+    "editor": "artifact-comment-queue",
+    "storage_adapter": "artifact-version-store-v1",
+    "projection_adapter": "closed-slides-html-v1",
+    "anchor_kinds": [
+      "element"
+    ],
+    "export_formats": [
+      "pdf"
+    ],
+    "execution_profile": "closed-slides-html-v1",
+    "authoring_skill": "crewship-artifacts",
+    "release": "1.1.0",
+    "contract_version": 1,
+    "content_locations": [
+      "version-store"
+    ],
+    "required_features": [
+      "artifact_projects",
+      "artifact_slides"
+    ],
+    "mcp_tools": [
+      "artifact_create",
+      "artifact_versions",
+      "artifact_publish",
+      "artifact_restore",
+      "artifact_comments",
+      "artifact_reply",
+      "artifact_slides_read",
+      "artifact_export_pdf"
+    ]
+  },
+  {
+    "type_id": "design",
+    "schema_version": 1,
+    "viewer": "page-design",
+    "editor": "page-design",
+    "storage_adapter": "design-yjs-v1",
+    "projection_adapter": "design-scene-v1",
+    "anchor_kinds": [
+      "frame",
+      "element"
+    ],
+    "export_formats": [],
+    "execution_profile": "none",
+    "authoring_skill": "crewship-artifacts"
+  }
+]
