@@ -843,6 +843,73 @@ func (h *ProvisioningHandler) AttachPendingMessage(crewID string, msg chatbridge
 	}
 }
 
+// stopDeferredMessages stops userID's messages in the chat that the hub knows no
+// run of, because they wait for their turn. None of them starts an agent any
+// more; the bridge shows them as stopped. It reports whether there were any.
+func (h *ProvisioningHandler) stopDeferredMessages(userID, chatID string) bool {
+	found := false
+	h.mu.Lock()
+	for stop, msg := range h.resumeWaits {
+		if msg.UserID == userID && msg.ChatID == chatID && stop.Request() == nil {
+			found = true
+		}
+	}
+	h.mu.Unlock()
+	return found
+}
+
+// setResumeWait says whether a resumed message waits. It is unset only while the
+// hub has the run registered.
+func (h *ProvisioningHandler) setResumeWait(stop *ws.RunStop, msg chatbridge.PendingChatMessage, waits bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !waits {
+		delete(h.resumeWaits, stop)
+		return
+	}
+	if h.resumeWaits == nil {
+		h.resumeWaits = make(map[*ws.RunStop]chatbridge.PendingChatMessage)
+	}
+	h.resumeWaits[stop] = msg
+}
+
+// resumeRegisterRetries and resumeRegisterDelay bound the short wait for the
+// author's own run of the chat that is just returning.
+const (
+	resumeRegisterRetries = 50
+	resumeRegisterDelay   = 20 * time.Millisecond
+)
+
+// resumeAttempt hands a resumed message to the bridge as a run that its author
+// can stop, like a run of their socket. While another run of theirs is in the
+// chat it starts nothing and reports the chat as busy. ctx belongs to stop.
+func (h *ProvisioningHandler) resumeAttempt(ctx context.Context, stop *ws.RunStop, msg chatbridge.PendingChatMessage, emit func(ws.ChatEvent)) error {
+	err := errors.New("resumed message panicked") // unless the bridge returns
+	for try := 0; !ws.StopRequested(ctx); try++ {
+		if release, ok := h.wsHub.RegisterStoppableRun(msg.UserID, msg.ChatID, stop); ok {
+			h.setResumeWait(stop, msg, false)
+			defer func() {
+				if errors.Is(err, ws.ErrAgentBusy) {
+					h.setResumeWait(stop, msg, true) // before the hub forgets it
+					if ws.StopRequested(ctx) {
+						release(ws.ErrRunCancelled) // it did not run, and will not
+						return
+					}
+				}
+				release(err)
+			}()
+			break
+		}
+		if try == resumeRegisterRetries || !h.sleepBeforeResume(ctx, resumeRegisterDelay) && !ws.StopRequested(ctx) {
+			return ws.ErrAgentBusy
+		}
+	}
+	// One that was stopped while it waited is handed over as well: the bridge
+	// starts nothing and shows it as stopped.
+	err = h.chatResumer.HandleChatMessage(ctx, msg.UserID, msg.ChatID, msg.Content, emit, msg.Opts)
+	return err
+}
+
 // spawnResumeMessage runs resumeMessage on its own goroutine, registered with
 // beginBackgroundWork so a test's teardown can drain it rather than race it
 // (#1596) — a detached resumeMessage call outliving the request/test that
@@ -1111,8 +1178,12 @@ func (h *ProvisioningHandler) resumeMessage(msg chatbridge.PendingChatMessage, b
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), resumeMessageTimeout)
+	limited, cancel := context.WithTimeout(context.Background(), resumeMessageTimeout)
 	defer cancel()
+	ctx, stop := ws.NewRunStop(limited)
+	defer stop.End()
+	h.setResumeWait(stop, msg, true)
+	defer h.setResumeWait(stop, msg, false)
 
 	// A build completed and the message it carried is about to run. If the
 	// LAST completed build's resume ended right back here — HandleChatMessage
@@ -1145,7 +1216,7 @@ func (h *ProvisioningHandler) resumeMessage(msg chatbridge.PendingChatMessage, b
 		delay := deferredResumeBackoff(attempt - 1)
 		h.logger.Warn("deferred chat message deferred again by a completed build; backing off before the next resume",
 			"chat_id", msg.ChatID, "attempt", attempt, "delay", delay)
-		if !h.sleepBeforeResume(ctx, delay) {
+		if !h.sleepBeforeResume(ctx, delay) && !ws.StopRequested(ctx) {
 			h.clearDeferredResume(pendingMessageKey(msg))
 			return
 		}
@@ -1201,15 +1272,15 @@ func (h *ProvisioningHandler) resumeMessage(msg chatbridge.PendingChatMessage, b
 	// again in the seconds since this job finished, which re-enters the same
 	// defer-and-attach path and is handled identically to the first time.
 	msg.Opts.HumanResume = true
-	err := h.chatResumer.HandleChatMessage(ctx, msg.UserID, msg.ChatID, msg.Content, emit, msg.Opts)
+	err := h.resumeAttempt(ctx, stop, msg, emit)
 	// The turn is already saved, so a busy chat must not leave it unanswered:
 	// wait for the live run to end (bounded) and run it then. Nothing is saved
 	// twice (UserMessagePersisted).
 	for try := 0; errors.Is(err, ws.ErrAgentBusy) && !errors.Is(err, chatbridge.ErrAgentBusyElsewhere) && try < busyResumeRetries; try++ {
-		if h.shuttingDown() || !h.sleepBeforeResume(ctx, busyResumeDelay<<try) {
+		if h.shuttingDown() || !h.sleepBeforeResume(ctx, busyResumeDelay<<try) && !ws.StopRequested(ctx) {
 			break
 		}
-		err = h.chatResumer.HandleChatMessage(ctx, msg.UserID, msg.ChatID, msg.Content, emit, msg.Opts)
+		err = h.resumeAttempt(ctx, stop, msg, emit)
 	}
 	if err == nil || ws.StreamAlreadyEnded(err) {
 		h.clearDeferredResume(pendingMessageKey(msg))
@@ -1236,6 +1307,9 @@ func (h *ProvisioningHandler) resumeMessage(msg chatbridge.PendingChatMessage, b
 		return
 	}
 	switch {
+	case ws.EndedByStop(err) || ws.StopRequested(ctx) && !errors.Is(err, ws.ErrAgentBusy):
+		// As for every other run: a stop ends the stream without an error.
+		emit(ws.ChatEvent{Type: "done", Content: ""})
 	case errors.Is(err, chatbridge.ErrAgentBusyElsewhere):
 		// Since #2269 the run holding the agent's slot may be an assignment
 		// on an issue or a turn in another chat — not the user's own resend

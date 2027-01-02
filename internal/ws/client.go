@@ -601,6 +601,13 @@ func (c *Client) handleCancelMessage(msg ClientMessage) {
 		c.hub.logger.Info("cancelling run", "session_id", payload.ChatID, "user_id", c.userID)
 		cancel()
 	}
+	if !ok && !payload.OriginOnly && c.hub.deferredChatStopper != nil && c.hub.deferredChatStopper(c.userID, payload.ChatID) {
+		// A message that waited for its crew's build starts no run any more.
+		if payload.RequestID != "" {
+			c.sendCancelResult(payload.ChatID, payload.RequestID, true, "")
+		}
+		return
+	}
 	if !ok && !payload.OriginOnly && c.hub.detachedChatStopper != nil {
 		// No run of this process answers for the chat. A turn left behind by
 		// a server restart still holds it; stopping it is the user's way out.

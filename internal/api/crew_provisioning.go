@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/chatbridge"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
 	"github.com/crewship-ai/crewship/internal/diskusage"
 	"github.com/crewship-ai/crewship/internal/journal"
@@ -105,6 +106,9 @@ type ProvisioningHandler struct {
 	// identical path — persistence, cross-run exclusivity, error
 	// classification — as a live send.
 	chatResumer ws.ChatHandler
+	// resumeWaits holds the resumed messages that wait for their turn, which the
+	// hub knows nothing about, for a stop to find them. Guarded by mu.
+	resumeWaits map[*ws.RunStop]chatbridge.PendingChatMessage
 
 	// deferredResumes counts, per chat id, how many CONSECUTIVE completed
 	// builds resumed a deferred message only for HandleChatMessage to defer
@@ -212,6 +216,9 @@ func NewProvisioningHandler(
 		gcWake:             make(chan struct{}, 1),
 		bgCancel:           bgCancel,
 		journal:            noopEmitter{},
+	}
+	if wsHub != nil {
+		wsHub.SetDeferredChatStopper(h.stopDeferredMessages)
 	}
 	if docker != nil {
 		h.gcClient = docker // *client.Client implements orphanGCClient

@@ -268,6 +268,9 @@ type Hub struct {
 	// owns: one left behind by a server restart. It reports whether the turn
 	// is now stopped and settled.
 	detachedChatStopper func(ctx context.Context, userID, chatID string) (stopped bool, reason string)
+	// deferredChatStopper withdraws the person's messages of a chat that wait
+	// for something before their run starts. Set once at wiring.
+	deferredChatStopper func(userID, chatID string) (stopped bool)
 
 	// streams holds per-session replay buffers so an agent run's output can be
 	// resumed by a client that reconnects mid-generation. See session_stream.go.
@@ -1342,6 +1345,12 @@ func wsOriginAllowlisted(origin string) bool {
 // the hub accepts connections.
 func (h *Hub) SetDetachedChatStopper(f func(ctx context.Context, userID, chatID string) (stopped bool, reason string)) {
 	h.detachedChatStopper = f
+}
+
+// SetDeferredChatStopper is called once during router construction, before the
+// hub accepts connections.
+func (h *Hub) SetDeferredChatStopper(f func(userID, chatID string) (stopped bool)) {
+	h.deferredChatStopper = f
 }
 
 // SetStreamAuthenticator is called once during router construction, before the
