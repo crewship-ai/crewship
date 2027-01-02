@@ -26,6 +26,8 @@ def plan(req):
     if newest == 'KNOW': return 'KNOWN' if know[-1].replace(',', '') in json.dumps(msgs) else 'UNKNOWN', None
     shell = next((n for n in names if n in ('bash', 'shell')), None)
     if newest == 'BIG' and shell and len(done) < int(big[-1]): return ('y' * 99 + '\n') * 62915, (shell, {'command': 'echo part-%d' % len(done), 'description': 'count'})
+    steps = run[-1].split(' @@ ') if run else []  # several commands, one tool call after another
+    if shell and len(steps) > 1 and len(done) < len(steps): return None, (shell, {'command': steps[len(done)], 'description': 'step %d' % len(done), 'timeout': 900000})
     if done: return 'DONE:' + done[-1].strip()[-4000:], None
     if tools and run:
         name = next((n for n in names if n in ('bash', 'shell')), None)
