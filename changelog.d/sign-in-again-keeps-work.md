@@ -1,0 +1,1 @@
+- **Signing in again in the same browser no longer takes permissions from your agents.** An agent working overnight can still save its work after your session runs out and you sign in the next morning. Signing out of the new session, a new password or another person signing in still takes them.

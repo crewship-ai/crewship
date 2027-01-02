@@ -17,6 +17,8 @@ func TestChannelRequestEndsWithItsOwnSignIn(t *testing.T) {
 	}{
 		"its browser signs out":     {"session", `UPDATE user_sessions SET revoked_at='2027-01-01' WHERE id='mine'`, true},
 		"another browser signs out": {"session", `UPDATE user_sessions SET revoked_at='2027-01-01' WHERE id='other'`, false},
+		"signs in again in it":      {"session", `UPDATE user_sessions SET revoked_at='2027-01-01',revoked_reason='new_sign_in',replaced_by='other' WHERE id='mine'`, false},
+		"someone else in it":        {"session", `UPDATE user_sessions SET revoked_at='2027-01-01',revoked_reason='new_sign_in' WHERE id='mine'`, true},
 		"its token is revoked":      {"cli_token", `UPDATE cli_tokens SET revoked_at='2027-01-01' WHERE id='mine'`, true},
 		"another token is revoked":  {"cli_token", `UPDATE cli_tokens SET revoked_at='2027-01-01' WHERE id='other'`, false},
 		// Stored before that was recorded: any sign-out since then ends it.

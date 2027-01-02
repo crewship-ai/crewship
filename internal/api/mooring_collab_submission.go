@@ -401,6 +401,10 @@ func collaborationHumanCapturedFenceChanged(ctx context.Context, tx *sql.Tx, key
 		return false, errCollaborationSubmission
 	}
 	stands, err := chataudience.SourceStands(ctx, tx, admission.source)
+	if err == nil && stands && admission.source.Kind == AuthKindSession {
+		// Only work already handed to an agent outlives a new sign-in.
+		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM user_sessions WHERE id=? AND user_id=? AND revoked_at IS NULL)`, admission.source.ID, admission.source.UserID).Scan(&stands)
+	}
 	if err != nil {
 		return false, err
 	}
