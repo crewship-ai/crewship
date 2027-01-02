@@ -200,6 +200,16 @@ func (h *MissionHandler) Update(w http.ResponseWriter, r *http.Request) {
 			internalError(w, r, h.logger, "update mission status", err)
 			return
 		}
+		// The history is where an agent's start looks for a person's stop.
+		if user := UserFromContext(r.Context()); user != nil {
+			if _, err = persistIssueActivityTx(r.Context(), tx, issueEvent{
+				MissionID: missionID, ActorType: "user", ActorID: user.ID, Action: actionStatusChanged,
+				Details: currentStatus + " → " + newStatus, From: currentStatus, To: newStatus,
+			}); err != nil {
+				internalError(w, r, h.logger, "record mission status", err)
+				return
+			}
+		}
 		if endsIssueWork(newStatus) {
 			if stopped, err = stopIssueWorkTx(r.Context(), tx, missionID, issueWorkCaller{}, now); err != nil {
 				internalError(w, r, h.logger, "stop the work of a cancelled mission", err)
