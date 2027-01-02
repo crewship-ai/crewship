@@ -259,8 +259,8 @@ func waitRecorded(t *testing.T, r *recordingResumer, n int) {
 
 func resumeOneSaved(t *testing.T, r *recordingResumer, h *ProvisioningHandler, buildErr error) {
 	t.Helper()
-	h.resumeOne(chatbridge.PendingChatMessage{UserID: "user-1", ChatID: "chat-1", Content: "hi",
-		Opts: ws.ChatMessageOption{OriginalTriggerMessageID: "t1", UserMessagePersisted: true}}, buildErr)
+	h.resumeOne(h.wait(chatbridge.PendingChatMessage{UserID: "user-1", ChatID: "chat-1", Content: "hi",
+		Opts: ws.ChatMessageOption{OriginalTriggerMessageID: "t1", UserMessagePersisted: true}})[0], buildErr)
 }
 
 // The build error stored in the shared transcript carries no credentials, no
