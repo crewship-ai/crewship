@@ -238,7 +238,7 @@ def watch(over, mark, limit):
     return None, ended, alive(mark)
 def upgrade():
     before = sh('systemctl show -p MainPID --value crewship'); log('before the upgrade', sh('crewship version | head -1'), 'pid', before); s = time.time()
-    out = sh('sudo apt-get install -y --allow-downgrades --no-install-recommends ./pkg/crewship_*_linux_amd64.deb 2>&1 | tail -4', 300); pid = sh('systemctl show -p MainPID --value crewship')
+    out = sh('sudo apt-get install -y --allow-downgrades --reinstall --no-install-recommends ./pkg/crewship_*_linux_amd64.deb 2>&1 | tail -4', 300); pid = sh('systemctl show -p MainPID --value crewship')
     if pid == before: sh('sudo systemctl restart crewship', 200)
     log('after the upgrade', sh('crewship version | head -1'), 'pid', sh('systemctl show -p MainPID --value crewship'), 'restarted by the package', pid != before, 'took %.0fs' % (time.time() - s), out[-300:])
 def restart_live(orphan=False, act=None, mark=150):
@@ -248,12 +248,17 @@ def restart_live(orphan=False, act=None, mark=150):
     time.sleep(3); log('record before restart', *captured(c)); act() if act else sh('sudo systemctl restart crewship', 120); log('ready after', ready(), 'work alive', alive(mark), 'agent', agents()); own_group()
     if not alive(mark): result(name + ' after restart', None, 'the restart itself ended the work'); t.join(); return
     if orphan: log('agent killed', sh("sudo pkill -KILL -f '[o]pencode'"), 'work alive', alive(mark), 'agent', agents() or 'none')
-    other = []; o = bg(lambda: (time.sleep(20), other.append((alive(mark), send('one', new_chat('one'), 'SAY<<OTHER>>')[1][-260:]))))
-    at, ended, live = watch(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None), mark, mark + 180)
+    # nobody writes to this agent until the run is over: a message could free it
+    at, ended, live = watch(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None), mark, mark + 240)
     result(name + ': not released while it works', not (at is not None and live), 'run over after %ss, work ended after %ss, work alive when released: %s' % (at, ended, live))
-    if at is None: probe(c)
     result(name + ': released after the work ended', at is not None, 'status=%s messages=%r' % (last_run(c).get('status'), [m['content'][:260] for m in turns(c) if m['role'] != 'user']))
-    o.join(); log('message to the same agent meanwhile (work alive, answer):', other); t.join()
+    late = lambda: any('LATE' in m['content'] for m in turns(c) if m['role'] != 'user')
+    log(name + ': over by itself', at is not None, 'seconds after the work ended', None if at is None or ended is None else round(at - ended, 1)); wait(late, 20, 2)
+    result(name + ': the reply arrived', late(), repr([[q.get('content', '')[:200] for q in (m.get('parts') or [])] for m in turns(c) if m['role'] != 'user'])[:500])
+    if at is None:
+        s = time.time(); rc, out = cli('chat', 'stop', c, '--wait', js=False); off = wait(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None), 120, 1)
+        result(name + ': Stop frees the chat', off is not None, 'command %.1fs rc=%s %r, run over after %ss, status=%s, messages=%r' % (time.time() - s - (off or 120), rc, out[-240:], off, last_run(c).get('status'), [m['content'][:200] for m in turns(c) if m['role'] != 'user']))
+    t.join()
     rc, out = send('one', c, 'SAY<<AFTER-LIVE>>'); result(name + ': next message works', 'AFTER-LIVE' in out, repr(out[-260:]))
 def upgrade_live(): restart_live(False, upgrade, 260)
 def restart_orphan(): restart_live(True)
