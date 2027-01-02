@@ -258,7 +258,7 @@ def restart_live(orphan=False, act=None, mark=150):
     c = new_chat('one'); t = bg(lambda: send('one', c, 'RUN<<sleep %d; echo LATE>>' % mark))
     if wait(lambda: alive(mark), 60) is None: result(name + ' after restart', False, 'work never started'); t.join(); return
     time.sleep(3); log('record before restart', *captured(c)); helpers('before the restart'); processes('before', mark); act() if act else sh('sudo systemctl restart crewship', 120); log('ready after', ready(), 'work alive', alive(mark), 'run', last_run(c).get('status')); processes('after', mark); helpers('after the restart'); own_group()
-    if not alive(mark): result(name + ' after restart', None, 'the restart itself ended the work'); t.join(); return
+    if not alive(mark): result(name + ' after restart', None, 'the restart itself ended the work')
     if orphan: log('agent killed', sh("sudo pkill -KILL -f '[o]pencode'"), 'work alive', alive(mark), 'agent', agents() or 'none')
     # nobody writes to this agent until the run is over: a message could free it
     at, ended, live = watch(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None), mark, mark + 240)
