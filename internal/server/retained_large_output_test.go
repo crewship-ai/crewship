@@ -65,14 +65,16 @@ func TestRetainedLargeOutputReachesTheJournalOnce(t *testing.T) {
 	passes := 0
 	for more := true; more; passes++ {
 		require.Less(t, passes, 20)
-		before, err := os.ReadFile(ack)
+		before, ackErr := os.ReadFile(ack) // absent before the first batch
 		raw, stateErr := c.s.state.Get(t.Context(), "agent_runs", c.run.ID)
 		require.NoError(t, stateErr)
 		var run orchestrator.RunState
 		require.NoError(t, json.Unmarshal(raw, &run))
+		var err error
 		more, err = c.s.projectRetainedRun(t.Context(), run, 0)
 		require.NoError(t, err)
 		if passes == 3 {
+			require.NoError(t, ackErr)
 			require.NoError(t, os.WriteFile(ack, before, 0600))
 		}
 		if passes == 1 {

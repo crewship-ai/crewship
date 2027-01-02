@@ -151,7 +151,7 @@ describe("useChatQueue", () => {
 
   it("does not say a message is gone when the queue could not be read", () => {
     const { hook, sent } = setup()
-    act(() => { hook.result.current.surface.removeForEdit("cq_1", vi.fn()) })
+    act(() => { hook.result.current.surface.removeForEdit("cq_1", "text", vi.fn()) })
     const ack = { ...JSON.parse(sent[0].payload as string), action: "queue_remove", ok: false }
     act(() => { hook.result.current.handleFrame({ type: "queue_action_result", payload: { ...ack, error: "unavailable" } }, "c1") })
     expect(toast.warning).toHaveBeenLastCalledWith("The queue could not be read, so nothing was changed. Your message may still be waiting.")

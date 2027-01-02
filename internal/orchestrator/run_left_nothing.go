@@ -111,6 +111,11 @@ done
 	return o.lookFindsNothing(ctx, run.ContainerID, since+LeftProcessProbe(run.ID, "/proc"))
 }
 
+// RunLeftNothing is runLeftNothing for a run that an earlier server had started.
+func (o *Orchestrator) RunLeftNothing(ctx context.Context, run RunState) bool {
+	return o.runLeftNothing(ctx, run)
+}
+
 // lookFindsNothing repeats the look until it finds nothing or ctx ends.
 func (o *Orchestrator) lookFindsNothing(ctx context.Context, containerID, look string) bool {
 	for {

@@ -279,7 +279,7 @@ describe("who may answer an agent", () => {
   afterEach(() => { member.role = "MEMBER"; cleanup() })
   it.each([["MEMBER", true], ["VIEWER", false]])("a %s sees Answer: %s", (role, shown) => {
     member.role = role
-    render(<KindActions item={card()} onAct={vi.fn()} onRefresh={vi.fn()} />)
+    render(<KindActions item={card()} onResolve={vi.fn()} onAct={vi.fn()} onRefresh={vi.fn()} disabled={false} />)
     expect(screen.queryByRole("button", { name: "Answer" }) !== null).toBe(shown)
     expect(screen.queryByRole("button", { name: "Dismiss" })).not.toBeNull()
   })

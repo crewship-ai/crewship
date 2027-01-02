@@ -221,7 +221,7 @@ func scopeForRoute(pattern string) string {
 		return "workspace:admin"
 	case "admin", "integrations", "connectors", "recipes", "templates",
 		"projects", "milestones", "labels", "relations", "feature-flags",
-		"instance", "issues", "journal", "checkpoints", "missions",
+		"instance", "issues", "assignments", "journal", "checkpoints", "missions",
 		"approvals", "inbox", "hooks", "consolidate", "eval", "mcp-registry",
 		"oauth", "escalations", "cache", "recurring-issues", "triage",
 		"triage-rules", "workflow-templates", "saved-views", "memory",

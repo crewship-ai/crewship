@@ -111,6 +111,50 @@ func TestRecoveryChecksPersistedRuntimeLiveness(t *testing.T) {
 	}
 }
 
+// The CLI of an agent may end with the server while a command it had started
+// works on in a session of its own. The run is over when that has ended too.
+func TestRecoveryWaitsForTheCommandOfAnEndedAgent(t *testing.T) {
+	for _, stop := range []bool{false, true} {
+		t.Run(map[bool]string{false: "restart", true: "a person had stopped it"}[stop], func(t *testing.T) {
+			s := newTestServerWithDeps(t)
+			c := &recoveredProbeContainer{mockContainer: &mockContainer{}, answer: "ABSENT", left: "LEFT"}
+			s.container = c
+			s.orchestrator = orchestrator.New(c, s.state, s.logger)
+			mustExec(t, s.db, `INSERT INTO workspaces(id,name,slug) VALUES('rw','Recovery','rw')`)
+			mustExec(t, s.db, `INSERT INTO agents(id,workspace_id,name,slug,status) VALUES('a','rw','Agent','a','RUNNING')`)
+			seedRecoveryTrace(t, s, "recovered-run", "a")
+			run := orchestrator.RunState{ID: "recovered-run", AgentID: "a", AgentSlug: "a", ContainerID: "runtime", Status: "running"}
+			if stop {
+				run.StopRequest = &orchestrator.RunStopRequest{Origin: "user"}
+			}
+			raw, err := json.Marshal(run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.state.Set(t.Context(), "agent_runs", run.ID, raw); err != nil {
+				t.Fatal(err)
+			}
+			if stop { // it needs only the end of the agent and says what may go on
+				if !s.recoveredRuntimeAbsent(t.Context(), run) {
+					t.Fatal("the stop waits for the command")
+				}
+				return
+			}
+			s.recoverOrphanedRuns(t.Context())
+			for _, left := range []string{"LEFT", "UNKNOWN", "NOTHING"} {
+				c.left = left
+				s.reconcileRecoveredRuntimes(t.Context())
+				if err := s.flushRecoveredStops(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if n := recoveryTerminalCount(t, s, run.ID); (n == 1) != (left == "NOTHING") {
+					t.Fatalf("%s: %d ends", left, n)
+				}
+			}
+		})
+	}
+}
+
 func TestRecoveryRetainsCompletedResultBeforeOutputReplay(t *testing.T) {
 	s := newTestServerWithDeps(t)
 	c := &recoveredProbeContainer{mockContainer: &mockContainer{}, answer: `{"version":1,"sequence":3,"complete":true,"result":{"exit_code":7,"reason":"exited"}}`}
