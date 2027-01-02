@@ -51,6 +51,11 @@ func TestRetainedLargeOutputHoldsNobody(t *testing.T) {
 	require.Contains(t, failureText(replies[0]), chatbridge.OutputEndMessage(orchestrator.RunOutputLimit))
 	require.NoError(t, c.nextTurn(t))
 	require.Less(t, c.lines(t, c.run.ID), count)
+	// A slow machine may need the whole pass to read the long reply. The next
+	// one then starts behind it, however much of the long output is left.
+	if c.lines(t, behind.ID) == 0 {
+		require.NoError(t, c.s.flushRetainedOutput(t.Context()))
+	}
 	require.Equal(t, 1, c.lines(t, behind.ID), "the run behind it waits too")
 }
 

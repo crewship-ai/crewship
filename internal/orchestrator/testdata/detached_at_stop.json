@@ -1,0 +1,17 @@
+{
+  "about": "What a stop does with a detached process, on the protected path (the sidecar's helper) and on the older one (a script). env uses OWN for the HOME of the stopped run.",
+  "cases": [
+    {"name": "a server the run left behind", "env": ["HOME=OWN"], "ended": true, "older_ends": true, "confirmed": true},
+    {"name": "another run's", "env": ["HOME=/crew/runs/bob/run_b2"], "confirmed": true},
+    {"name": "one of an earlier run of the same agent", "env": ["HOME=/crew/runs/eva/run_a0"], "confirmed": true},
+    {"name": "a service from before the run", "env": ["HOME=/home/service"], "before": true, "confirmed": true},
+    {"name": "one from before the agent with the HOME of the run", "env": ["HOME=OWN"], "before": true, "confirmed": true},
+    {"name": "the shared terminal server", "env": ["HOME=OWN"], "program": "tmux: server"},
+    {"name": "a session of the shared terminal server", "env": ["HOME=OWN", "TMUX=/tmp/tmux-1001/default,7,0"]},
+    {"name": "one that says nothing", "env": ["A=1"]},
+    {"name": "one without any environment", "env": []},
+    {"name": "one with a folder of the run as HOME", "env": ["HOME=OWN/app"]},
+    {"name": "another run's that mentions this one", "env": ["HOME=/crew/runs/bob/run_b2", "PARENT=OWN"]},
+    {"name": "one with two HOMEs", "env": ["HOME=OWN", "HOME=/crew/runs/bob/run_b2"], "older_ends": true}
+  ]
+}
