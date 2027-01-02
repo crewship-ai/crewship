@@ -214,7 +214,7 @@ func (a *PartAccumulator) closeRun() {
 
 // settle gives the open part the text collected for it.
 func (a *PartAccumulator) settle() {
-	if a.open >= 0 {
+	if a.openType != "" {
 		a.parts[a.open].Content = a.text.String()
 	}
 }

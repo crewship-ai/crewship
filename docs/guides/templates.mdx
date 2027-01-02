@@ -191,18 +191,17 @@ field, so the lead expresses the dependency graph directly via each task's
 curl -s http://localhost:9119/mission/templates
 
 # Create a mission shaped like the dev-test-loop template
-curl -s -X POST http://localhost:9119/mission/create \
-  -H "Content-Type: application/json" \
-  -d '{
-    "title": "Implement auth module",
-    "tasks": [
-      {"title": "Write auth handlers", "assigned_to": "sam", "max_iterations": 3},
-      {"title": "Test auth flow", "assigned_to": "casey", "depends_on": ["Write auth handlers"], "max_iterations": 3}
-    ]
-  }' \
-  -K /dev/fd/3 3<<AUTH
-header = "Authorization: Bearer $CREWSHIP_AGENT_TOKEN"
-AUTH
+printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
+  curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/mission/create \
+  -H "Content-Type: application/json" --data-binary @/dev/fd/9 9<<'CREWSHIP_BODY'
+{
+  "title": "Implement auth module",
+  "tasks": [
+    {"title": "Write auth handlers", "assigned_to": "sam", "max_iterations": 3},
+    {"title": "Test auth flow", "assigned_to": "casey", "depends_on": ["Write auth handlers"], "max_iterations": 3}
+  ]
+}
+CREWSHIP_BODY
 ```
 
 <Note>

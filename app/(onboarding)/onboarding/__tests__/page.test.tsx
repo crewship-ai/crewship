@@ -129,7 +129,10 @@ it("bounds a stalled runtime check on resume and rechecks without writing", asyn
 it.each([false, true])("blocks absent runtime (Docker available=%s) until re-check", async (available) => {
   mocks.server.mockImplementation(async (path: string) => reply(path.endsWith("/runtime") ? { available, in_use: false } : {}))
   await open(2); token(); expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled()
-  expect(screen.getByTestId("onboarding-runtime-blocker")).toHaveTextContent(available ? "Restart the server" : "Install or start Docker")
+  expect(screen.getByTestId("onboarding-runtime-blocker")).toHaveTextContent(available
+    ? "it was started without a container runtime. Start it again without --no-docker, then check again."
+    : "Docker isn't reachable, so agents can't start. Install or start Docker, start Crewship again without --no-docker, then check again.")
+  expect(screen.getByTestId("onboarding-runtime-blocker")).not.toHaveTextContent("Check your connection")
   mocks.server.mockResolvedValue(reply({ available: true, in_use: true })); click("Check again")
   await waitFor(() => expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled())
 })

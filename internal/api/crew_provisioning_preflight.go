@@ -154,18 +154,63 @@ func (c buildStorageCheck) imageStorageDiagnostic(err error) error {
 }
 
 // buildFailureAdvice closes the chat message for a failed build with what the
-// user can do about it. A build refused for lack of disk space is not a
-// configuration mistake, and neither is one that ran out of space part-way
-// (the kernel's ENOSPC text, as the daemon and BuildKit relay it). The error
-// may have been rebuilt from a job's stored text, so texts are matched too.
+// user can do about it. Only a build that failed on its configuration asks to
+// fix the configuration. The error may have been rebuilt from a job's stored
+// text, so texts are matched too.
 func buildFailureAdvice(err error) string {
-	if err != nil && (setupfail.From(err).Kind == setupfail.Disk || errors.Is(err, ErrBuildStorage) ||
-		strings.Contains(err.Error(), ErrBuildStorage.Error()) ||
-		strings.Contains(strings.ToLower(err.Error()), "no space left on device")) {
-		return "Free up disk space on the server and send your message again."
+	const again = " Then send your message again."
+	if err == nil {
+		return "Send your message again."
 	}
-	return "Fix the devcontainer configuration and send your message again."
+	if errors.Is(err, ErrBuildStorage) || strings.Contains(err.Error(), ErrBuildStorage.Error()) ||
+		strings.Contains(strings.ToLower(err.Error()), "no space left on device") {
+		return buildStorageAdvice
+	}
+	if setupfail.IsFixed(err) {
+		return "Send your message again."
+	}
+	failed := setupfail.From(err)
+	kind := failed.Kind
+	if kind == setupfail.Unknown {
+		kind = setupfail.StoredKind(err.Error())
+	}
+	switch kind {
+	case setupfail.Disk:
+		return buildStorageAdvice
+	case setupfail.Network, setupfail.Checksum, setupfail.Unverified:
+		return "Check that the server can reach the internet and the image registry." + again
+	case setupfail.Timeout:
+		return "Check the server's internet connection and that its container runtime is not overloaded." + again
+	case setupfail.Denied:
+		if failed.Number > 0 {
+			// A command of the crew's own setup was denied something.
+			return buildConfigAdvice
+		}
+		return "Check that the server may use its container runtime and has access to the image registry." + again
+	case setupfail.Engine, setupfail.Builder, setupfail.NoOutput:
+		return "Check that Docker, or the container runtime this server uses, is running and reachable." + again
+	case setupfail.Memory:
+		return "Give the build more memory, or let it install less." + again
+	case setupfail.Platform:
+		return "The server needs Linux on amd64 or arm64 to run this crew."
+	case setupfail.NoImage:
+		return "Rebuild the environment without cache." + again
+	case setupfail.Stopped, setupfail.Internal, setupfail.Unread:
+		return "Send your message again."
+	case setupfail.Unknown:
+		return "Check the devcontainer configuration, and that the server can download images." + again
+	case setupfail.Config, setupfail.Privileged, setupfail.LoaderEnv, setupfail.Feature, setupfail.UnsafePath,
+		setupfail.NotFound, setupfail.Version, setupfail.NoCLI, setupfail.CLICheck, setupfail.CLIPin:
+		return buildConfigAdvice
+	}
+	// A kind without an advice of its own must not blame the configuration.
+	return "Send your message again. If it fails again, ask an administrator to check the server."
 }
+
+const (
+	buildStorageAdvice = "Free up disk space on the server and send your message again."
+	buildConfigAdvice  = "Fix the devcontainer configuration and send your message again."
+)
 
 func gib(n uint64) string {
 	return strconv.FormatFloat(float64(n)/float64(uint64(1)<<30), 'f', 1, 64) + " GiB"

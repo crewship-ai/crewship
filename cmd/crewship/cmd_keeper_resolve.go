@@ -16,15 +16,17 @@ var (
 )
 
 type keeperResolveResult struct {
-	RequestID string `json:"request_id" yaml:"request_id"`
-	Decision  string `json:"decision" yaml:"decision"`
-	Reason    string `json:"reason" yaml:"reason"`
-	DecidedAt string `json:"decided_at" yaml:"decided_at"`
+	RequestID   string `json:"request_id" yaml:"request_id"`
+	RequestType string `json:"request_type,omitempty" yaml:"request_type,omitempty"`
+	Decision    string `json:"decision" yaml:"decision"`
+	Reason      string `json:"reason" yaml:"reason"`
+	DecidedAt   string `json:"decided_at" yaml:"decided_at"`
+	Notice      string `json:"notice,omitempty" yaml:"notice,omitempty"`
 }
 
 var keeperResolveCmd = &cobra.Command{
 	Use:   "resolve <request-id> --decision allow|deny [--reason <text>]",
-	Short: "Rule on an escalated credential request (requires OWNER or ADMIN)",
+	Short: "Rule on an escalated credential or command request (requires OWNER or ADMIN)",
 	Long: `Answer an escalation: the judge asked for a person, and this is the person.
 
 An L4 credential is never granted by the model alone, and L3 can be put behind a
@@ -39,6 +41,10 @@ approving your own agent's production request is the case four-eyes exists for,
 and the attempt is recorded.
 
 Find the waiting ones with 'crewship inbox list'.
+
+For a request to run a command, the command is not shown, because it may quote a
+private chat. Ask the person who works with this agent what it runs before you
+approve.
 
 --adjudicator names an AI model that made the judgement instead of you. Use it
 when you are applying a model's verdicts at scale to give 'keeper eval' labels:
@@ -83,6 +89,9 @@ Examples:
 			cli.PrintSuccess(fmt.Sprintf("Resolved as %s%s%s.", colour, out.Decision, cli.Reset))
 			if out.Reason != "" {
 				fmt.Printf("  %s\n", out.Reason)
+			}
+			if out.Notice != "" {
+				fmt.Printf("  %s\n", out.Notice)
 			}
 		})
 	},

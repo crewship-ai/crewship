@@ -300,7 +300,15 @@ func (s *Server) handleAgentLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	entries, err := s.logReader.ReadAgentLogs(crewID, agentID, offset, limit)
+	// An offset counts from the beginning of the log, so a caller that sends
+	// one pages forward from there. Without it the newest entries are returned.
+	var entries []logcollector.LogEntry
+	var err error
+	if r.URL.Query().Has("offset") {
+		entries, err = s.logReader.ReadAgentLogs(crewID, agentID, offset, limit)
+	} else {
+		entries, err = s.logReader.ReadAgentLogsTail(crewID, agentID, limit)
+	}
 	if err != nil {
 		writeEmptyOK(w, s.logger, "read agent logs failed", err,
 			map[string]interface{}{"agent_id": agentID, "logs": []interface{}{}},

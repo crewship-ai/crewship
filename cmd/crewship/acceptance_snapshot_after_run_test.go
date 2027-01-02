@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"os"
@@ -109,44 +108,26 @@ func snapshotAfterRun(t *testing.T, binary string, named bool) {
 		}
 	}
 
-	free, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := free.Addr().(*net.TCPAddr).Port
-	_ = free.Close()
-	base := fmt.Sprintf("http://127.0.0.1:%d", port)
 	serve := func(use func(owner *upgradePerson, workspace string)) {
 		t.Helper()
 		var log bytes.Buffer
-		server := exec.CommandContext(t.Context(), binary, "start", "--no-docker", "--data-dir", data)
-		server.Dir, server.Stdout, server.Stderr = root, &log, &log
-		server.Env = append(append([]string{}, env...), "CREWSHIP_HOME="+data, "CREWSHIP_HOST=127.0.0.1", fmt.Sprintf("CREWSHIP_PORT=%d", port), "CREWSHIP_ENV=dev", "CREWSHIP_SKIP_SIDECAR=1")
-		if err := server.Start(); err != nil {
-			t.Fatal(err)
-		}
 		defer func() {
-			_ = server.Process.Signal(os.Interrupt)
-			kill := time.AfterFunc(60*time.Second, func() { _ = server.Process.Kill() })
-			_ = server.Wait()
-			if !kill.Stop() {
-				t.Error("the server did not stop")
-			}
 			if t.Failed() {
 				t.Logf("server log:\n%s", log.Bytes()[max(0, log.Len()-4000):])
 			}
 		}()
-		for deadline := time.Now().Add(90 * time.Second); ; time.Sleep(200 * time.Millisecond) {
-			if resp, err := http.Get(base + "/healthz"); err == nil {
-				resp.Body.Close()
-				if resp.StatusCode == http.StatusOK {
-					break
-				}
+		server := startOwnServer(t, func(port int) *exec.Cmd {
+			cmd := exec.CommandContext(t.Context(), binary, "start", "--no-docker", "--data-dir", data)
+			cmd.Dir, cmd.Stdout, cmd.Stderr = root, &log, &log
+			cmd.Env = append(append([]string{}, env...), "CREWSHIP_HOME="+data, "CREWSHIP_HOST=127.0.0.1", fmt.Sprintf("CREWSHIP_PORT=%d", port), "CREWSHIP_ENV=dev", "CREWSHIP_SKIP_SIDECAR=1")
+			return cmd
+		})
+		base := server.base
+		defer func() {
+			if !server.stop(os.Interrupt, 60*time.Second) {
+				t.Error("the server did not stop")
 			}
-			if time.Now().After(deadline) {
-				t.Fatal("the server did not start")
-			}
-		}
+		}()
 		jar, _ := cookiejar.New(nil)
 		owner := &upgradePerson{t: t, name: "owner", base: base, client: &http.Client{Jar: jar, Timeout: 60 * time.Second}}
 		owner.signIn("demo@crewship.ai", "password123")

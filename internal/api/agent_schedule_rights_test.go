@@ -76,13 +76,18 @@ func (r *agentScheduleRig) agentPlans(t *testing.T, body string) *httptest.Respo
 // personEdits is an administrator's PATCH of a schedule.
 func (r *agentScheduleRig) personEdits(t *testing.T, id, body string) {
 	t.Helper()
+	if code, answer := r.personTries(t, id, body); code != http.StatusOK {
+		t.Errorf("person's edit: %d %s", code, answer)
+	}
+}
+
+func (r *agentScheduleRig) personTries(t *testing.T, id, body string) (int, string) {
+	t.Helper()
 	req := withWorkspaceUser(httptest.NewRequest(http.MethodPatch, "/", strings.NewReader(body)), r.user, r.ws, "OWNER")
 	req.SetPathValue("scheduleId", id)
 	rr := httptest.NewRecorder()
 	r.h.UpdateSchedule(rr, req)
-	if rr.Code != http.StatusOK {
-		t.Errorf("person's edit: %d %s", rr.Code, rr.Body)
-	}
+	return rr.Code, rr.Body.String()
 }
 
 func (r *agentScheduleRig) personPlans(t *testing.T, enabled bool) string {
@@ -174,7 +179,8 @@ func TestAnAgentChangesItsOwnSchedule(t *testing.T) {
 	}
 }
 
-// Switching off is never lost to an agent that saves at the same moment.
+// Switching off is never lost to an agent that saves at the same moment. The
+// person may be told that the schedule changed meanwhile; then they try again.
 func TestAPauseHoldsAgainstASimultaneousAgentSave(t *testing.T) {
 	r := newAgentScheduleRig(t, "guided")
 	id := r.agentSaves(t, plainRecipe, every(10))["schedule_id"].(string)
@@ -182,7 +188,16 @@ func TestAPauseHoldsAgainstASimultaneousAgentSave(t *testing.T) {
 		mustExec(t, r.db, `UPDATE pipeline_schedules SET enabled=1`)
 		var wg sync.WaitGroup
 		wg.Add(2)
-		go func() { defer wg.Done(); r.personEdits(t, id, `{"enabled":false}`) }()
+		go func() {
+			defer wg.Done()
+			code, answer := r.personTries(t, id, `{"enabled":false}`)
+			for try := 0; try < 3 && code == http.StatusConflict; try++ {
+				code, answer = r.personTries(t, id, `{"enabled":false}`)
+			}
+			if code != http.StatusOK {
+				t.Errorf("round %d: switching off: %d %s", i, code, answer)
+			}
+		}()
 		go func() {
 			defer wg.Done()
 			doInternalSave(t, r.h, strings.TrimSuffix(strings.TrimSpace(internalSaveBody(t, r.ws, "plain", r.crew, plainRecipe)), "}")+`,"trigger":`+every(5+i%2)+`}`)

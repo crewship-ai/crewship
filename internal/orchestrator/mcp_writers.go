@@ -396,16 +396,14 @@ func writeMCPGemini(
 }
 
 // writeMCPOpenCode writes <workdir>/opencode.json, for every provider but
-// Amazon Bedrock (addOpenCodeMCPToEnv). Schema differs the most
+// Amazon Bedrock (addOpenCodeProjectConfigToEnv). Schema differs the most
 // from Claude Code:
 //   - Top-level key is "mcp" (NOT "mcpServers")
 //   - "type": "local" (stdio) | "remote" (http/sse)
 //   - command for local is an ARRAY ["binary","arg1",...] (NOT split into
 //     command + args)
 //   - env field is "environment" (NOT "env")
-//   - Env-var interpolation uses opencode-specific {env:VAR} syntax — we
-//     translate ${VAR} and $VAR in spec.Env values to {env:VAR} so users can
-//     write the standard form once
+//   - Values are files named as {file:...}, see openCodeMCPWithFiles
 func writeMCPOpenCode(
 	ctx context.Context,
 	container provider.ContainerProvider,
@@ -414,16 +412,21 @@ func writeMCPOpenCode(
 	workDir string,
 	logger *slog.Logger,
 ) error {
-	mcp, err := openCodeMCPServers(ctx, container, containerID, req)
+	mcp, writes, err := openCodeMCPWithFiles(ctx, container, containerID, req)
 	if err != nil || len(mcp) == 0 {
 		return err
 	}
-	out := map[string]any{
+	body, err := json.MarshalIndent(map[string]any{
 		"$schema": "https://opencode.ai/config.json",
 		"mcp":     mcp,
+	}, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode OpenCode MCP servers: %w", err)
 	}
-	body, _ := json.MarshalIndent(out, "", "  ")
-	return writeFileViaContainer(ctx, container, containerID, workDir, "opencode.json", string(body), containerFileSecret, logger)
+	if err := writeOpenCodeMCPValues(ctx, container, containerID, req, writes); err != nil {
+		return err
+	}
+	return writeFileViaContainer(ctx, container, containerID, workDir, "opencode.json", escapeOpenCodeRefs(req, string(body)), containerFileSecret, logger)
 }
 
 // openCodeMCPServers renders the run's servers as OpenCode's "mcp" section.
@@ -475,49 +478,41 @@ func openCodeMCPServers(ctx context.Context, container provider.ContainerProvide
 
 const openCodeConfigEnv = "OPENCODE_CONFIG_CONTENT"
 
-// openCodeMCPValueDir holds, inside the run's HOME, the values of the MCP
-// servers in OPENCODE_CONFIG_CONTENT, one private file each.
+// openCodeMCPValueDir holds, inside the run's HOME, the values of the run's MCP
+// servers, one private file each. The configuration names them.
 const openCodeMCPValueDir = ".crewship-mcp"
+
+// OpenCodeMCPValuesRel matches those files for a credential removal.
+const OpenCodeMCPValuesRel = openCodeMCPValueDir + "/*"
+
+// openCodeSkillsDir is where writeAgentSkills leaves the skills for OpenCode,
+// inside the run's working directory.
+const openCodeSkillsDir = ".opencode/skills"
 
 // openCodeEnvRefRE is OpenCode's own reference syntax.
 var openCodeEnvRefRE = regexp.MustCompile(`\{env:([^}]+)\}`)
 
 var envNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// addOpenCodeMCPToEnv delivers the MCP servers of an Amazon Bedrock run in
-// OPENCODE_CONFIG_CONTENT. Such a run ignores project configuration
-// (OPENCODE_CONFIG_PROJECT_DISABLE), because the agent can write its own
-// working directory and could redirect the provider there. An opencode.json in
-// that directory is therefore never read.
-//
-// Values are passed verbatim. OpenCode pastes {env:VAR} into the text of the
-// configuration before it parses it, so the finished variable contains no such
-// reference: Crewship resolves each one and stores the value in a private file
-// named as {file:...}, which OpenCode always escapes. The files also keep the
-// values out of a variable that every process of the agent inherits.
-//
-// Call it after bindLLMRouteToken: that rewrites the dummy provider key
-// anywhere in the variable, and a server's own value must not receive it. A
-// failed preflightStepOpenCodeMCPValues must fail the run.
-func addOpenCodeMCPToEnv(ctx context.Context, container provider.ContainerProvider, containerID string, req AgentRunRequest, env []string, logger *slog.Logger) ([]string, error) {
-	at := -1
-	for i, entry := range env {
-		if strings.HasPrefix(entry, openCodeConfigEnv+"=") {
-			at = i
-		}
-	}
-	if at < 0 {
-		return env, nil // no Bedrock account was resolved; the run cannot start
-	}
-	mcp, err := openCodeMCPServers(ctx, container, containerID, req)
-	if err != nil || len(mcp) == 0 {
-		return env, err
-	}
+func openCodeMCPValuePath(req AgentRunRequest) string {
+	return path.Join(agentHomeDir(req.AgentSlug, req.RunID), openCodeMCPValueDir)
+}
 
-	dir := path.Join(agentHomeDir(req.AgentSlug, req.RunID), openCodeMCPValueDir)
-	var writes []string
+// openCodeMCPWithFiles returns the run's MCP servers with every value replaced
+// by the file that holds it, and the shell commands that write those files.
+//
+// Values are passed verbatim. OpenCode pastes {env:VAR} into the text of a
+// configuration before it parses it, so a finished configuration contains no
+// such reference: Crewship resolves each one from the environment of the run
+// (req.runEnv) and names the value as {file:...}, which OpenCode always escapes.
+func openCodeMCPWithFiles(ctx context.Context, container provider.ContainerProvider, containerID string, req AgentRunRequest) (mcp map[string]any, writes []string, err error) {
+	mcp, err = openCodeMCPServers(ctx, container, containerID, req)
+	if err != nil {
+		return nil, nil, err
+	}
+	dir := openCodeMCPValuePath(req)
 	toFile := func(value string) string {
-		before, script, after := openCodeValueScript(value, env)
+		before, script, after := openCodeValueScript(value, req.runEnv)
 		if script == "" {
 			return before
 		}
@@ -542,7 +537,60 @@ func addOpenCodeMCPToEnv(ctx context.Context, container provider.ContainerProvid
 			}
 		}
 	}
+	return mcp, writes, nil
+}
 
+// writeOpenCodeMCPValues writes the files. A failed
+// preflightStepOpenCodeMCPValues must fail the run. The folder is made new: what
+// an agent of the crew may have left at its name is never written through.
+func writeOpenCodeMCPValues(ctx context.Context, container provider.ContainerProvider, containerID string, req AgentRunRequest, writes []string) error {
+	if len(writes) == 0 {
+		return nil
+	}
+	dir := shellEscape(openCodeMCPValuePath(req))
+	script := fmt.Sprintf("( umask 077; rm -rf '%s' && mkdir -p '%s' && %s )", dir, dir, strings.Join(writes, " && "))
+	if err := runOrBatch(ctx, container, preflightStepOpenCodeMCPValues, provider.ExecConfig{
+		ContainerID: containerID, Cmd: []string{"sh", "-c", script}, User: "1001:1001",
+	}); err != nil {
+		return fmt.Errorf("write OpenCode MCP values: %w", err)
+	}
+	return nil
+}
+
+// escapeOpenCodeRefs leaves the run's own value files as the only references in
+// an encoded configuration. The name of a server, header or variable cannot live
+// in a file. Written as a JSON escape, a brace in it is not a reference, and
+// parses back.
+func escapeOpenCodeRefs(req AgentRunRequest, encoded string) string {
+	own := "{file:" + openCodeMCPValuePath(req) + "/"
+	return strings.NewReplacer(own, own, "{env:", `\u007benv:`, "{file:", `\u007bfile:`).Replace(encoded)
+}
+
+// addOpenCodeProjectConfigToEnv delivers what other providers read from the
+// project, the MCP servers and the skills folder of an Amazon Bedrock run, in
+// OPENCODE_CONFIG_CONTENT. Such a run ignores project configuration
+// (OPENCODE_CONFIG_PROJECT_DISABLE), because the agent can write its own
+// working directory and could redirect the provider there. An opencode.json in
+// that directory is therefore never read. The value files also keep secrets out
+// of a variable that every process of the agent inherits.
+//
+// Call it after bindLLMRouteToken: that rewrites the dummy provider key
+// anywhere in the variable, and a server's own value must not receive it.
+func addOpenCodeProjectConfigToEnv(ctx context.Context, container provider.ContainerProvider, containerID string, req AgentRunRequest, workDir string) ([]string, error) {
+	env := req.runEnv
+	at := -1
+	for i, entry := range env {
+		if strings.HasPrefix(entry, openCodeConfigEnv+"=") {
+			at = i
+		}
+	}
+	if at < 0 {
+		return env, nil // no Bedrock account was resolved; the run cannot start
+	}
+	mcp, writes, err := openCodeMCPWithFiles(ctx, container, containerID, req)
+	if err != nil {
+		return nil, err
+	}
 	var config map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(strings.TrimPrefix(env[at], openCodeConfigEnv+"=")), &config); err != nil {
 		return nil, fmt.Errorf("read generated OpenCode config: %w", err)
@@ -550,23 +598,23 @@ func addOpenCodeMCPToEnv(ctx context.Context, container provider.ContainerProvid
 	if config["mcp"], err = json.Marshal(mcp); err != nil {
 		return nil, fmt.Errorf("encode OpenCode MCP servers: %w", err)
 	}
+	if len(req.Skills) > 0 {
+		if config["skills"], err = json.Marshal([]string{path.Join(workDir, openCodeSkillsDir)}); err != nil {
+			return nil, fmt.Errorf("encode OpenCode skills folder: %w", err)
+		}
+	}
 	encoded, err := json.Marshal(config)
 	if err != nil {
 		return nil, fmt.Errorf("encode OpenCode config: %w", err)
 	}
-	// The name of a server, header or variable cannot live in a file. Written
-	// as a JSON escape, a brace in it is not a reference, and parses back.
-	raw := strings.NewReplacer("{file:"+dir+"/", "{file:"+dir+"/", "{env:", `\u007benv:`, "{file:", `\u007bfile:`).Replace(string(encoded))
+	raw := escapeOpenCodeRefs(req, string(encoded))
 
 	// Linux refuses to start a process with one longer variable.
 	if size := len(openCodeConfigEnv) + 1 + len(raw); size >= maxArgStrLen-argSafetyMargin {
 		return nil, fmt.Errorf("the MCP server configuration is too large for an Amazon Bedrock run (%d bytes); remove some of the servers", size)
 	}
-	script := fmt.Sprintf("( umask 077; mkdir -p '%s' && %s )", shellEscape(dir), strings.Join(writes, " && "))
-	if err := runOrBatch(ctx, container, preflightStepOpenCodeMCPValues, provider.ExecConfig{
-		ContainerID: containerID, Cmd: []string{"sh", "-c", script}, User: "1001:1001",
-	}); err != nil {
-		return nil, fmt.Errorf("write OpenCode MCP values: %w", err)
+	if err := writeOpenCodeMCPValues(ctx, container, containerID, req, writes); err != nil {
+		return nil, err
 	}
 	env = slices.Clone(env)
 	env[at] = openCodeConfigEnv + "=" + raw

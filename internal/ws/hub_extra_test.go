@@ -750,6 +750,9 @@ func TestHandleSendMessageRejectsConcurrent(t *testing.T) {
 			if msg.Type == "error" {
 				m, _ := msg.Payload.(map[string]interface{})
 				if errMsg, _ := m["error"].(string); strings.Contains(errMsg, "already being processed") {
+					if m["code"] != SendRefusedCode {
+						t.Errorf("refused send carries code %v, want %q", m["code"], SendRefusedCode)
+					}
 					return
 				}
 			}

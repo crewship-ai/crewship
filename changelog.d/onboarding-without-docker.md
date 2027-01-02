@@ -1,0 +1,1 @@
+- **First setup names a missing Docker.** On a server started with `--no-docker` and without a reachable container runtime, the Model step said that the check had failed and sent people to look at their connection. It now says that Docker is not reachable, and that Crewship has to be started again without `--no-docker`.

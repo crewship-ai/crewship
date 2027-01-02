@@ -13,27 +13,15 @@ import (
 // 5 direct WriteStrings saves allocations on every non-LEAD agent run.
 const (
 	peerContextQueryPrefix = `
-To ask a crew member a question (auth comes from the fd-3 config — never -H, see SIDECAR AUTH):
-  curl -s -X POST http://localhost:9119/query \
-    -H "Content-Type: application/json" \
-    -d '{"target":"<slug>","question":"<question>","from":"`
+To ask a crew member a question (keep exactly this shape, see SIDECAR AUTH):
+` + sidecarSlowCall + `/query` + sidecarBody + `{"target":"<slug>","question":"<question>","from":"`
 
-	peerContextEscalatePrefix = `"}' \
-    -K /dev/fd/3 3<<AUTH
-header = "Authorization: Bearer $CREWSHIP_AGENT_TOKEN"
-AUTH
-The response will contain the crew member's answer.
+	peerContextEscalatePrefix = `"}` + sidecarBodyEnd + `The response will contain the crew member's answer.
 
 To escalate to the lead (when you discover something needs a decision):
-  curl -s -X POST http://localhost:9119/escalate \
-    -H "Content-Type: application/json" \
-    -d '{"from":"`
+` + sidecarPersonCall + `/escalate` + sidecarBody + `{"from":"`
 
-	peerContextTail = `","reason":"<why>","context":"<optional details>"}' \
-    -K /dev/fd/3 3<<AUTH
-header = "Authorization: Bearer $CREWSHIP_AGENT_TOKEN"
-AUTH
-` + delegationBlock + `
+	peerContextTail = `","reason":"<why>","context":"<optional details>"}` + sidecarBodyEnd + delegationBlock + `
 [END PEER COMMUNICATION]`
 )
 
@@ -51,22 +39,23 @@ AUTH
 // The wording earns its length: the refusal arrives mid-task as a 403, and an
 // agent that has never heard of the limit reports it as a broken product.
 const delegationBlock = `
-To hand a whole task to a crew member (not a question — /query is for questions):
-  curl -s -X POST http://localhost:9119/assign \
-    -H "Content-Type: application/json" \
-    -d '{"target":"<slug>","task":"<description>"}' \
-    -K /dev/fd/3 3<<AUTH
-header = "Authorization: Bearer $CREWSHIP_AGENT_TOKEN"
-AUTH
-Then poll:
-  curl -s http://localhost:9119/results/<assignment_id> -K /dev/fd/3 3<<AUTH
-header = "Authorization: Bearer $CREWSHIP_AGENT_TOKEN"
-AUTH
-(until status is COMPLETED or FAILED).
-If the connection is refused, this crew has no sidecar running right now —
+To hand a whole task to a crew member (not a question — /query is for questions), call
+the assign_task tool of crewship-issues, and get_assignment_result to read the result.
+Use a new request_key for each new task and the same one when you repeat a call that
+did not answer. If your tools load on demand, search for assign_task first. Only when
+you have no such tool, use the shell in exactly this shape:
+` + sidecarCall + `/assign` + sidecarBody + `{"target":"<slug>","task":"<description>","operation_key":"<unique key of this task>"}` + sidecarBodyEnd + `Then wait for the result:
+` + sidecarCall + `'/results/<assignment_id>?wait=20'
+` + waitForResultNote + `If the connection is refused, this crew has no sidecar running right now —
 that is not a refusal to answer, there is simply nobody to ask. Do the work
 yourself and say that you could not delegate.
 ` + delegationLimitsNote
+
+// waitForResultNote follows the shell recipe for a result, for a lead and a peer.
+const waitForResultNote = `One call waits up to 20 seconds and answers as soon as the work ends. Until status is
+COMPLETED, FAILED or CANCELLED, repeat it, as often as needed: nothing wakes you up
+later, so do not end your answer before you have the result. Cancelled work was stopped.
+`
 
 // delegationLimitsNote states the cap. It is appended to BOTH the lead
 // cheat-sheet and the peer block: the limit applies to whoever calls /assign,

@@ -16,6 +16,7 @@ import (
 	"github.com/moby/moby/client"
 
 	"github.com/crewship-ai/crewship/internal/dockerutil"
+	"github.com/crewship-ai/crewship/internal/safepath"
 )
 
 // DockerOps abstracts the Docker operations the backup / restore flow
@@ -852,7 +853,7 @@ func RepackTarWithExcludes(src io.Reader, dst *TarZstWriter, prefix string, excl
 		if trimmed == "" {
 			continue
 		}
-		if shouldExclude(trimmed, excludes) {
+		if shouldExclude(trimmed, excludes) || safepath.IsUnfinishedSave(path.Base(trimmed)) {
 			continue
 		}
 		newName := prefix + trimmed

@@ -230,6 +230,9 @@ func TestReconcileRevokedCredential_OpenCodeAllGrantSources(t *testing.T) {
 			if len(calls) != 1 || calls[0].User != "1001:1001" || !strings.Contains(strings.Join(calls[0].Cmd, " "), "/crew/agents/writer/.local/share/opencode/auth.json") {
 				t.Fatalf("revocation did not remove the OpenCode derivative: %+v", calls)
 			}
+			if !strings.Contains(strings.Join(calls[0].Cmd, " "), `'/crew/runs/writer/'*'/.crewship-mcp/'*`) {
+				t.Fatalf("revocation did not remove the values of its MCP servers: %+v", calls)
+			}
 		})
 	}
 }

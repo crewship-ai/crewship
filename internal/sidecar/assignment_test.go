@@ -1,6 +1,7 @@
 package sidecar
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -8,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // newAssignmentServer creates a Server configured for assignment testing with a mock crewshipd.
@@ -373,5 +375,36 @@ func TestHandleAssign_OwnCrewNamed_StillChecksMembership(t *testing.T) {
 	}
 	if forwarded["target_slug"] != "ghost" || forwarded["crew_id"] != "crew-1" || forwarded["workspace_id"] != "ws-1" || forwarded["actor_agent_id"] != "boot-agent" {
 		t.Fatalf("named local crew lost bound host validation context: %+v", forwarded)
+	}
+}
+
+// A wait reaches the server and outlives the limit of an ordinary call; the
+// caller who leaves takes the server's request along.
+func TestHandleResults_Wait(t *testing.T) {
+	var query string
+	gone := make(chan struct{})
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query = r.URL.RawQuery
+		if strings.HasSuffix(r.URL.Path, "/held") {
+			<-r.Context().Done()
+			close(gone)
+			return
+		}
+		writeJSONResponse(w, http.StatusOK, map[string]string{"status": "RUNNING", "next": "again"})
+	}))
+	defer mock.Close()
+	srv := newAssignmentServer(t, &IPCConfig{BaseURL: mock.URL, Token: "t", WorkspaceID: "ws-1"}, nil)
+	w := httptest.NewRecorder()
+	srv.handleResults(w, httptest.NewRequest(http.MethodGet, "/results/a1?wait=20&workspace_id=ws-evil", nil))
+	if w.Code != http.StatusOK || query != "wait_seconds=20&workspace_id=ws-1" || !strings.Contains(w.Body.String(), `"next":"again"`) {
+		t.Fatalf("%d %s, asked with %s", w.Code, w.Body, query)
+	}
+	ctx, leave := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer leave()
+	srv.handleResults(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/results/held?wait=20", nil).WithContext(ctx))
+	select {
+	case <-gone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the server's request outlived its caller")
 	}
 }

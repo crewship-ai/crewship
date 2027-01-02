@@ -342,8 +342,11 @@ func (s *Server) Start(ctx context.Context) error {
 				if err := s.announceParkedChats(ctx); err != nil {
 					s.logger.Warn("tell open chats about a parked turn", "error", err)
 				}
-				// History-only and scan-heavy: every tenth tick (5 min).
+				// Scan-heavy: every tenth tick (5 min).
 				if tick%10 == 0 {
+					if n, err := s.orchestrator.SweepDeadRunHomes(ctx); n > 0 || err != nil {
+						s.logger.Info("files of earlier runs removed", "runs", n, "error", err)
+					}
 					if n, err := s.reapDeletedAgentOrphanRuns(ctx); n > 0 || err != nil {
 						s.logger.Info("deleted agent orphan runs ended", "count", n, "error", err)
 					}
@@ -809,6 +812,11 @@ func (s *Server) Shutdown() error {
 		s.logger.Warn("Sheet engine sessions did not close in time")
 	}
 
+	if s.apiRouter != nil {
+		if assign := s.apiRouter.Assignments(); assign != nil {
+			assign.StopWaiting()
+		}
+	}
 	var firstErr error
 	if s.managedServer != nil {
 		firstErr = s.managedServer.Shutdown(ctx)

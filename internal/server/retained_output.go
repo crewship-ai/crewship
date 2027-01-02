@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/chatbridge"
@@ -60,6 +61,12 @@ func (s *Server) flushRetainedOutput(ctx context.Context) error {
 			delete(s.lostCaptures, id)
 		}
 	}
+	s.heldChats = nil
+	defer func() {
+		if text := s.chatHeld.changed(errors.Join(s.heldChats...)); text != "" && s.logger != nil {
+			s.logger.Warn("chats without a captured reply keep their agents", "reason", text)
+		}
+	}()
 	var failures []error
 	var unfinished []orchestrator.RunState
 	for offset := 0; offset < len(keys) && offset < 100 && ctx.Err() == nil; offset++ {
@@ -423,11 +430,22 @@ func (s *Server) settleRetainedEnd(ctx context.Context, run orchestrator.RunStat
 		return errors.New("retained CLI output lacks a terminal envelope")
 	}
 	if owned && !p.Ready {
+		// The host may refuse the stop that a restart asks for. The helper then
+		// records a forced end without a receipt once the agent has ended. A
+		// chat takes the proof that an interrupted assignment takes.
+		endedLeavingNothing := sync.OnceValue(func() bool {
+			if chatID == "" || snapshot.Result.Reason == "exited" {
+				return false
+			}
+			ended, _, err := s.orchestrator.RunEndedLeavingNothing(ctx, run)
+			return err == nil && ended
+		})
 		if analysis.Unknown {
 			gone, err := s.missingReplyRuntimeGone(ctx, run, store)
 			if err != nil {
 				return err
 			}
+			gone = gone || endedLeavingNothing()
 			switch {
 			case stopped:
 				// A stop needs only the end of the agent, which its exit proves.
@@ -446,7 +464,13 @@ func (s *Server) settleRetainedEnd(ctx context.Context, run orchestrator.RunStat
 		// otherwise a settled chat turn would free its agent and slot while
 		// its children still run (#4820 review). Retry on the next sweep.
 		if !s.orchestrator.RetainedEndConfirmed(ctx, run, snapshot) {
-			return fmt.Errorf("%w: forced process end lacks whole-runtime absence or a stop receipt", orchestrator.ErrHostCaptureUnconfirmed)
+			if !endedLeavingNothing() {
+				return fmt.Errorf("%w: forced process end lacks whole-runtime absence or a stop receipt", orchestrator.ErrHostCaptureUnconfirmed)
+			}
+			if !stopped && !cancelled && reply.limit == "" {
+				reply.limit = unknownResultChatMessage // the agent may have finished, unheard
+				result.ErrorMessage = &reply.limit
+			}
 		}
 		// The reply comes first: settling frees the chat, and a later pass
 		// would no longer know that the reply is missing.

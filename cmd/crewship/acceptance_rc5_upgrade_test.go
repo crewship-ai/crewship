@@ -193,13 +193,6 @@ func TestAcceptance_UpgradeFromRC5(t *testing.T) {
 	}
 	renewRC5Data(t, data)
 
-	free, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := free.Addr().(*net.TCPAddr).Port
-	_ = free.Close()
-	base := fmt.Sprintf("http://127.0.0.1:%d", port)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	logFile, err := os.Create(filepath.Join(root, "server.log"))
@@ -207,19 +200,22 @@ func TestAcceptance_UpgradeFromRC5(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer logFile.Close()
-	server := exec.CommandContext(ctx, binary, "start", "--no-docker", "--data-dir", data)
-	server.Dir, server.Stdout, server.Stderr = root, logFile, logFile
-	server.Env = append(env, "CREWSHIP_HOME="+data, "CREWSHIP_HOST=127.0.0.1", fmt.Sprintf("CREWSHIP_PORT=%d", port), "CREWSHIP_ENV=dev", "CREWSHIP_SKIP_SIDECAR=1")
-	if err := server.Start(); err != nil {
-		t.Fatal(err)
+	start := func(port int) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, binary, "start", "--no-docker", "--data-dir", data)
+		cmd.Dir, cmd.Stdout, cmd.Stderr = root, logFile, logFile
+		cmd.Env = append(append([]string{}, env...), "CREWSHIP_HOME="+data, "CREWSHIP_HOST=127.0.0.1", fmt.Sprintf("CREWSHIP_PORT=%d", port), "CREWSHIP_ENV=dev", "CREWSHIP_SKIP_SIDECAR=1")
+		return cmd
 	}
 	defer func() {
-		_ = server.Process.Kill()
-		_ = server.Wait()
 		if t.Failed() {
 			raw, _ := os.ReadFile(logFile.Name())
 			t.Logf("server log:\n%s", raw[max(0, len(raw)-6000):])
 		}
+	}()
+	server := startOwnServer(t, start)
+	base := server.base
+	defer func() {
+		server.stop(os.Kill, time.Minute)
 	}()
 	until := func(what string, limit time.Duration, done func() bool) {
 		t.Helper()
@@ -229,13 +225,6 @@ func TestAcceptance_UpgradeFromRC5(t *testing.T) {
 			}
 		}
 	}
-	until("server start", 90*time.Second, func() bool {
-		resp, err := http.Get(base + "/healthz")
-		if err == nil {
-			resp.Body.Close()
-		}
-		return err == nil && resp.StatusCode == http.StatusOK
-	})
 
 	people := map[string]*upgradePerson{}
 	person := func(name string) *upgradePerson {
@@ -600,21 +589,11 @@ func TestAcceptance_UpgradeFromRC5(t *testing.T) {
 	}
 
 	// A restart looks for unfinished runs. These are done and must stay so.
-	_ = server.Process.Signal(os.Interrupt)
-	_ = server.Wait()
-	again := exec.CommandContext(ctx, binary, "start", "--no-docker", "--data-dir", data)
-	again.Dir, again.Env, again.Stdout, again.Stderr = server.Dir, server.Env, logFile, logFile
-	server = again
-	if err := server.Start(); err != nil {
-		t.Fatal(err)
+	server.stop(os.Interrupt, 90*time.Second)
+	server = startOwnServer(t, start)
+	for _, p := range people {
+		p.base = server.base
 	}
-	until("the second server start", 90*time.Second, func() bool {
-		resp, err := http.Get(base + "/healthz")
-		if err == nil {
-			resp.Body.Close()
-		}
-		return err == nil && resp.StatusCode == http.StatusOK
-	})
 	time.Sleep(20 * time.Second)
 	once("after a restart")
 }
