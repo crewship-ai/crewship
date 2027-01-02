@@ -246,8 +246,8 @@ func TestServeHTTP_FullShellSession(t *testing.T) {
 	if cfg.WorkingDir != "/crew/shared" {
 		t.Errorf("WorkingDir = %q, want /crew/shared", cfg.WorkingDir)
 	}
-	if len(cfg.Cmd) != 2 || cfg.Cmd[0] != "/bin/bash" || cfg.Cmd[1] != "-i" {
-		t.Errorf("Cmd = %v, want [/bin/bash -i]", cfg.Cmd)
+	if len(cfg.Cmd) != 4 || cfg.Cmd[0] != "/bin/bash" || cfg.Cmd[1] != "-i" || cfg.Cmd[2] != "-s" || !strings.HasPrefix(cfg.Cmd[3], "crewship-terminal-") {
+		t.Errorf("Cmd = %v, want [/bin/bash -i -s] and a marker", cfg.Cmd)
 	}
 	// Only metadata plus the shared native PATH are supplied. Other env must
 	// remain inherited from the container, never copied from an agent run.
@@ -600,7 +600,7 @@ func TestServeHTTP_AttachMode(t *testing.T) {
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
-		if got := im.config().Cmd; len(got) != 4 || got[3] != "agent-agent-1-only-run" {
+		if got := im.config().Cmd; len(got) != 5 || !strings.Contains(got[2], `tmux attach -t "$1"`) || got[4] != "agent-agent-1-only-run" {
 			t.Errorf("attach Cmd = %v, want the agent's single live run agent-agent-1-only-run", got)
 		}
 	})
