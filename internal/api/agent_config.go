@@ -291,7 +291,7 @@ func (h *InternalHandler) resolveAgentConfigWithOpener(w http.ResponseWriter, r 
 
 	resolvedMCP, err := h.resolveAgentMCPServersGated(r, data, agentID, gate)
 	if err != nil {
-		replyInternalError(w, h.logger, "resolve MCP servers of the agent", err)
+		replyInternalError(w, h.logger.With("agent_id", agentID), "resolve MCP servers of the agent", err)
 		return
 	}
 	mcpServers := withoutReplaced(resolvedMCP, replacedMCP, h.mcpGatewayV1.Load())
@@ -1696,25 +1696,26 @@ func (h *InternalHandler) mcpCredConsumer(transport string) creddelivery.Consume
 }
 
 // defaultComposioConnector reports whether the workspace's default connector
-// replaces its legacy MCP servers, and its user and server.
-func (h *InternalHandler) defaultComposioConnector(ctx context.Context, workspaceID string) (active bool, userID, serverID string) {
+// replaces its legacy MCP servers, and its user and server. Settings that cannot
+// be read are an error: taken as inactive, they would put those servers back.
+func (h *InternalHandler) defaultComposioConnector(ctx context.Context, workspaceID string) (active bool, userID, serverID string, err error) {
 	if !h.composioDefaultConnector.Load() {
-		return false, "", ""
+		return false, "", "", nil
 	}
 	var u, s sql.NullString
 	if err := h.db.QueryRowContext(ctx,
 		`SELECT default_user_id, default_mcp_server_id FROM composio_settings
 		  WHERE workspace_id = ? AND label IS NOT NULL AND encrypted_api_key <> ''`, workspaceID).Scan(&u, &s); err != nil {
 		if !errors.Is(err, sql.ErrNoRows) {
-			h.logger.Warn("resolve default composio settings", "workspace_id", workspaceID, "error", err)
+			return false, "", "", fmt.Errorf("read default connector settings: %w", err)
 		}
-		return false, "", ""
+		return false, "", "", nil
 	}
 	userID, serverID = strings.TrimSpace(u.String), strings.TrimSpace(s.String)
 	if userID == "" || serverID == "" {
-		return false, "", ""
+		return false, "", "", nil
 	}
-	return true, userID, serverID
+	return true, userID, serverID, nil
 }
 
 // warnBareCredentialNames logs an MCP server variable whose stored value is
@@ -1769,7 +1770,10 @@ func (h *InternalHandler) resolveAgentMCPServersGated(r *http.Request, data *age
 	// byte unchanged. When active it (a) turns legacy non-Composio servers off
 	// during the build loop and (b) injects a workspace-wide default Composio
 	// connector for agents lacking a per-agent Composio binding.
-	defaultActive, defaultUserID, defaultSrvID := h.defaultComposioConnector(r.Context(), data.wsID)
+	defaultActive, defaultUserID, defaultSrvID, err := h.defaultComposioConnector(r.Context(), data.wsID)
+	if err != nil {
+		return nil, err
+	}
 
 	// Step 3: Agent bindings (opt-out + credential assignment)
 	type bindInfo struct {

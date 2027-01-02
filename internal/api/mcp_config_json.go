@@ -303,14 +303,14 @@ func (h *InternalHandler) limitMCPConfigsToRunnable(ctx context.Context, data *a
 	replaced = map[string]string{}
 	// With the workspace's default connector active nothing of it runs, like
 	// every other legacy server.
-	active, _, _ := h.defaultComposioConnector(ctx, data.wsID)
+	active, _, _, err := h.defaultComposioConnector(ctx, data.wsID)
 	var holders mcpHolders
-	var err error
-	if !active {
-		if holders, err = mcpNameHolders(ctx, h.db, data.wsID, data.crewID.String, agentID); err != nil {
-			h.logger.Error("check the servers of the raw MCP config; leaving them out of the run", "agent_id", agentID, "error", err)
-			notices = append(notices, "The integrations could not be read, so no MCP server from a JSON config runs.")
-		}
+	if err == nil && !active {
+		holders, err = mcpNameHolders(ctx, h.db, data.wsID, data.crewID.String, agentID)
+	}
+	if err != nil {
+		h.logger.Error("check the servers of the raw MCP config; leaving them out of the run", "agent_id", agentID, "error", err)
+		notices = append(notices, "The integrations could not be read, so no MCP server from a JSON config runs.")
 	}
 	for _, config := range configs {
 		raw := *config.raw

@@ -1,6 +1,8 @@
 package api
 
 import (
+	"bytes"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -59,5 +61,52 @@ func TestAgentConfigNeedsReadableMCPServers(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// The default connector switches the other servers off. When its settings
+// cannot be read, nobody knows whether it does, so the config is not given out.
+func TestAgentConfigNeedsReadableDefaultConnector(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		on, set, broken bool
+		status          int
+		wantServer      bool
+	}{
+		{name: "off", set: true, status: http.StatusOK, wantServer: true},
+		{name: "off and unreadable", set: true, broken: true, status: http.StatusOK, wantServer: true},
+		{name: "on without settings", on: true, status: http.StatusOK, wantServer: true},
+		{name: "on", on: true, set: true, status: http.StatusOK},
+		{name: "on and unreadable", on: true, set: true, broken: true, status: http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setTestEncryptionKey(t)
+			db := setupTestDB(t)
+			h := covCfgHandler(db)
+			var log bytes.Buffer
+			h.logger = slog.New(slog.NewTextHandler(&log, nil))
+			h.composioDefaultConnector.Store(tc.on)
+			wsID := seedTestWorkspace(t, db, seedTestUser(t, db))
+			agentID := seedAgentRow(t, db, "agDef", wsID, "", "Def", "def", "AGENT")
+			covCfgSeedWSServer(t, db, "ws-older", wsID, "older-server", "streamable-http", "https://older.example.com", "", "", "")
+			if tc.set {
+				dcSeedDefaults(t, db, wsID, "user-x", "mcp_x")
+			}
+			if tc.broken {
+				mustExec(t, db, `ALTER TABLE composio_settings RENAME TO stored`)
+			}
+
+			w := httptest.NewRecorder()
+			h.resolveAgentConfig(w, httptest.NewRequest("GET", "/", nil), agentID)
+			if w.Code != tc.status {
+				t.Errorf("status = %d, want %d", w.Code, tc.status)
+			}
+			if tc.status != http.StatusOK && !strings.Contains(log.String(), "agent_id="+agentID) {
+				t.Errorf("the log does not name the agent: %s", log.String())
+			}
+			if got := strings.Contains(w.Body.String(), "older-server"); got != tc.wantServer {
+				t.Errorf("older server in the answer = %v, want %v", got, tc.wantServer)
+			}
+		})
 	}
 }
