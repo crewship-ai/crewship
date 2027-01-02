@@ -1,0 +1,100 @@
+package api
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/crewship-ai/crewship/internal/auth"
+	"github.com/crewship-ai/crewship/internal/chataudience"
+)
+
+// otherCredentials gives the person a second browser and a second CLI token.
+func otherCredentials(t *testing.T, r *craftCreateRig) {
+	t.Helper()
+	later := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	mustExec(t, r.db, `INSERT INTO user_sessions(id,user_id,expires_at) VALUES('elsewhere',?,?)`, r.a.HumanUserID, later)
+	mustExec(t, r.db, `INSERT INTO cli_tokens(id,user_id,name,token_hash,tier,expires_at) VALUES('other-token',?,'other','other-hash','STANDARD',?)`, r.a.HumanUserID, later)
+}
+
+// Signing out one device, or revoking one token, ends only what was started
+// with it. Everything that takes access from the person still ends all of it.
+func TestSignOutEndsOnlyItsOwnWork(t *testing.T) {
+	for name, tc := range map[string]struct {
+		query string
+		ends  bool
+	}{
+		"another browser signs out":    {`UPDATE user_sessions SET revoked_at='2027-01-01T00:00:00Z' WHERE id='elsewhere' AND user_id=?`, false},
+		"another token is revoked":     {`UPDATE cli_tokens SET revoked_at='2027-01-01T00:00:00Z' WHERE id='other-token' AND user_id=?`, false},
+		"this browser signs out":       {`UPDATE user_sessions SET revoked_at='2027-01-01T00:00:00Z' WHERE id='original-session' AND user_id=?`, true},
+		"every browser signs out":      {`UPDATE user_sessions SET revoked_at='2027-01-01T00:00:00Z' WHERE user_id=?`, true},
+		"this session is removed":      {`DELETE FROM user_sessions WHERE id='original-session' AND user_id=?`, true},
+		"access is taken away":         {`UPDATE users SET access_revoked_at='2027-01-01T00:00:00Z' WHERE id=?`, true},
+		"the account is suspended":     {`UPDATE users SET suspended_at='2027-01-01T00:00:00Z' WHERE id=?`, true},
+		"the person leaves the office": {`DELETE FROM workspace_members WHERE user_id=?`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, page := laterMessage{}.start(t, "word", nil)
+			otherCredentials(t, r)
+			if w := r.write("later-run", page, 1, "before"); w.Code != 200 {
+				t.Fatalf("before: %d %s", w.Code, w.Body)
+			}
+			mustExec(t, r.db, tc.query, r.a.HumanUserID)
+			if w := r.write("later-run", page, 2, "after"); (w.Code != 200) != tc.ends {
+				t.Errorf("change: %d %s", w.Code, w.Body)
+			}
+			receipt, err := NewInternalHandler(r.db, "synthetic-chatrun-master", newTestLogger()).originalHumanChatReceipt(t.Context(), r.a.ChatID, r.a.HumanUserID, r.f.receipt, nil)
+			if err != nil || (receipt == nil) != tc.ends {
+				t.Errorf("a waiting message: %v %v", receipt, err)
+			}
+			run := *r.a
+			run.RunID, run.MessageID = "later-run", "later-message"
+			if err := r.f.pages.checkArtifactRunPrincipal(t.Context(), &run); (err != nil) != tc.ends {
+				t.Errorf("the run's person: %v", err)
+			}
+		})
+	}
+}
+
+// The chat fence alone knows the credential a message was sent with.
+func TestReceiptEndsWithItsOwnCredential(t *testing.T) {
+	r, _ := laterMessage{}.start(t, "word", nil)
+	otherCredentials(t, r)
+	capture := func(source auth.OriginalCredential) *chataudience.Receipt {
+		t.Helper()
+		if err := r.db.QueryRow(`SELECT CAST(authority_revision AS TEXT) FROM users WHERE id=?`, r.a.HumanUserID).Scan(&source.UserAuthorityRevision); err != nil {
+			t.Fatal(err)
+		}
+		source.UserID, source.Binding = r.a.HumanUserID, "sha256:"+strings.Repeat("a", 64)
+		receipt, err := chataudience.CaptureTrusted(auth.WithOriginalCredential(t.Context(), source), r.db, r.a.ChatID, r.a.HumanUserID, nil)
+		if err != nil || receipt == nil {
+			t.Fatalf("receipt: %v %v", receipt, err)
+		}
+		return receipt
+	}
+	later := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
+	session := capture(auth.OriginalCredential{Kind: AuthKindSession, ID: "elsewhere", ExpiresAt: later})
+	token := capture(auth.OriginalCredential{Kind: AuthKindCLIToken, ID: "other-token", ExpiresAt: later})
+	stands := func(receipt *chataudience.Receipt) bool {
+		t.Helper()
+		got, err := chataudience.CaptureTrusted(t.Context(), r.db, r.a.ChatID, r.a.HumanUserID, receipt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got != nil
+	}
+	mustExec(t, r.db, `UPDATE user_sessions SET revoked_at='2027-01-01T00:00:00Z' WHERE id='elsewhere'`)
+	if stands(session) || !stands(token) {
+		t.Errorf("after the sign-out: session %t, token %t", stands(session), stands(token))
+	}
+	mustExec(t, r.db, `UPDATE cli_tokens SET revoked_at='2027-01-01T00:00:00Z' WHERE id='other-token'`)
+	if stands(token) {
+		t.Error("the revoked token still stands")
+	}
+	// Given back, neither revives what was started before.
+	mustExec(t, r.db, `UPDATE user_sessions SET revoked_at=NULL WHERE id='elsewhere'`)
+	mustExec(t, r.db, `UPDATE cli_tokens SET revoked_at=NULL WHERE id='other-token'`)
+	if stands(session) || stands(token) {
+		t.Errorf("revived: session %t, token %t", stands(session), stands(token))
+	}
+}
