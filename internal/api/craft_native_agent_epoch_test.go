@@ -15,12 +15,18 @@ func TestChatRunSheetSurvivesUnrelatedWorkspaceChanges(t *testing.T) {
 		"the person creates a page": func(r *chatRunSheetRig) {
 			mustExec(t, r.f.rig.db, `INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,spec_json,private_audience) VALUES('person-page',?,'person-page','x',?,'{}',1)`, r.a.WorkspaceID, r.a.HumanUserID)
 		},
+		// The agent's crew gives nothing on the person's own document: an agent
+		// works on it also for somebody who was never in that crew.
+		"the person leaves the agent's crew": func(r *chatRunSheetRig) {
+			mustExec(t, r.f.rig.db, `DELETE FROM crew_members WHERE crew_id=? AND user_id=?`, r.a.CrewID, r.a.HumanUserID)
+		},
 		"another page changes its audience": func(r *chatRunSheetRig) {
 			mustExec(t, r.f.rig.db, `UPDATE pages SET private_audience=0 WHERE id='sheet-second'`)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newChatRunSheetRig(t, true, "sheet-own")
+			mustExec(t, r.f.rig.db, `INSERT OR IGNORE INTO crew_members(id,crew_id,user_id,role) VALUES('epoch-member',?,?,'MEMBER')`, r.a.CrewID, r.a.HumanUserID)
 			e, err := r.attach(t)
 			if err != nil {
 				t.Fatal(err)
@@ -65,7 +71,7 @@ func TestChatRunSheetRevokedAndRestoredStaysRevoked(t *testing.T) {
 			mustExec(t, r.f.rig.db, `UPDATE workspace_members SET access_mode='restricted' WHERE workspace_id=? AND user_id=?`, r.a.WorkspaceID, r.a.HumanUserID)
 			mustExec(t, r.f.rig.db, `UPDATE workspace_members SET access_mode='trusted' WHERE workspace_id=? AND user_id=?`, r.a.WorkspaceID, r.a.HumanUserID)
 		},
-		"crew membership": func(r *chatRunSheetRig) {
+		"membership of the crew it is shared with": func(r *chatRunSheetRig) {
 			mustExec(t, r.f.rig.db, `DELETE FROM crew_members WHERE crew_id=? AND user_id=?`, r.a.CrewID, r.a.HumanUserID)
 			seedMember(r)
 		},
@@ -82,6 +88,9 @@ func TestChatRunSheetRevokedAndRestoredStaysRevoked(t *testing.T) {
 			r := newChatRunSheetRig(t, true, "sheet-own")
 			seedMember(r)
 			seedGrant(r)
+			if name == "membership of the crew it is shared with" {
+				mustExec(t, r.f.rig.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) VALUES('sheet-own','crew',?,'read',?)`, r.a.CrewID, r.a.HumanUserID)
+			}
 			e, err := r.attach(t)
 			if err != nil {
 				t.Fatal(err)

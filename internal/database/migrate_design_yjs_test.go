@@ -114,12 +114,24 @@ func TestDesignMigrationPreservesExistingArtifactsAndDashboardData(t *testing.T)
 		before[table] = snapshot(table)
 	}
 	objects := schemaObjects()
-	// Joining a crew no longer ends open documents, so 20270102102300 drops this one.
-	const dropped = "mooring_relevant_crew_member_insert"
-	if objects[dropped] == "" {
-		t.Fatalf("no %s before the upgrade", dropped)
+	var replaced []string
+	// Joining a crew ends no open document, so 20270102102300 and 20270102113000
+	// drop these; leaving one ends only what it gave, so the latter replaces the
+	// other two.
+	for name, kept := range map[string]bool{
+		"mooring_relevant_crew_member_insert": false,
+		"mooring_relevant_crew_member_new":    false,
+		"mooring_relevant_crew_member_delete": true,
+		"mooring_relevant_crew_member_old":    true,
+	} {
+		if objects[name] == "" {
+			t.Fatalf("no %s before the upgrade", name)
+		}
+		if objects[name] = ""; kept {
+			delete(objects, name)
+			replaced = append(replaced, name)
+		}
 	}
-	objects[dropped] = ""
 	for pass := 1; pass <= 2; pass++ {
 		if err = Migrate(t.Context(), db.DB, logger); err != nil {
 			t.Fatalf("migration pass %d: %v", pass, err)
@@ -137,6 +149,11 @@ func TestDesignMigrationPreservesExistingArtifactsAndDashboardData(t *testing.T)
 			t.Fatalf("%d rows from before are held back or shown: %v", held, err)
 		}
 		current := schemaObjects()
+		for _, name := range replaced {
+			if current[name] == "" {
+				t.Errorf("%s is gone", name)
+			}
+		}
 		for name, object := range objects {
 			if current[name] != object {
 				t.Errorf("lost or changed schema object %s: %q != %q", name, current[name], object)

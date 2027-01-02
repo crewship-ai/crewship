@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,6 +38,23 @@ func craftNativeScopeEveryoneOnly(t *testing.T, f *pagesTransferRig) {
 	t.Helper()
 	mustExec(t, f.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) VALUES('native-page','workspace','','write',?)`, f.adminID)
 	mustExec(t, f.db, `DELETE FROM page_grants WHERE page_id='native-page' AND subject_type='user'`)
+}
+
+func scopeCrew(t *testing.T, f *pagesTransferRig) {
+	t.Helper()
+	f.seedCrew(t, "scope-crew", "Scope crew", "scope-crew")
+	mustExec(t, f.db, `INSERT INTO crew_members(id,crew_id,user_id) VALUES('scope-crew-member','scope-crew','native-scope-writer')`)
+}
+
+func scopeCrewLeft(t *testing.T, f *pagesTransferRig) {
+	t.Helper()
+	mustExec(t, f.db, `DELETE FROM crew_members WHERE id='scope-crew-member'`)
+}
+
+func scopeCrewReturned(t *testing.T, f *pagesTransferRig) {
+	t.Helper()
+	scopeCrewLeft(t, f)
+	mustExec(t, f.db, `INSERT INTO crew_members(id,crew_id,user_id) VALUES('scope-crew-member','scope-crew','native-scope-writer')`)
 }
 
 // craftNativeStreamBound runs exactly the check the SSE loop repeats every five
@@ -141,6 +159,39 @@ func TestCraftNativeSessionSurvivesUnrelatedWorkspaceAuthorityChanges(t *testing
 		}, mutate: func(t *testing.T, f *pagesTransferRig) {
 			mustExec(t, f.db, `DELETE FROM page_grants WHERE page_id='native-page' AND subject_type='crew'`)
 			mustExec(t, f.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) VALUES('native-page','crew','scope-crew','write',?)`, f.adminID)
+		}},
+		{name: "leave an unrelated crew", prepare: scopeCrew, mutate: scopeCrewLeft},
+		{name: "leave an unrelated crew and return", prepare: scopeCrew, mutate: scopeCrewReturned},
+		{name: "leave and return to the crew this page is shared with", retire: true, prepare: func(t *testing.T, f *pagesTransferRig) {
+			scopeCrew(t, f)
+			mustExec(t, f.db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id) VALUES('native-page','crew','scope-crew','write',?)`, f.adminID)
+			mustExec(t, f.db, `DELETE FROM page_grants WHERE page_id='native-page' AND subject_type='user'`)
+		}, mutate: scopeCrewReturned},
+		{name: "leave and return to the crew that owns this page", retire: true, prepare: func(t *testing.T, f *pagesTransferRig) {
+			scopeCrew(t, f)
+			mustExec(t, f.db, `UPDATE pages SET owner_user_id=NULL,owner_crew_id='scope-crew' WHERE id='native-page'`)
+			mustExec(t, f.db, `DELETE FROM page_grants WHERE page_id='native-page' AND subject_type='user'`)
+		}, mutate: scopeCrewReturned},
+		{name: "leave and return to the crew whose shared file this page is", retire: true, prepare: func(t *testing.T, f *pagesTransferRig) {
+			scopeCrew(t, f)
+			mustExec(t, f.db, `INSERT INTO crew_shared_documents(page_id,workspace_id,crew_id,source_sha256,application,state,created_by) VALUES('native-page',?,'scope-crew',?,'wordcraft','ready',?)`, f.wsID, strings.Repeat("a", 64), f.userID)
+			mustExec(t, f.db, `DELETE FROM page_grants WHERE page_id='native-page' AND subject_type='user'`)
+		}, mutate: scopeCrewReturned},
+		{name: "another member leaves the crew that owns this page", prepare: func(t *testing.T, f *pagesTransferRig) {
+			scopeCrew(t, f)
+			mustExec(t, f.db, `INSERT INTO crew_members(id,crew_id,user_id) VALUES('scope-other-member','scope-crew',?)`, f.userID)
+			mustExec(t, f.db, `UPDATE pages SET owner_user_id=NULL,owner_crew_id='scope-crew' WHERE id='native-page'`)
+			mustExec(t, f.db, `DELETE FROM page_grants WHERE page_id='native-page' AND subject_type='user'`)
+		}, mutate: func(t *testing.T, f *pagesTransferRig) {
+			mustExec(t, f.db, `DELETE FROM crew_members WHERE id='scope-other-member'`)
+		}},
+		{name: "the issuer leaves and returns to the crew that owns this page", retire: true, prepare: func(t *testing.T, f *pagesTransferRig) {
+			f.seedCrew(t, "scope-crew", "Scope crew", "scope-crew")
+			mustExec(t, f.db, `INSERT INTO crew_members(id,crew_id,user_id) VALUES('scope-issuer','scope-crew',?)`, f.adminID)
+			mustExec(t, f.db, `UPDATE pages SET owner_user_id=NULL,owner_crew_id='scope-crew' WHERE id='native-page'`)
+		}, mutate: func(t *testing.T, f *pagesTransferRig) {
+			mustExec(t, f.db, `DELETE FROM crew_members WHERE id='scope-issuer'`)
+			mustExec(t, f.db, `INSERT INTO crew_members(id,crew_id,user_id) VALUES('scope-issuer','scope-crew',?)`, f.adminID)
 		}},
 		{name: "transfer this page owner away and back", retire: true, mutate: func(t *testing.T, f *pagesTransferRig) {
 			mustExec(t, f.db, `UPDATE pages SET owner_user_id=? WHERE id='native-page'`, f.adminID)
