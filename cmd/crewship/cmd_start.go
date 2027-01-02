@@ -107,6 +107,9 @@ var startCmd = &cobra.Command{
 			case preflight.RuntimeInstalledNotRunning:
 				fmt.Fprintln(os.Stderr, preflight.Guidance(goruntime.GOOS, pf))
 				return fmt.Errorf("container runtime installed but not running")
+			case preflight.RuntimeAccessDenied:
+				fmt.Fprintln(os.Stderr, preflight.Guidance(goruntime.GOOS, pf))
+				return fmt.Errorf("no permission to use the container runtime socket %s", pf.Socket)
 			default:
 				fmt.Fprintln(os.Stderr, preflight.Guidance(goruntime.GOOS, pf))
 				return fmt.Errorf("no container runtime found")
