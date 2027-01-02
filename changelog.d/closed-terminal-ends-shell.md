@@ -1,0 +1,1 @@
+- **A closed terminal no longer keeps its crew busy.** The shell and the commands started in it stayed in the crew's container after the window was closed, so a change of the crew's allowed domains or image could wait for good. They now end with the window. Agents and other windows are not affected.

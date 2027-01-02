@@ -24,6 +24,8 @@ Scoped to the selected agent or crew container:
 | **Files** | Browse + edit the agent's home dir or the crew's shared tree |
 | **Logs** | An agent's container log (agents only) |
 
+Closing the terminal, or losing the connection to it, ends its shell and every command still running in it, also one started with `nohup`. Opening it again starts a new shell. To leave a command running, type `exit` after starting it in the background, or start it with `setsid`. The crew then counts as busy until that command ends, and a change of its allowed domains or image waits for it. Agents and other open terminals are not affected.
+
 Messages from teammates are on the agent's **Overview**; a crew's containers, image and services are on its **Environment** tab.
 
 ## CLI parity

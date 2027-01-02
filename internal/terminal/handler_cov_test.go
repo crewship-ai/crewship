@@ -673,9 +673,8 @@ func TestServeHTTP_AttachMode(t *testing.T) {
 			time.Sleep(5 * time.Millisecond)
 		}
 		cfg := im.config()
-		want := []string{"tmux", "attach", "-t", "agent-agent-1-r1"}
-		if len(cfg.Cmd) != len(want) || cfg.Cmd[0] != "tmux" || cfg.Cmd[3] != "agent-agent-1-r1" {
-			t.Errorf("attach Cmd = %v, want %v", cfg.Cmd, want)
+		if len(cfg.Cmd) != 5 || !strings.Contains(cfg.Cmd[2], `tmux attach -t "$1"`) || !strings.HasPrefix(cfg.Cmd[3], "crewship-terminal-") || cfg.Cmd[4] != "agent-agent-1-r1" {
+			t.Errorf("attach Cmd = %v, want tmux attach to agent-agent-1-r1 with a marker", cfg.Cmd)
 		}
 		if cfg.WorkingDir != "" {
 			t.Errorf("attach WorkingDir = %q, want empty", cfg.WorkingDir)
