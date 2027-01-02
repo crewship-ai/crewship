@@ -12,8 +12,8 @@ elif [ "$RUNTIME_KIND" = podman-rootless ]; then
   sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
   sudo install -d -o crewship -g crewship -m 0750 /var/lib/crewship
   sudo usermod --add-subuids 300000-365535 --add-subgids 300000-365535 crewship
-  echo 'host sets for every account:'; grep -n XDG_RUNTIME_DIR /etc/environment /etc/security/pam_env.conf || echo nothing
-  sudo sed -i '/^XDG_RUNTIME_DIR=/d' /etc/environment
+  echo 'host sets for every account:'; grep -nE '^(XDG_|HOME=|DOCKER_|CONTAINER)|/home/|/run/user/' /etc/environment | cut -c1-120
+  printf 'PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"\n' | sudo tee /etc/environment > /dev/null
   sudo loginctl enable-linger crewship; sleep 3
   ls -ld /run/user/$U /run/user/$U/bus || true; systemctl is-active user@$U || true
   sudo systemctl --user -M crewship@ enable --now podman.socket || {

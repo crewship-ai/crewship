@@ -8,7 +8,7 @@ ping_from() { # $1 label, then the sandbox settings of the service
   sudo env -i PATH=/usr/bin:/bin systemd-run --quiet --pipe --wait -p User=crewship -p Group=crewship -p NoNewPrivileges=yes -p ProtectSystem=full "${p[@]}" \
     bash -c "cd /; ls -ld $SOCK 2>&1; for i in 1 2 3; do curl -s -m 20 -o /dev/null -w 'ping %{http_code} after %{time_total}s %{errormsg}\n' --unix-socket $SOCK http://d/_ping; done" 2>&1 | sed "s/^/$n: /"
 }
-echo "user manager: $(user show-environment | grep XDG_RUNTIME_DIR)"
+echo "user manager: $(user show-environment | grep -E '^(XDG_|HOME)' | tr '\n' ' ')"
 sudo systemctl stop crewship; sudo rm -f $D/rootless.conf; user reset-failed podman.socket podman.service; user restart podman.socket; sleep 1
 ping_from 'plain account' ProtectHome=no; ping_from 'sandbox as shipped' ProtectHome=yes
 echo "RESULT socket alive before the trial: $(user is-active podman.socket)"
