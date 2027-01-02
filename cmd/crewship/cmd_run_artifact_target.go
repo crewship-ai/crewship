@@ -110,7 +110,7 @@ func sendRefused(msg *cli.WSMessage) (error, bool) {
 		return nil, false
 	}
 	var payload struct {
-		Code string `json:"code"`
+		Code string `json:"code" yaml:"code"`
 	}
 	_ = json.Unmarshal(msg.Payload, &payload)
 	reason, _ := cli.CloseReason(msg)
