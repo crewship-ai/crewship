@@ -125,8 +125,8 @@ func TestSeedAgents_RunTimeout(t *testing.T) {
 	t.Parallel()
 
 	for _, agent := range Agents {
-		if agent.TimeoutSeconds != 7200 {
-			t.Errorf("agent %s timeout_seconds = %d, want 7200", agent.Slug, agent.TimeoutSeconds)
+		if agent.TimeoutSeconds != 0 {
+			t.Errorf("agent %s timeout_seconds = %d, want 0 (no limit)", agent.Slug, agent.TimeoutSeconds)
 		}
 	}
 }

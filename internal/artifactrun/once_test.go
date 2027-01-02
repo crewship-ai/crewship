@@ -23,24 +23,24 @@ func TestOnce_RemembersAndStaysBounded(t *testing.T) {
 	}
 }
 
-// A key is remembered for MaxTTL, the longest a run lives, and then is
+// A key is remembered for onceFor and then is
 // first again; past the limit, expired keys go before anything else.
 func TestOnce_ForgetsAfterTheLongestRun(t *testing.T) {
 	at := time.Now()
 	o := Once{now: func() time.Time { return at }}
 	o.First("run")
-	at = at.Add(MaxTTL - time.Second)
+	at = at.Add(onceFor - time.Second)
 	if o.First("run") {
-		t.Fatal("a key was forgotten before MaxTTL")
+		t.Fatal("a key was forgotten before onceFor")
 	}
 	at = at.Add(2 * time.Second)
 	if !o.First("run") {
-		t.Fatal("a key was remembered past MaxTTL")
+		t.Fatal("a key was remembered past onceFor")
 	}
 	for i := 0; i < onceLimit-1; i++ {
 		o.First(fmt.Sprint("old", i))
 	}
-	at = at.Add(MaxTTL)
+	at = at.Add(onceFor)
 	o.First("fresh")
 	if o.First("fresh") || o.Len() != 1 {
 		t.Fatalf("past the limit the expired keys were not dropped first: %d kept", o.Len())

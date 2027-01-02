@@ -69,8 +69,8 @@ so a start can be held on that provider too.
 
 ## When a hold runs out
 
-A hold is not infinite: it ends when the run's own deadline does — 30 minutes
-for a chat or agent run, 45 for the scheduler. When that happens the failure
+A hold ends when the run's own time limit does. An agent without a limit waits
+until there is room or somebody stops it. When a limit runs out the failure
 names the resource that ran out rather than blaming provisioning:
 
 ```

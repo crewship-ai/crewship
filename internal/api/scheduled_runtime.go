@@ -123,13 +123,12 @@ func (rt *ScheduledRuntime) Run(ctx context.Context, a dispatch.Assignment, star
 	}
 	// From here on it is the agent's time. The dispatcher separately owns stop
 	// and reconciliation when this deadline fires.
-	runCtx, endRun := context.WithTimeout(runCtx, unattendedRunTimeout(info.TimeoutSecs))
+	runCtx, endRun := withUnattendedDeadline(runCtx, info.TimeoutSecs)
 	defer endRun()
 	req := info.ToAgentRunRequest(chatbridge.AgentRunOverrides{
 		ChatID: chatID, ContainerID: containerID, UserMessage: in.Prompt,
 		LLMModel: info.LLMModel, TimeoutSecs: info.TimeoutSecs,
 		MemoryMB: info.MemoryMB, CPUs: info.CPUs,
-		MaxTurns: orchestrator.RoutineMaxTurns,
 	})
 	req.RuntimeUse = runtimeUse
 	if req.CrewID == "" {

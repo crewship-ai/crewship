@@ -121,7 +121,7 @@ crewship agent create --name "Viktor" --crew backend-team --role LEAD
 | `--llm-model` | `string` | | LLM model (e.g., `claude-haiku-4-5`). |
 | `--memory` | `bool` | `false` | Enable memory. |
 | `--lead-mode` | `string` | | Lead mode: `active` or `passive`. |
-| `--timeout` | `int` | `0` | Timeout in seconds. |
+| `--timeout` | `int` | `0` | Time limit of one run in seconds; `0` = no limit. |
 | `--assign-credentials` | `bool` | `false` | Assign the workspace credentials that match the agent's provider, as the New crew dialog does. Only a workspace owner or admin can; for other roles the flag is ignored. Without it, assign them with `crewship credential assign`. |
 | `--avatar-seed` | `string` | _(the agent slug)_ | Avatar seed for avatar generation. |
 | `--avatar-style` | `string` | _(the crew's, else `voxel-bot`)_ | Avatar style, one of the [avatar styles](/api-reference/agents#avatar-styles), for example `voxel-bot`, `voxel-art`, `bottts-neutral`, `pixel-art`. An unknown slug fails before anything is sent. |
@@ -163,7 +163,7 @@ crewship agent update <slug-or-id> --role LEAD --memory
 | `--suggested-prompts` | `string` | | Chat suggestions shown as buttons under an empty conversation: one per line, max 8 lines, max 120 characters each. Text or `@file.txt`. Pass `""` to clear, after which the agent shows the built-in defaults. |
 | `--ask-forms` | `string` | | Ask forms as a JSON array: max 4 forms, max 6 fields each. Almost always `@forms.json`. Pass `""` to clear. Preview one with `agent ask-preview`. |
 | `--lead-mode` | `string` | | Lead mode. |
-| `--timeout` | `int` | `0` | Timeout in seconds. |
+| `--timeout` | `int` | `0` | Time limit of one run in seconds; `0` = no limit. |
 | `--schedule-cron` | `string` | | Cron expression to run the agent on a schedule (e.g. `*/5 * * * *`); empty string clears it. |
 | `--schedule-prompt` | `string` | | Prompt the scheduled run sends to the agent. |
 | `--schedule-enabled` | `bool` | `false` | Enable/disable the agent's cron schedule. |

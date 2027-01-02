@@ -43,7 +43,7 @@ The `MissionEngine` is the central orchestrator. Its behaviour is governed by a 
 |-----------|-------|--------|
 | Polling interval | 3 seconds | `time.NewTicker(3 * time.Second)` |
 | Circuit breaker threshold | 3 consecutive failures | `circuitBreakerThreshold = 3` |
-| Mission timeout | 2 hours | `missionTimeoutDefault = 2 * time.Hour` |
+| Mission timeout | none | a mission runs until its tasks are done or it is stopped |
 | Max result summary | 8,000 chars | `maxResultSummaryLen = 8000` |
 | Max brief total | 32,000 bytes | `maxBriefTotalLen = 32000` |
 | Per-dependency output truncation | 4,000 chars | `maxDepOutputLen = 4000` |
@@ -443,7 +443,7 @@ Each event includes a UTC timestamp.
 | `task_retry` | `task_id`, `agent` | LoopController resets a task for retry |
 | `mission_deadlock` | `mission_id` | All tasks BLOCKED with no progress |
 | `mission_REVIEW` | `mission_id` | All tasks terminal, mission entering review |
-| `mission_timeout` | `mission_id` | Mission exceeded 2-hour timeout |
+| `mission_timeout` | `mission_id` | Written by older versions, which ended a mission after 2 hours |
 </Accordion>
  The progress file is append-only and agents can read it during retry iterations to understand what happened in previous attempts (the Ralph Loop "external state" pattern).
 

@@ -311,7 +311,7 @@ headers to say "showing 1–100 of 103" instead of calling a page the whole.
     "system_prompt": "You are a Go backend developer...",
     "avatar_seed": "backend-dev",
     "avatar_style": "bottts",
-    "timeout_seconds": 1800,
+    "timeout_seconds": 0,
     "tool_profile": "CODING",
     "memory_enabled": true,
     "cli_tools": null,
@@ -367,7 +367,7 @@ headers to say "showing 1–100 of 103" instead of calling a page the whole.
 | `avatar_seed` | string? | Seed for avatar generation |
 | `avatar_style` | string? | Avatar style slug (e.g., `"voxel-bot"`, `"pixel-art"`); `null` follows the crew's style, else the default. See [Avatar styles](#avatar-styles). |
 | `avatar_url` | string? | Serve URL for the agent's **stored** avatar, or `null` when it has none and is still generated from the seed. See [Agent avatars](#agent-avatars). |
-| `timeout_seconds` | integer | Maximum execution time |
+| `timeout_seconds` | integer | Time limit of one run in seconds; `0` = no limit |
 | `tool_profile` | string | Tool access profile |
 | `memory_enabled` | boolean | Whether agent memory is enabled |
 | `suggested_prompts` | string? | Chat suggestions offered under an empty conversation, one per line (max 8, max 120 chars each). `null` when unconfigured -- the chat then shows the built-in defaults |
@@ -416,7 +416,7 @@ POST /api/v1/agents?workspace_id={workspaceId}
 | `system_prompt` | string | No | `null` | System prompt |
 | `avatar_seed` | string | No | `null` | Avatar seed |
 | `avatar_style` | string | No | `null` | Avatar style slug ([Avatar styles](#avatar-styles)); `null` follows the crew, else Voxel Bot. An unknown slug is a `400`. |
-| `timeout_seconds` | integer | No | `1800` | Max execution time in seconds |
+| `timeout_seconds` | integer | No | `0` | Time limit of one run in seconds; `0` = no limit |
 | `tool_profile` | string | No | `"CODING"` | Tool profile |
 | `memory_enabled` | boolean | No | `false` | Enable agent memory |
 

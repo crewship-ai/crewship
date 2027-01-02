@@ -34,21 +34,9 @@ func (claudeCodeAdapter) Name() string { return "CLAUDE_CODE" }
 // --output-format stream-json) — verified against the real CLI (v2.1.x).
 const promptArgMaxBytes = 96 * 1024
 
-// Non-interactive launches retain a turn cap. Scheduled jobs set the tighter routine cap.
-const (
-	DefaultMaxTurns = 50
-	RoutineMaxTurns = 20
-)
-
-func resolveMaxTurns(req AgentRunRequest) int {
-	if req.MaxTurns > 0 {
-		return req.MaxTurns
-	}
-	if req.InteractiveChat {
-		return 0
-	}
-	return DefaultMaxTurns
-}
+// RoutineMaxTurns is the turn cap of a routine step. No other run has one
+// unless its caller asks for it.
+const RoutineMaxTurns = 20
 
 // claudePromptViaStdin is the shared predicate behind PromptViaStdin and the
 // arg-omission branch in BuildCommand so the two never disagree.
@@ -127,8 +115,8 @@ func (claudeCodeAdapter) BuildCommand(req AgentRunRequest) []string {
 		tools = ""
 	}
 	cmd = append(cmd, "--tools", tools)
-	if turns := resolveMaxTurns(req); turns > 0 {
-		cmd = append(cmd, "--max-turns", strconv.Itoa(turns))
+	if req.MaxTurns > 0 {
+		cmd = append(cmd, "--max-turns", strconv.Itoa(req.MaxTurns))
 	}
 	// WriteMCPConfig provides first-party servers such as routines even
 	// without user-declared servers or automatic memory tools.

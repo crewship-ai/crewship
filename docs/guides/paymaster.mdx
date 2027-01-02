@@ -226,19 +226,13 @@ Example: `CREWSHIP_AUX_CURATOR_MODEL=llama3.1 CREWSHIP_AUX_CURATOR_PROVIDER=olla
 
 Delegated **worker** sub-agents (a lead handing a bounded sub-task to a crew member) rarely need the top model tier. Set `CREWSHIP_SUBAGENT_MODEL` to route them to a cheaper model; the lead planner keeps its own configured model. Unset = each agent uses its own model (no downgrade), so this is a pure opt-in.
 
-### Turn caps and loop guard
+### Turn caps and repeated calls
 
-In interactive chat, Crewship omits Claude Code's `--max-turns` flag unless you set a positive limit. For example, `crewship run <agent> --max-turns 15 "..."` caps that run at 15 turns. The same option works with `crewship ask`. A value of `0` leaves the limit unset in chat. Scheduled routines keep their 20-turn cap and other non-interactive Claude Code runs default to 50 turns.
+In interactive chat, Crewship omits Claude Code's `--max-turns` flag unless you set a positive limit. For example, `crewship run <agent> --max-turns 15 "..."` caps that run at 15 turns. The same option works with `crewship ask`. A value of `0` leaves the limit unset in chat. A step of a routine keeps its 20-turn cap. Other background runs have none.
 
 In interactive chat, an agent may poll the same job many times before it finishes. Neither the number of calls nor identical arguments stop the run. You can still use **Stop**. Permissions, configured budgets and timeouts still apply.
 
-Nobody watches a background run (a routine, a webhook or delegated work), so there a **loop guard** stays on for every CLI. It stops the run after five identical tool calls in a row, with the same tool name and the same input. Waiting for the result of handed-over work does not count when the calls are at least 10 seconds apart. Any different call starts the count again. A call whose input is missing or `null` never counts, because such calls cannot be told apart. In every case the agent stays busy until its process is confirmed to have ended, so no second run starts beside it.
-
-What else happens depends on the run:
-
-- **Ordinary runs:** Crewship stops the agent's process. The run fails, and its `exec.command` journal entry has `reason: loop_detected`. If you stop the run yourself while Crewship waits for the process to end, the run is recorded as cancelled.
-- **Private runs:** Crewship stops reading the output but does not stop the process. It waits for the process to end and does not record the loop as the reason.
-- **Runs with protected output capture on the host:** Crewship tries to stop the process once, then waits for it to end. It does not record the loop as the reason.
+Nobody watches a background run (a routine, a webhook or delegated work), so Crewship notes when an agent makes five identical tool calls in a row, with the same tool name and the same input. The run goes on: the note is a warning in the server log and in the journal (`exec.command` with `reason: repeated_tool_call`), so that you can look at the run and stop it. A private run is noted in the log only, without the tool. Waiting for the result of handed-over work does not count when the calls are at least 10 seconds apart. Any different call starts the count again. A call whose input is missing or `null` never counts, because such calls cannot be told apart.
 
 ## Rate-card snapshotting
 

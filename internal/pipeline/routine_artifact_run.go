@@ -40,6 +40,10 @@ var scheduleCreatorRoles = map[string]bool{"OWNER": true, "ADMIN": true, "MANAGE
 // per step.
 var withheldJournaled artifactrun.Once
 
+// maxRoutineArtifactAccess bounds a step's access to artifacts even when its end
+// is never reported.
+const maxRoutineArtifactAccess = 2 * time.Hour
+
 // routineArtifactAdmission decides whether one routine step may get an
 // artifact run capability (#5339), and which trigger it records as. Never
 // when an agent invoked the run or authored the routine. Otherwise:
@@ -345,7 +349,11 @@ func recordRoutineArtifactRun(ctx context.Context, db *sql.DB, logger *slog.Logg
 	if len(source) > 500 {
 		source = source[:500]
 	}
-	capability, err := artifactrun.Record(ctx, db, artifactrun.Run{WorkspaceID: req.WorkspaceID, CrewID: crewID, AgentID: agentID, RunID: runID, Trigger: trigger, Source: source}, artifactrun.TTLFor(timeout))
+	ttl := artifactrun.TTLFor(timeout)
+	if ttl == 0 || ttl > maxRoutineArtifactAccess {
+		ttl = maxRoutineArtifactAccess
+	}
+	capability, err := artifactrun.Record(ctx, db, artifactrun.Run{WorkspaceID: req.WorkspaceID, CrewID: crewID, AgentID: agentID, RunID: runID, Trigger: trigger, Source: source}, ttl)
 	if err != nil {
 		if logger != nil {
 			logger.Warn("unattended artifact run not recorded; the step reaches no artifact", "run_id", runID, "error", err)
