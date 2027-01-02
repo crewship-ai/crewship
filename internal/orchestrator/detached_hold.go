@@ -40,6 +40,7 @@ type detachedHold struct {
 	requireExecTerminal bool
 	loopDetected        bool // the loop guard ended it, see LoopDetectedOrigin
 	limitReached        bool // its own time limit ended it, which is no cancellation
+	restop              bool // a protected run that has to end, and did not yet
 	startUnknown        bool // the runtime never confirmed the start, see endUnknownStart
 	settled             bool // it ruled out a late one; only the watcher uses this
 	req                 AgentRunRequest
@@ -92,7 +93,7 @@ func (o *Orchestrator) detachedHoldRunID(agentID string) (string, bool) {
 //
 // Probe errors keep the hold and retry: "cannot answer" is not "gone", and
 // dropping the hold on an unreachable container is the inference this whole
-// mechanism exists to refuse. Every tenth tick re-attempts a bounded stop,
+// mechanism exists to refuse. Every tenth tick, or minute, re-attempts a bounded stop,
 // because a wedged exec that ignored one signal may honour the next.
 func (o *Orchestrator) watchDetachedHold(h *detachedHold, poll time.Duration) {
 	if h.req.strictContentPrivacy {
@@ -117,6 +118,20 @@ func (o *Orchestrator) watchDetachedHold(h *detachedHold, poll time.Duration) {
 	capTimer := time.NewTimer(alertAfter)
 	defer capTimer.Stop()
 	ticks := 0
+	// The stop is asked for again every tenth look, and at least once a minute
+	// when the looks have slowed down.
+	restopEvery := 10 * poll
+	if restopEvery > time.Minute {
+		restopEvery = time.Minute
+	}
+	restopped := time.Now()
+	restopDue := func() bool {
+		if time.Since(restopped) < restopEvery-restopEvery/10 {
+			return false
+		}
+		restopped = time.Now()
+		return true
+	}
 	for {
 		select {
 		case <-h.done:
@@ -200,6 +215,9 @@ func (o *Orchestrator) watchDetachedHold(h *detachedHold, poll time.Duration) {
 					o.closeProtectedHostHold(h)
 					return
 				}
+				if h.restop && !o.leaving.Load() && restopDue() {
+					o.restopProtectedHold(h)
+				}
 				continue
 			}
 			ticks++
@@ -213,10 +231,8 @@ func (o *Orchestrator) watchDetachedHold(h *detachedHold, poll time.Duration) {
 				o.closeDetachedHold(h, true)
 				return
 			case err == nil && alive:
-				if ticks%10 == 0 {
-					if o.restopDetachedHold(h) {
-						return
-					}
+				if restopDue() && o.restopDetachedHold(h) {
+					return
 				}
 			default:
 				// Unanswerable, not gone. Throttled: an unreachable
@@ -228,6 +244,18 @@ func (o *Orchestrator) watchDetachedHold(h *detachedHold, poll time.Duration) {
 				}
 			}
 		}
+	}
+}
+
+// restopProtectedHold asks again for the end of a protected run. Its output
+// says when that end is proven, see watchDetachedHold.
+func (o *Orchestrator) restopProtectedHold(h *detachedHold) {
+	ctx, cancel := context.WithTimeout(context.Background(), preflightExecTimeout)
+	defer cancel()
+	if _, err := o.StopRunAt(ctx, RunLocation{
+		ContainerID: h.containerID, AgentSlug: h.agentSlug, RunID: h.runID, Managed: h.req.managedLaunch != nil,
+	}); err != nil {
+		o.loggerForRun(h.req).Debug("protected hold: the agent did not end yet", "agent_id", h.req.AgentID, "run_id", h.runID, "error", err)
 	}
 }
 
@@ -324,7 +352,7 @@ func (o *Orchestrator) closeDetachedHoldAs(h *detachedHold, confirmedGone, cance
 
 // Protected captures retain terminal/outcome authority in server replay. This
 // watcher only releases resources after a natural complete stream or an
-// authoritatively absent container, and never restops on observer loss.
+// authoritatively absent container. Losing only the observer never restops it.
 func (o *Orchestrator) closeProtectedHostHold(h *detachedHold) {
 	h.once.Do(func() {
 		if h.finalize != nil {

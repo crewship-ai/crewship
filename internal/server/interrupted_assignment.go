@@ -28,7 +28,7 @@ func (s *Server) settleInterruptedAssignments(ctx context.Context) error {
 		return err
 	}
 	waiting := map[string]time.Time{}
-	var failures []error
+	var failures, held []error
 	for _, p := range parked {
 		if ctx.Err() != nil {
 			break
@@ -43,12 +43,16 @@ func (s *Server) settleInterruptedAssignments(ctx context.Context) error {
 				since = time.Now()
 			}
 			waiting[p.RunID] = since
-			ended, err = s.interruptedRunEnded(ctx, p.RunID, since)
+			var why string
+			ended, why, err = s.interruptedRunEnded(ctx, p.RunID, since)
 			if err != nil {
 				failures = append(failures, fmt.Errorf("interrupted assignment run %s: %w", p.RunID, err))
 				continue
 			}
 			if !ended {
+				if why != "" {
+					held = append(held, fmt.Errorf("run %s: %s", p.RunID, why))
+				}
 				continue
 			}
 		}
@@ -57,25 +61,29 @@ func (s *Server) settleInterruptedAssignments(ctx context.Context) error {
 		}
 	}
 	s.interruptedAssignments = waiting
+	if text := s.interruptedHeld.changed(errors.Join(held...)); text != "" && s.logger != nil {
+		s.logger.Warn("interrupted assignments keep their agents", "reason", text)
+	}
 	return errors.Join(failures...)
 }
 
 // interruptedRunEnded reports whether no process of the run is left and no
 // result of it is coming any more. since is when the run was first looked at.
-func (s *Server) interruptedRunEnded(ctx context.Context, runID string, since time.Time) (bool, error) {
+// why tells what the run is still held by, except for a short wait.
+func (s *Server) interruptedRunEnded(ctx context.Context, runID string, since time.Time) (ended bool, why string, err error) {
 	if s.state == nil || s.container == nil {
-		return false, nil
+		return false, "there is no container runtime to ask", nil
 	}
 	raw, err := s.state.Get(ctx, "agent_runs", runID)
 	if err != nil || len(raw) == 0 {
-		return false, err
+		return false, "its record is missing", err
 	}
 	var run orchestrator.RunState
 	if err := json.Unmarshal(raw, &run); err != nil {
-		return false, err
+		return false, "", err
 	}
 	if run.ID != runID {
-		return false, nil
+		return false, "its record names another run", nil
 	}
 	captured := run.Output != nil && run.Output.Version == 2
 	if captured && run.Output.Unprojected != "" {
@@ -90,39 +98,39 @@ func (s *Server) interruptedRunEnded(ctx context.Context, runID string, since ti
 			grace = unreadableCaptureGrace
 		}
 		if time.Since(since) < grace {
-			return false, nil
+			return false, "", nil
 		}
 		// A finished reply is the outcome however long it takes to read in. Only
 		// one that the agent never finished is none.
 		if readErr == nil && snapshot.Complete && snapshot.Result.Reason == "exited" {
 			analysis, _, err := s.readRetainedRun(ctx, run, false)
 			if err != nil || !analysis.Unknown {
-				return false, err
+				return false, "its finished reply is not read in yet", err
 			}
 		}
 	}
-	if gone, err := s.noProcessLeft(ctx, run, captured); err != nil || !gone || !captured {
-		return gone && err == nil, err
+	if gone, why, err := s.noProcessLeft(ctx, run, captured); err != nil || !gone || !captured {
+		return gone && err == nil, why, err
 	}
 	if !s.lockRetainedOutput(ctx) {
-		return false, nil
+		return false, "", nil
 	}
 	defer s.retainedOutputMu.Unlock()
 	if err := s.orchestrator.SettleLostCapture(ctx, run, false); err != nil {
-		return false, err
+		return false, "", err
 	}
 	// The stop that a person had asked for is the outcome of its run.
-	return true, s.flushRecoveredStops(ctx)
+	return true, "", s.flushRecoveredStops(ctx)
 }
 
 // noProcessLeft asks for the end of the container, or of the start the run
 // belongs to. In a container that runs on, the execution itself must be over
 // and nothing that it started may be left.
-func (s *Server) noProcessLeft(ctx context.Context, run orchestrator.RunState, captured bool) (bool, error) {
+func (s *Server) noProcessLeft(ctx context.Context, run orchestrator.RunState, captured bool) (gone bool, why string, err error) {
 	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	if gone, err := orchestrator.RunRuntimeEnded(probe, s.container, run); err != nil || gone || !captured {
-		return gone && err == nil, err
+		return gone && err == nil, "its container still runs", err
 	}
 	return s.orchestrator.RunEndedLeavingNothing(ctx, run)
 }

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,6 +35,8 @@ func init() {
 		CompletionPath      string `json:"completion_path"`
 		StopPath            string `json:"stop_path"`
 		ProviderStopReceipt bool   `json:"provider_stop_receipt"`
+		HelperStopFails     bool   `json:"helper_stop_fails"`
+		Output              string `json:"output"`
 	}
 	parseErr := json.Unmarshal(input.Authority, &fixture)
 	if err != nil || parseErr != nil || !fixture.TestFixture {
@@ -43,8 +46,9 @@ func init() {
 	if fixture.ProviderStopReceipt {
 		stopDirectory = input.Directory
 	}
-	_, err = runoutput.CaptureHost(context.Background(), input, runAgentHostExecutor{polling: fixture.Polling, delay: fixture.Delay, stopPath: fixture.StopPath, stopDirectory: stopDirectory})
-	if err != nil {
+	_, err = runoutput.CaptureHost(context.Background(), input, runAgentHostExecutor{polling: fixture.Polling, delay: fixture.Delay, stopPath: fixture.StopPath, stopDirectory: stopDirectory, stopFails: fixture.HelperStopFails, output: fixture.Output})
+	// At its limit the helper cuts the output off, and says so.
+	if err != nil && !fixture.HelperStopFails && fixture.Output != "breaks" && time.Now().Before(input.Deadline) {
 		os.Exit(125)
 	}
 	// Terminal output precedes capacity settlement; signal only after all capture writes finish.
@@ -61,6 +65,8 @@ type runAgentHostExecutor struct {
 	delay         bool
 	stopPath      string
 	stopDirectory string
+	stopFails     bool
+	output        string // "floods" or "breaks" once the agent is at work
 }
 
 func runAgentHostOutputRoot(t *testing.T) string {
@@ -87,7 +93,18 @@ func (e runAgentHostExecutor) Start(context.Context, runoutput.HostCommand) (*ru
 	if e.stopPath != "" {
 		reader, writer := io.Pipe()
 		go func() {
-			_, _ = io.WriteString(writer, prefix+`{"type":"content_block_delta","delta":{"type":"text_delta","text":"working"}}`+"\n")
+			_, _ = io.WriteString(writer, prefix+`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"working"}}}`+"\n")
+			line := `{"type":"system","subtype":"status","note":"` + strings.Repeat("x", 32<<10) + `"}` + "\n"
+			if e.output == "breaks" {
+				_, _ = io.WriteString(writer, line)
+				_ = writer.CloseWithError(errors.New("connection to the runtime lost"))
+				return
+			}
+			for e.output == "floods" {
+				if _, err := io.WriteString(writer, line); err != nil {
+					return
+				}
+			}
 			for {
 				if _, err := os.Stat(e.stopPath); err == nil {
 					break
@@ -124,6 +141,9 @@ func (e runAgentHostExecutor) Stop(_ context.Context, id string) error {
 	if id != "host-heavy-exec" {
 		return errors.New("wrong execution identity")
 	}
+	if e.stopFails {
+		return errors.New("the runtime did not take the stop")
+	}
 	if e.stopPath != "" {
 		if e.stopDirectory != "" {
 			if err := runoutput.RequestHostStop(e.stopDirectory); err != nil {
@@ -149,6 +169,15 @@ type runAgentHostProvider struct {
 	completionPath      string
 	stopPath            string
 	providerStopReceipt bool
+	helperStopFails     bool
+	output              string
+	stopsToFail         atomic.Int64  // of the server's own stops
+	prepareDelay        time.Duration // of each exec that prepares the container
+}
+
+func (p *runAgentHostProvider) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
+	time.Sleep(p.prepareDelay)
+	return p.covContainer.Exec(ctx, cfg)
 }
 
 func (*runAgentHostProvider) SupportsHostCapture() bool { return true }
@@ -160,6 +189,8 @@ func (p *runAgentHostProvider) PrepareHostCapture(_ context.Context, cfg provide
 	p.prepared = append(p.prepared, cfg)
 	fixture := map[string]any{"test_fixture": true, "delay": p.delay}
 	fixture["polling"] = p.polling
+	fixture["helper_stop_fails"] = p.helperStopFails
+	fixture["output"] = p.output
 	fixture["provider_stop_receipt"] = p.providerStopReceipt
 	if p.stopPath != "" {
 		fixture["stop_path"] = p.stopPath
@@ -176,7 +207,7 @@ func (p *runAgentHostProvider) RestoreHostCapture(input runoutput.HostInput, _ s
 		if p.providerStopReceipt {
 			stopDirectory = input.Directory
 		}
-		return runAgentHostExecutor{stopPath: p.stopPath, stopDirectory: stopDirectory}, io.NopCloser(strings.NewReader("")), nil
+		return runAgentHostExecutor{stopPath: p.stopPath, stopDirectory: stopDirectory, stopFails: p.stopsToFail.Add(-1) >= 0}, io.NopCloser(strings.NewReader("")), nil
 	}
 	return nil, nil, errors.New("completed fixture must not restore")
 }
@@ -280,7 +311,7 @@ func TestHostRunAgentObserverCancellationRetainsHomeThenRecoversResult(t *testin
 	req.OnExecTerminal = func(int) { terminalObserved = true }
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	req.OnExecStarted = func(string) { cancel() }
+	req.OnExecStarted = func(string) { o.LeaveRuns(); cancel() } // the server goes down
 	if err := o.RunAgent(ctx, req, nil); !errors.Is(err, ErrHostCaptureUnconfirmed) {
 		t.Fatalf("observer cancellation=%v", err)
 	}

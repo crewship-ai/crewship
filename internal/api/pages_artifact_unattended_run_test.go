@@ -14,6 +14,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/artifactrun"
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/pipeline"
 	"github.com/crewship-ai/crewship/internal/runauthority"
 	"github.com/crewship-ai/crewship/internal/tsformat"
@@ -563,9 +564,13 @@ func TestUnattendedRun_PrivateWithALiveGrantIsRefusedLikeMissing(t *testing.T) {
 
 // The api producers' capability lives as long as their hard run deadline.
 func TestUnattendedRun_ProducerTTLCoversTheRunDeadline(t *testing.T) {
-	for name, deadline := range map[string]time.Duration{"webhook": webhookAgentRunTimeout, "scheduled": scheduledAgentRunTimeout} {
+	for _, secs := range []int{0, 600, 5400} {
+		deadline := unattendedRunTimeout(secs)
+		if limit := orchestrator.RunLimit(secs); deadline <= limit {
+			t.Fatalf("an agent with a limit of %s would be ended after %s", limit, deadline)
+		}
 		if ttl := artifactrun.TTLFor(deadline); ttl < deadline || ttl > artifactrun.MaxTTL {
-			t.Fatalf("%s: ttl %s for a %s run", name, ttl, deadline)
+			t.Fatalf("ttl %s for a %s run", ttl, deadline)
 		}
 	}
 }

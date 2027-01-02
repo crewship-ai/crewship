@@ -256,11 +256,47 @@ func (s *Server) recoveredRuntimeAbsent(ctx context.Context, run orchestrator.Ru
 		if err != nil || alive {
 			return false
 		}
+		// The CLI may end with the server while a command it had started works
+		// on in a session of its own. A stop, and work that a person has closed,
+		// need only the end of the agent.
+		if !closed && !run.StopUnderWay() && !s.orchestrator.RunLeftNothing(ctx, run) {
+			return false
+		}
 	default:
 		return false
 	}
 
 	return true
+}
+
+// overdueRunInterval is how often a run that has to end is asked to.
+const overdueRunInterval = 30 * time.Second
+
+// endOverdueRuns asks for the end of each protected run an earlier server left
+// at work although it has to end, until it does. What the run had finished by
+// then is kept: the recovery of its output settles it either way.
+func (s *Server) endOverdueRuns(ctx context.Context) {
+	s.recoveredRuntimesMu.Lock()
+	var ids []string
+	for id, run := range s.recoveredRuntimes {
+		if run.Output != nil {
+			ids = append(ids, id)
+		}
+	}
+	s.recoveredRuntimesMu.Unlock()
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			return
+		}
+		one, cancel := context.WithTimeout(ctx, 10*time.Second)
+		asked, err := s.orchestrator.EndOverdueProtectedRun(one, id)
+		cancel()
+		if err != nil {
+			s.logger.Warn("an agent that has to end is still at work", "run_id", id, "error", err)
+		} else if asked {
+			s.logger.Info("ended an agent that an earlier server could not stop", "run_id", id)
+		}
+	}
 }
 
 // resumeRequestedStops finishes the stops a restart cut off, each on its own:
