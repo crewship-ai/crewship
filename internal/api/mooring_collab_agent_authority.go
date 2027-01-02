@@ -131,6 +131,7 @@ func (s *collaborationAgentMandateStore) checkTaskAuthority(ctx context.Context,
 		return proof, time.Time{}, errCollaborationAgentAccess
 	}
 	run := &artifactRunAuthority{WorkspaceID: a.workspaceID, AgentID: a.agentID, CrewID: a.crewID, RunID: a.runID, HumanUserID: a.humanUserID, ChatID: a.chatID, MessageID: task.messageID}
+	ctx = withArtifactRunSignIn(ctx, run)
 	if s.pages.checkOriginalUserArtifactRunPrincipal(ctx, run) != nil || !s.pages.artifactAgentPolicyAllows(ctx, a.workspaceID, a.crewID) {
 		return proof, time.Time{}, errCollaborationAgentAccess
 	}

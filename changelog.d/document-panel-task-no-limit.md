@@ -1,0 +1,1 @@
+- **An agent working from a document's panel has no step or time limit.** It no longer stops after 20 steps or an hour and works until it is done. Stop, signing out and losing access to the document still end it at once. Routine steps keep their limits.

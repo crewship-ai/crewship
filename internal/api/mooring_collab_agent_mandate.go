@@ -74,7 +74,7 @@ type collaborationAgentMandateBinding struct {
 	task             collaborationAgentTaskBinding
 	attempt          collaborationAgentAttemptBinding
 	credentialSHA256 [32]byte
-	expiresAt        time.Time
+	expiresAt        time.Time // of the run's access; the sign-in is checked again at every use
 }
 
 // Pending handles stay in the trusted host producer, never serialized in work
@@ -132,7 +132,7 @@ type collaborationAgentMandateStore struct {
 	clock       mooring.OwnerClock
 	fence       *collaborationIngressFence
 	workSeal    *collaborationAgentWorkSeal
-	ttl         time.Duration
+	ttl         time.Duration // 0: no limit of its own
 	capacity    int
 	incarnation string
 	pending     map[string]collaborationAgentPendingEntry
@@ -144,7 +144,7 @@ func newCollaborationAgentMandateStore(h *PageHandler, enabled bool, fence *coll
 	if !enabled {
 		return s, nil
 	}
-	if h == nil || h.db == nil || h.artifactMasterToken == "" || fence == nil || clock == nil || ttl <= 0 || ttl > time.Hour || capacity < 1 || capacity > 5000 {
+	if h == nil || h.db == nil || h.artifactMasterToken == "" || fence == nil || clock == nil || ttl < 0 || ttl > time.Hour || capacity < 1 || capacity > 5000 {
 		return nil, errCollaborationAgentAccess
 	}
 	incarnation, e := collaborationAgentRandomID()
@@ -175,6 +175,38 @@ func (s *collaborationAgentMandateStore) now() (string, int64, error) {
 		return "", 0, errCollaborationAgentAccess
 	}
 	return boot, int64(tick), nil
+}
+
+// until is the last moment of a task accepted at tick.
+func (s *collaborationAgentMandateStore) until(tick int64) int64 {
+	if s.ttl == 0 {
+		return math.MaxInt64
+	}
+	return tick + int64(s.ttl)
+}
+
+// makeRoomLocked forgets tasks whose work has ended, so that only waiting and
+// working ones use up the room. Nothing else would without a time limit. Such a
+// task has no access any more: every check reads its work item.
+func (s *collaborationAgentMandateStore) makeRoomLocked(ctx context.Context, tx *sql.Tx) {
+	if len(s.pending)+len(s.attached) < s.capacity {
+		return
+	}
+	over := func(work string) bool {
+		var over bool
+		err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM work_items WHERE id=? AND terminal_at IS NULL)`, work).Scan(&over)
+		return err == nil && over
+	}
+	for id, e := range s.pending {
+		if over(e.task.work.workID) {
+			delete(s.pending, id)
+		}
+	}
+	for id, e := range s.attached {
+		if over(e.binding.attempt.workID) {
+			delete(s.attached, id)
+		}
+	}
 }
 
 func (s *collaborationAgentMandateStore) pruneLocked(boot string, tick int64) {
@@ -318,11 +350,10 @@ func (s *collaborationAgentMandateStore) AttachConfirmedAttempt(ctx context.Cont
 	if e != nil || bootNow != boot || tickNow >= entry.expiresTick {
 		return "", errCollaborationAgentAccess
 	}
-	horizon := collaborationAgentEarlier(proof.credentialExpiry, principalExpiry)
-	if !horizon.IsZero() && !time.Now().Before(horizon) {
+	if horizon := collaborationAgentEarlier(proof.credentialExpiry, principalExpiry); !horizon.IsZero() && !time.Now().Before(horizon) {
 		return "", errCollaborationAgentAccess
 	}
-	binding := collaborationAgentMandateBinding{task: entry.task, attempt: a, credentialSHA256: sha256.Sum256([]byte(expected)), expiresAt: horizon}
+	binding := collaborationAgentMandateBinding{task: entry.task, attempt: a, credentialSHA256: sha256.Sum256([]byte(expected)), expiresAt: principalExpiry}
 	// Instance namespace is opaque; even an accidental random-ID collision
 	// cannot make an old instance's mandate name a new registry's record.
 	handle := s.incarnation + id

@@ -39,6 +39,7 @@ func (s *collaborationAgentMandateStore) StartTask(ctx context.Context, tx *sql.
 	boot, tick, e := s.now()
 	if e == nil {
 		s.pruneLocked(boot, tick)
+		s.makeRoomLocked(ctx, tx)
 		if len(s.pending)+len(s.attached) >= s.capacity {
 			e = errCollaborationAgentAccess
 		}
@@ -105,7 +106,16 @@ func (s *collaborationAgentMandateStore) StartTask(ctx context.Context, tx *sql.
 	if write {
 		scope = "pages:write"
 	}
-	deadline := collaborationAgentEarlier(proof.credentialExpiry, time.Now().Add(s.ttl))
+	// The request itself was checked above with its access token. The task is
+	// served while the person's session lasts, which every check looks up again.
+	// A command line token's own end still applies.
+	deadline := proof.credentialExpiry
+	if source.Kind == AuthKindSession {
+		deadline = time.Time{}
+	}
+	if s.ttl > 0 {
+		deadline = collaborationAgentEarlier(deadline, time.Now().Add(s.ttl))
+	}
 	accepted, e = work.NewStore(s.pages.db).AcceptTx(ctx, tx, work.AcceptRequest{
 		WorkspaceID: key.WorkspaceID, Source: work.SourceChat, SourceRef: message, DomainKind: "mooring_wordcraft_task", DomainID: key.ArtifactID,
 		AgentID: receipt.AgentID, CrewID: crew, SessionID: receipt.ChatID, Class: work.ClassChat, AuthorizedByUserID: source.UserID, AuthorizedScope: scope,
@@ -114,7 +124,7 @@ func (s *collaborationAgentMandateStore) StartTask(ctx context.Context, tx *sql.
 	if e != nil {
 		return nil, work.Receipt{}, e
 	}
-	pending, e := s.prepareAcceptedTask(ctx, tx, key, intent, message, receipt, collaborationAgentFreshWork{seal: s.workSeal, workID: accepted.WorkID, boot: boot, expiresTick: tick + int64(s.ttl), allowPartial: allowPartial})
+	pending, e := s.prepareAcceptedTask(ctx, tx, key, intent, message, receipt, collaborationAgentFreshWork{seal: s.workSeal, workID: accepted.WorkID, boot: boot, expiresTick: s.until(tick), allowPartial: allowPartial})
 	if e != nil {
 		return nil, work.Receipt{}, e
 	}
