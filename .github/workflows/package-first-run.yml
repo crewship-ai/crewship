@@ -2,7 +2,7 @@ name: Package first run
 # One-off measurement on its own branch: install the package on a clean host and use it.
 on:
   push:
-    branches: [agent/dev3/package-first-run-probe]
+    branches: [agent/dev3/package-first-run-probe-3]
 permissions:
   contents: read
   actions: read
@@ -14,8 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { kind: docker, trials: lines20 }
-          - { kind: docker, trials: lines80 }
+          - { kind: docker, trials: issue }
     env:
       RUNTIME_KIND: ${{ matrix.kind }}
       REAL_MODEL: ""
@@ -30,7 +29,7 @@ jobs:
         with:
           name: packages
           path: pkg
-          run-id: 53222220836 # packages built by the second measuring branch
+          run-id: 53228238012 # packages built by the second measuring branch
           github-token: ${{ github.token }}
       - name: Install the package
         run: |
@@ -70,7 +69,7 @@ jobs:
     timeout-minutes: 50
     strategy:
       fail-fast: false
-      matrix: { trials: [lines20] }
+      matrix: { trials: [issue] }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,7 +78,7 @@ jobs:
         with:
           name: packages
           path: pkg
-          run-id: 53222220836 # packages built by the second measuring branch
+          run-id: 53228238012 # packages built by the second measuring branch
           github-token: ${{ github.token }}
       - name: Fedora with systemd
         run: |
