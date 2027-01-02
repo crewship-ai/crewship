@@ -2547,6 +2547,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       sessionId,
       isCurrentAuthority,
       applyServerRunState,
+      setBuildWait,
       patchRunStatus,
       settleAsk,
       settleSheetSend,
