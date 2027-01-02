@@ -1,0 +1,1 @@
+- **A chat opens at its newest line.** With a long last reply it sometimes opened at the start of that reply and stayed there.

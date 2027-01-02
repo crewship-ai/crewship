@@ -1,0 +1,1 @@
+- **A Sheet says so when it opened anew while you were typing.** What was typed in between was lost without a word; now you are asked to type it again.

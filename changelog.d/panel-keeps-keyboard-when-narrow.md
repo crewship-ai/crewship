@@ -1,0 +1,1 @@
+- **Turning a tablet keeps the keyboard in the document.** The side panel no longer moves it to its Close button when the window gets narrower.

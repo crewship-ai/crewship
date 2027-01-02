@@ -1,0 +1,1 @@
+- **Chat keeps the same message ID when browser storage fills.** Retrying a saved draft in another tab or after reopening the chat no longer sends it twice. Chat asks before sending only when the browser has no room to store the ID.

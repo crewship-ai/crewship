@@ -1,0 +1,1 @@
+- **A chat says when a crew's environment is missing.** If the crew's image is no longer on the server, for example after restoring an older backup, the chat no longer reports the workspace as ready. Owners, admins and managers can rebuild the environment from the message, and everyone else sees whom to ask.

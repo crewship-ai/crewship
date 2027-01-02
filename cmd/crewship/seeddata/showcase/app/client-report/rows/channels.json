@@ -1,0 +1,49 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "channel": "Search",
+        "spent": 2100,
+        "inquiries": 71,
+        "each": 29.6
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "channel": "Social",
+        "spent": 1700,
+        "inquiries": 42,
+        "each": 40.5
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "channel": "Newsletter",
+        "spent": 400,
+        "inquiries": 24,
+        "each": 16.7
+      }
+    },
+    {
+      "id": "r04",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "channel": "Fairs",
+        "spent": 800,
+        "inquiries": 12,
+        "each": 66.7
+      }
+    }
+  ]
+}

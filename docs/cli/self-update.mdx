@@ -1,0 +1,38 @@
+---
+title: "self-update"
+description: "Upgrade the Crewship binary from a released installation."
+icon: "download"
+stability: stable
+tag: Stable
+---
+
+## `crewship self-update`
+
+Checks for and installs the latest release. Homebrew installations use
+Homebrew; installer/tarball installations download and verify the matching
+asset. Development builds cannot self-update.
+
+```bash
+crewship self-update --check
+crewship self-update
+crewship self-update --systemd --service crewship --health-timeout 60s
+```
+
+`--check` makes no changes. Use `--service` to select the systemd unit and
+`--health-url` or `--port` to override the health check address.
+
+With `--systemd`, Crewship stops the service, replaces the binary, starts the
+service and checks its health. If startup or the health check fails, Crewship
+puts the previous binary back. This does not restore the database.
+
+On the next `crewship start`, Crewship takes and checks a database snapshot
+before applying migrations. Allow enough time for this with `--health-timeout`.
+
+If any newer migration has completed, the older version cannot start without a restore.
+To roll back, stop the service. First use the **new** version to restore the
+pre-upgrade snapshot with `crewship db restore-snapshot --local`. Only after
+the restore succeeds, reinstall the older version and start the service.
+
+See [Rollback / downgrade](/guides/upgrades#rollback-/-downgrade) for the full
+procedure and [restore-snapshot](/cli/db#crewship-db-restore-snapshot) for
+the checks that can stop a restore.

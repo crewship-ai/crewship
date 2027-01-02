@@ -1,0 +1,220 @@
+---
+title: "Developer Installation"
+description: "Build Crewship from source, run the Go + Next.js dev servers via dev.sh, and lay out multi-instance and remote-dev environments."
+icon: "wrench"
+stability: stable
+tag: Stable
+---
+
+# Developer Installation
+
+This page is for **contributors and operators building from source**.
+For end-user install paths (Homebrew, `curl | sh`, Docker Compose) see
+the [Install guide](/guides/install). For production deploy patterns
+the [quickstart](/quickstart) is the shortest path.
+
+Crewship ships as a **single binary** that embeds the Next.js frontend, SQLite database, and Go backend. There is no separate Node.js runtime required at deployment time.
+
+## Prerequisites
+
+<CardGroup cols={2}>
+  <Card title="Go 1.27+" icon="golang">
+    Required for building from source (`go.mod` declares `go 1.27`). The binary is statically compiled with `go:embed`.
+  </Card>
+  <Card title="Node.js 22.13+ and pnpm" icon="node-js">
+    Required only for development (frontend build; `package.json` pins `node >=22.13`). Not needed at runtime.
+  </Card>
+  <Card title="Docker or compatible runtime" icon="docker">
+    Agent containers run on Docker, Podman, Colima, OrbStack, Rancher Desktop, or Apple Containers.
+  </Card>
+  <Card title="Encryption key" icon="key">
+    A 256-bit hex-encoded key for AES-256-GCM credential encryption.
+  </Card>
+</CardGroup>
+
+## Quick Start
+
+<Steps>
+  <Step title="Clone the repository">
+    ```bash
+    git clone https://github.com/crewship-ai/crewship.git
+    cd crewship
+    ```
+  </Step>
+
+  <Step title="Build the binary">
+    ```bash
+    make build
+    ```
+    This runs three stages:
+    1. `pnpm build` -- builds the Next.js frontend as a static export into `out/`
+    2. Stages `out/` into `web/out/` for Go embedding (`scripts/embed-web-out.sh sync`)
+    3. `go build` with version/commit ldflags into the `crewship` binary
+
+    Version information is embedded via ldflags:
+    ```
+    -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)
+    ```
+  </Step>
+
+  <Step title="Start Crewship">
+    ```bash
+    ./crewship start
+    ```
+    The server starts on `http://localhost:8080` by default. The frontend is served from the embedded static files.
+
+    <Note>
+      `crewship start` auto-generates the secrets it needs on first
+      boot — `ENCRYPTION_KEY`, `NEXTAUTH_SECRET`, and
+      `CREWSHIP_ADMIN_TOKEN_HMAC_KEY` are all written to
+      `~/.crewship/secrets.env` (mode `0600`) and reused on subsequent
+      starts. (`CREWSHIP_INTERNAL_TOKEN` is also auto-generated when
+      unset, but in-memory per boot rather than persisted.) No manual
+      env file is required. To bring your own secrets (e.g. from a
+      secret manager), export the matching env vars before running
+      `crewship start` and the auto-generation is skipped for any that
+      are already set.
+    </Note>
+  </Step>
+
+  <Step title="Open the web UI and complete onboarding">
+    Open `http://localhost:8080` in a browser. With an empty database
+    you'll be redirected to `/bootstrap`, which creates the **first admin
+    user** (`POST /api/v1/bootstrap`), then on to the `/onboarding` wizard
+    for the initial workspace, LLM credential, and your first crew.
+
+    Enter the one-time setup code from `bootstrap-token` in the server's data directory. The file is readable only by the service account. If the code expires, restart the uninitialized server and use the replacement code.
+
+    Prefer the terminal? `crewship init --email you@example.com --name "You"`
+    hits the same bootstrap endpoint, and `crewship setup` mirrors the
+    onboarding wizard — see the [quickstart](/quickstart) for the CLI-first
+    path. (Manual DB seeding is *not* supported.)
+  </Step>
+</Steps>
+
+## Development Setup
+
+For local development, use the `dev.sh` script which manages both the Go backend and Next.js dev server:
+
+```bash
+./dev.sh start          # Start Go backend + Next.js dev server
+./dev.sh stop           # Stop all services
+./dev.sh restart        # Restart services
+./dev.sh status         # Show service status, branch, SHA, dirty flag, last build
+./dev.sh seed           # Seed demo data (crews, agents, skills)
+./dev.sh nuke           # Reset database and start fresh
+./dev.sh logs           # View service logs (logs:go / logs:next for one)
+./dev.sh deploy <ref>   # Switch to <ref> and restart, auto-stashing WIP
+```
+
+<Warning>
+  Never start services manually in development. Always use `./dev.sh` to ensure proper coordination between the Go backend and Next.js frontend.
+</Warning>
+
+### `./dev.sh deploy <ref>` (PR #222)
+
+The deploy subcommand is the safe way to flip a dev VM between branches, tags, SHAs, and PRs without losing in-flight work. It accepts four ref forms:
+
+| Ref form | Example | Result |
+|---|---|---|
+| Branch name | `./dev.sh deploy main` | Tracks `origin/main`, fast-forwards on next deploy. |
+| Branch name | `./dev.sh deploy feat/my-thing` | Tracks `origin/feat/my-thing`. |
+| GitHub PR | `./dev.sh deploy pr/220` | Fetches `refs/pull/220/head` and checks it out. |
+| Git tag | `./dev.sh deploy v1.4.0` | Detached HEAD on the tag. |
+| Commit SHA | `./dev.sh deploy 404650b7` | Detached HEAD on the SHA. |
+
+Lifecycle:
+
+1. **Auto-stash** — if the working tree, index, or untracked files are dirty, the script runs `git stash push --include-untracked -m "dev.sh deploy auto-stash @ <branch> (<UTC timestamp>)"` so the deploy never destroys a WIP. Recover with `git stash list` to find the entry, then `git stash apply <ref>` (the script prints this hint as part of its output). Use `apply` rather than `pop` so a mistake doesn't drop the entry from the stash list.
+2. **Fetch and checkout** — resolves the ref, force-resets the working tree to it.
+3. **Self-healing build** — `ensure_web_build_fresh()` compares mtimes of frontend sources against `.web-build-marker`. When stale, runs the full `pnpm build → scripts/embed-web-out.sh sync` sequence; when warm, the check completes in ~0.1s. This was added because skipping the staging step after `pnpm build` leaves `web/out/` ~100 files behind, which the Go embed FS then serves as 404 unpredictably.
+4. **Restart services** — same path as `./dev.sh restart`.
+
+The same `.web-build-marker` keeps `./dev.sh start` and `./dev.sh restart` self-healing too. If you ever see "fresh `pnpm build` produces stale UI", the marker file is the place to look.
+
+If you run a production instance behind a systemd timer or similar polling deployer, push your release ref (e.g. `main:release`) and let the timer fast-forward — never run an ad-hoc deploy directly on the prod host.
+
+## Multi-Instance Support
+
+Crewship supports running multiple instances from directories named `crewship_N`:
+
+| Directory | Go Port | Next.js Port |
+|-----------|---------|-------------|
+| `crewship` (default) | 8080 | 3001 |
+| `crewship_1` | 8081 | 3011 |
+| `crewship_2` | 8082 | 3012 |
+
+Each checkout defaults to a persistent installation under
+`${XDG_DATA_HOME:-$HOME/.local/share}/crewship/dev/<checkout-checksum>`.
+Set an absolute `CREWSHIP_HOME` to choose its location. Explicit database and
+storage overrides remain supported; exported environment values win over
+`.env.local`. Set `CREWSHIP_CONTAINER_PREFIX` to isolate Docker container names
+between instances. Startup refuses to abandon surviving legacy temporary data;
+pin the old paths or migrate them while stopped.
+
+## Build Architecture
+
+```
+Source Code
+    |
+    v
+pnpm build --> out/ (static HTML/JS/CSS)
+    |
+    v
+embed-web-out.sh sync --> web/out/  (Go embed source)
+    |
+    v
+go build --> crewship (single binary)
+              |
+              +-- //go:embed web/out/*
+              +-- Go HTTP server (port 8080)
+              +-- SQLite via modernc.org/sqlite
+              +-- Container orchestrator
+              +-- Sidecar proxy binary
+```
+
+<Warning>
+  The SQLite driver name is `"sqlite"`, **not** `"sqlite3"`. Crewship uses `modernc.org/sqlite` which registers under the `"sqlite"` driver name. Using `"sqlite3"` will cause a runtime panic.
+</Warning>
+
+## Database Migrations
+
+<Warning>
+  Never run `prisma migrate`. Prisma is used only for TypeScript type generation (`pnpm db:generate`). All database migrations are managed in Go via `internal/database/migrate.go`.
+</Warning>
+
+## Verifying the Installation
+
+After starting, verify everything is working:
+
+```bash
+# Check the API is responding (no auth)
+curl http://localhost:8080/api/health
+
+# Check container runtime detection (requires an auth token)
+# Add ?workspace_id=<ws> to resolve as ADMIN and get the full inventory:
+# every runtime present, each with its own version and socket, and which
+# one is in use. Without it the response is just {"available": true}.
+curl -H "Authorization: Bearer <token>" \
+  http://localhost:8080/api/v1/system/runtime
+```
+
+See [Which container runtime is Crewship actually
+using?](/guides/troubleshooting) for the payload and the admin console
+panel that renders it.
+
+## Seeding Demo Data
+
+The `seed` command creates demo crews, agents, skills, and sample issues:
+
+```bash
+SEED_ANTHROPIC_API_KEY=sk-ant-... ./dev.sh seed
+# Or invoke the CLI with an explicit target and exported provider credential:
+crewship seed --server http://localhost:8080
+```
+
+This creates:
+- **3 crews:** Engineering, Quality, Ops
+- **7 agents:** Each with unique personas, roles, and system prompts (Engineering: Alex, Sam, Robin; Quality: Jordan, Casey; Ops: Morgan, Riley)
+- **5 skills:** Network Probe, File Crafter, Web Scraper, Script Runner, System Inspector
+- **Credentials:** Anthropic API key (or Claude Code OAuth token if the `sk-ant-oat` prefix is detected)

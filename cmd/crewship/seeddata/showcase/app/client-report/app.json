@@ -1,0 +1,356 @@
+{
+  "schema_version": 1,
+  "lang": "en",
+  "title": "Client report",
+  "logo": {
+    "file": "brand/crewship.png",
+    "alt": "Crewship"
+  },
+  "theme": {
+    "style": "crewship",
+    "accent": "#D9571E"
+  },
+  "screens": [
+    {
+      "id": "month",
+      "title": "November",
+      "blocks": [
+        {
+          "id": "cover",
+          "type": "hero",
+          "title": "Corner Cycles in November",
+          "subtitle": "149 inquiries, 18 more than in October. Search brought almost half of them."
+        },
+        {
+          "id": "numbers",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "inquiries",
+                  "type": "metric",
+                  "label": "Inquiries",
+                  "source": {
+                    "collection": "month",
+                    "document": "now"
+                  },
+                  "fields": {
+                    "value": "inquiries",
+                    "delta": "change"
+                  },
+                  "good": "up"
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "spent",
+                  "type": "metric",
+                  "label": "Spent",
+                  "source": {
+                    "collection": "month",
+                    "document": "now"
+                  },
+                  "fields": {
+                    "value": "spent",
+                    "target": "budget"
+                  },
+                  "unit": "€",
+                  "good": "down"
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "price",
+                  "type": "metric",
+                  "label": "Cost of one inquiry",
+                  "source": {
+                    "collection": "month",
+                    "document": "now"
+                  },
+                  "fields": {
+                    "value": "each",
+                    "delta": "each_change"
+                  },
+                  "unit": "€",
+                  "good": "down"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "charts",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "trend",
+                  "type": "chart",
+                  "kind": "line",
+                  "title": "Inquiries by month",
+                  "source": {
+                    "collection": "months",
+                    "sort": "order"
+                  },
+                  "label": "month",
+                  "series": [
+                    {
+                      "field": "inquiries",
+                      "name": "Inquiries"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "channels-chart",
+                  "type": "chart",
+                  "kind": "bar",
+                  "title": "Inquiries by channel",
+                  "source": {
+                    "collection": "channels",
+                    "sort": "order"
+                  },
+                  "label": "channel",
+                  "series": [
+                    {
+                      "field": "inquiries",
+                      "name": "Inquiries"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "words",
+          "type": "section",
+          "title": "In plain words",
+          "blocks": [
+            {
+              "id": "words-text",
+              "type": "text",
+              "content": [
+                {
+                  "paragraph": "The new pages about city bikes work: people who come from search stay longer and ask more often. Social posts cost more per inquiry than in October, so we propose to move part of that budget."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "detail",
+      "title": "Channels",
+      "blocks": [
+        {
+          "id": "detail-head",
+          "type": "heading",
+          "level": 1,
+          "text": "Where the money went"
+        },
+        {
+          "id": "channels",
+          "type": "table",
+          "title": "Channels",
+          "source": {
+            "collection": "channels",
+            "sort": "order"
+          },
+          "columns": [
+            {
+              "field": "channel",
+              "label": "Channel"
+            },
+            {
+              "field": "spent",
+              "label": "Spent in €",
+              "format": "number",
+              "align": "right"
+            },
+            {
+              "field": "inquiries",
+              "label": "Inquiries",
+              "format": "number",
+              "align": "right"
+            },
+            {
+              "field": "each",
+              "label": "€ per inquiry",
+              "format": "number",
+              "align": "right"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "next",
+      "title": "Next month",
+      "blocks": [
+        {
+          "id": "next-head",
+          "type": "heading",
+          "level": 1,
+          "text": "What we propose for December"
+        },
+        {
+          "id": "plan",
+          "type": "tasks",
+          "title": "Plan",
+          "source": {
+            "collection": "plan",
+            "sort": "order"
+          },
+          "fields": {
+            "title": "task",
+            "note": "note"
+          },
+          "done": "plan-done"
+        },
+        {
+          "id": "decision",
+          "type": "form",
+          "title": "Your decision",
+          "submit": "Send decision",
+          "answers": true,
+          "fields": [
+            {
+              "name": "move",
+              "label": "Move € 400 from social to search?",
+              "kind": "yes_no",
+              "required": true
+            },
+            {
+              "name": "topic",
+              "label": "Which topic should we write about next?",
+              "kind": "choice",
+              "options": [
+                "Winter service",
+                "Cargo bikes",
+                "Bikes for children"
+              ]
+            },
+            {
+              "name": "note",
+              "label": "Anything else?",
+              "kind": "long_text"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "made",
+      "title": "How it is made",
+      "blocks": [
+        {
+          "id": "made-head",
+          "type": "heading",
+          "level": 1,
+          "text": "A report nobody has to write by hand"
+        },
+        {
+          "id": "made-columns",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "collect",
+                  "type": "section",
+                  "title": "Collected",
+                  "blocks": [
+                    {
+                      "id": "collect-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "On the first working day a routine reads the exports of every channel."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "written",
+                  "type": "section",
+                  "title": "Written",
+                  "blocks": [
+                    {
+                      "id": "written-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "An agent compares months and writes the summary in the words of your agency."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "approved",
+                  "type": "section",
+                  "title": "Approved",
+                  "blocks": [
+                    {
+                      "id": "approved-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "An account manager reads it. Only then does the client get the link."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "sample",
+          "type": "section",
+          "title": "Good to know",
+          "blocks": [
+            {
+              "id": "sample-text",
+              "type": "text",
+              "content": [
+                {
+                  "paragraph": "The company, the people and all numbers on this page are made up."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

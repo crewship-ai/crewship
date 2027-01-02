@@ -1,0 +1,1 @@
+- **Edits made to a routine schedule while it saves are no longer lost.** The dialog stays open with them, and the next Save sends them.

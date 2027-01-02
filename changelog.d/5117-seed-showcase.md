@@ -1,0 +1,1 @@
+- **`crewship seed` adds sample documents and artifacts to the demo workspace (#5117).** It enables the features they need for that workspace. Use `--skip-showcase` to skip these examples.

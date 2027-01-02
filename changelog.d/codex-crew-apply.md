@@ -1,0 +1,1 @@
+- **Crew and Workspace manifests now apply mise settings even with inline agents or `agents: []`.** Apply preserves native locks and rejects conflicting mise declarations before writing. Workspace owners and administrators can explicitly grant or revoke `allow_codex_outer_sandbox`. Exports omit this consent.

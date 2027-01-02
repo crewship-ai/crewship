@@ -1,0 +1,35 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "t01",
+      "ifVersion": 0,
+      "value": {
+        "task": "Search by colour",
+        "who": "Supplier",
+        "due": "2027-01-15",
+        "done": 0.6
+      }
+    },
+    {
+      "id": "t02",
+      "ifVersion": 0,
+      "value": {
+        "task": "Texts for new products",
+        "who": "Customer",
+        "due": "2027-01-22",
+        "done": 0.25
+      }
+    },
+    {
+      "id": "t03",
+      "ifVersion": 0,
+      "value": {
+        "task": "Measurement after New Year",
+        "who": "Supplier",
+        "due": "2027-02-05",
+        "done": 0
+      }
+    }
+  ]
+}

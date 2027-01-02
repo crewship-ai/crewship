@@ -1,0 +1,1 @@
+- **A chat opens on a phone when the browser's storage is full.** After a message was sent, the chat could show "This page hit an error" and again after each reload. Crewship now goes on without remembering which panel was open. The sidebar and the panel buttons work in a full browser too.

@@ -1,0 +1,1 @@
+- **Personal slash commands could appear in the documentation inventory.** The checker now uses `crewship commands --builtins-only` to list the commands and flags shipped with Crewship. The default listing still includes personal commands.

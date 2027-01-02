@@ -1,0 +1,1 @@
+- **An App no longer becomes a new Slides deck through a new version while Slides are off.** With `artifact_slides` off, publishing a deck as a new version of an App that never held one now answers `403 artifact_slides_disabled`, the same as creating one. Existing decks still open and still take new versions.

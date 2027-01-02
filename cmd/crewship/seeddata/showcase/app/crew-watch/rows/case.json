@@ -1,0 +1,60 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "time": "6:00 AM",
+        "step": "Compare sent offers with replies",
+        "who": "Routine",
+        "result": "1 of 14 has no answer"
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "time": "6:01 AM",
+        "step": "Read the offer and the last messages",
+        "who": "Agent Casey",
+        "result": "Client asked about the terrace"
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "time": "6:02 AM",
+        "step": "Write a reminder with the answer",
+        "who": "Agent Casey",
+        "result": "Draft ready"
+      }
+    },
+    {
+      "id": "r04",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "time": "8:15 AM",
+        "step": "Read the draft and approve it",
+        "who": "Eva",
+        "result": "Approved"
+      }
+    },
+    {
+      "id": "r05",
+      "ifVersion": 0,
+      "value": {
+        "order": 5,
+        "time": "8:15 AM",
+        "step": "Send it and write it down",
+        "who": "Routine",
+        "result": "Sent"
+      }
+    }
+  ]
+}

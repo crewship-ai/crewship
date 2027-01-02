@@ -1,0 +1,2728 @@
+---
+title: "Routine Commands"
+description: "Manage workspace routines — declarative AI workflow recipes with cron + webhook triggers, two-tier execution, HITL waitpoints, and immutable version history."
+icon: "scroll"
+stability: stable
+tag: Stable
+---
+
+# crewship routine
+
+Manage workspace routines — AI-authored, repeatable workflow recipes that any crew can invoke.
+
+```bash
+crewship routine <subcommand> [flags]
+```
+
+**Alias:** `crewship pipeline` (back-compat — every `routine X` invocation also works as `pipeline X`)
+
+See [Routines guide](/guides/routines) for the conceptual overview.
+
+## Subcommands
+
+| Group | Command | Purpose |
+|-------|---------|---------|
+| Core | `list` | List workspace routines |
+| Core | `get <slug>` | Show routine detail with full DSL |
+| Core | `save` | Save a new routine from a JSON or YAML file |
+| Core | `run <slug>` | Invoke a routine against the live execution tier |
+| Core | `dry-run <slug>` | Preview what a routine would do without invoking agents |
+| Core | `delete <slug>` | Soft-delete a routine |
+| Core | `cost-estimate <slug>` | Estimate what one run costs, from recorded runs |
+| Core | `folders list/create/update/delete/move` | Organise routines into folders |
+| Governance | `approve <slug>` | Approve a proposed routine (MANAGER+) — flips it live |
+| Governance | `reject <slug>` | Reject a proposed routine (MANAGER+) — removes it |
+| Governance | `disable <slug>` | Disable a routine (OWNER/ADMIN) — cancels in-flight runs, refuses new ones |
+| Governance | `enable <slug>` | Re-enable a disabled routine (OWNER/ADMIN) |
+| Diagnostics | `doctor <slug>` | Preflight checklist — catches blind alleys before `run` |
+| Diagnostics | `checkup <slug>` | The server's checklist: agents, credentials, cost cap, failures in a row, schedule breaker, untested changes |
+| Diagnostics | `health [--days N]` | Per routine: last 20 outcomes, success rate, runs and spend in a window |
+| Core | `templates list/get/create/use/delete` | Keep routine definitions as templates; `use` saves a draft |
+| Diagnostics | `compare <slug>` | Compare two archived versions on the same cases |
+| Diagnostics | `bench <slug>` | Variance characterisation — N runs, pass-rate + cost/latency stats |
+| Diagnostics | `backtest <slug> --against <version>` | Replay recent successful runs against a candidate version and diff outputs (live execution) |
+| Diagnostics | `budget get/set/summary` | Monthly spend cap vs actual — budget-vs-actual view, not an enforcement gate |
+| Diagnostics | `state list/set/rm/clear <slug>` | Inspect and repair durable cross-run state (watermarks) |
+| Diagnostics | `capabilities <crew>` | Dump the schema and resources needed to author a routine for a crew |
+| Runs | `runs <slug>` | List recent runs from journal |
+| Runs | `records <slug>` | List runs from `pipeline_runs` projection (v83) |
+| Runs | `active` | List in-flight runs across the workspace |
+| Runs | `runs-all` | List runs of any status across every routine in the workspace, filterable by `--status`/`--since` |
+| Runs | `changes <run_id>` | Show the git diff a run's crew container produced |
+| Runs | `result <run_id>` | Print a run's final deliverable — output **and the files that changed on its crew during the run** |
+| Runs | `logs <run_id>` | Full journal trace for a run (post-mortem) |
+| Runs | `cancel <run_id>` | Cancel an in-flight run |
+| Runs | `watch <slug>` | Stream live run + step events |
+| Runs | `report <run_id>` | Build a shareable Markdown or HTML run report |
+| Runs | `tree <run_id>` | Show a run and its child runs (call_pipeline / deferred / replay) |
+| Runs | `replay <run_id>` | Re-run a prior run with its original inputs (marked `is_replay`) |
+| Runs | `metadata <run_id>` | Mutate a run's metadata scratchpad (set / increment / append) |
+| Runs | `signal <run_id>` | Deliver a payload to a running run's `wait:event` step (topic-wide: [`crewship signal send`](/cli/signal)) |
+| Runs | `executions <run_id>` | List every step execution a run made (attempts, foreach items, nested steps), or print one execution's output |
+| Runs | `artifacts <run_id>` | List the artifacts a run declared, print one's content, or download a file artifact |
+| Runs | `calendar` | Schedule board: planned occurrences, pending one-time starts and past runs in a time window |
+| Failures | `errors` | List failed runs grouped by error fingerprint |
+| Failures | `bulk-replay` | Replay all failed runs under a fingerprint (after a fix) |
+| Deferred | `pending ...` | List or cancel deferred (delayed/debounced) routine triggers |
+| Versions | `versions <slug>` | List version history |
+| Versions | `versions show <slug> --version N` | Show one version's full DSL definition |
+| Versions | `diff <slug> --from N --to M` | Unified diff between two versions' definitions |
+| Versions | `rollback <slug> --to N` | Review the diff and HTTP credential destinations before rolling back |
+| Authoring | `validate [file.json]` | Validate DSL offline (no server call) |
+| Authoring | `init` | Scaffold a routine DSL |
+| Authoring | `schema` | Print the routine DSL JSON Schema |
+| Authoring | `fixture-test <recipe.json> --step <id>` | Test one step offline with explicit replacement data; no external actions |
+| Authoring | `step-run <slug> <step>` | Execute one step live using supplied inputs without a full run |
+| Authoring | `tag <slug> ...` | Add or remove discovery tags on a routine definition |
+| Authoring | `step-override <slug> ...` | Override a step's prompt/model without bumping the routine version |
+| Authoring | `iterate <slug>` | Scored improvement loop: run → grade → optimize → save new version |
+| Authoring | `draft list/get/save/publish/discard` | Work on an unpublished draft of a routine; nothing is live until `publish` |
+| Bundles | `export <slug>` | Export bundle JSON to stdout |
+| Bundles | `import [bundle.json] --crew <slug>` | Import bundle from file or stdin into an author crew |
+| Triggers | `schedules ...` | Cron schedule CRUD |
+| Triggers | `webhooks ...` | Webhook CRUD, receipts, and signed test fires (`fire`) |
+| HITL | `waitpoints ...` | Approval inbox + decisions |
+
+For batch evaluation across the eval-* routine fleet (matrix sweep, head-to-head tier compare, regression baselines), see the [eval CLI](/cli/eval).
+
+---
+
+## `crewship routine list`
+
+List workspace routines, sorted by usage by default.
+
+```bash
+crewship routine list
+crewship routine list --order recent
+crewship routine list --order name
+```
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--order` | `popularity` | Sort: `popularity` (invocation_count DESC), `recent` (updated_at DESC), `name` (alpha) |
+| `--status` | (unset) | Filter by governance status: `active`, `proposed`, `disabled` |
+| `--tag` | (unset) | Filter routines by definition tag (cross-crew discovery) |
+| `--search` | (unset) | Words that must all appear in the name, slug, description or the text of a step (ids, names, agents, prompts, commands); case-insensitive |
+
+**Output columns:** SLUG, STATUS, INVOC, LAST STATUS, AUTHOR CREW, DESCRIPTION
+
+`--format json|yaml|ndjson` prints the server's rows as sent — including
+`draft` (the pending unpublished revision, with its `test_result`) and every
+field the table leaves out. `ndjson` writes one row per line.
+
+---
+
+## `crewship routine health`
+
+```bash
+crewship routine health              # last 30 days
+crewship routine health --days 7 -f json
+```
+
+For every routine that has run: its last 20 outcomes oldest first
+(`+` completed, `/` partly completed, `x` failed, `-` stopped, `?` waiting for a person, `~`
+running), the success rate over the finished ones, and the runs and spend of
+the window. Test and dry runs are not counted. This is the table the
+Routines overview shows. Spend is printed for workspace OWNER and ADMIN;
+every other role sees `—`.
+
+## `crewship routine checkup <slug>`
+
+The server's checklist for one routine, the same the routine page's Checkup
+card draws: it is turned on and approved, its agents exist in the crew, the
+credentials it declares are active, it has a cost cap, how many runs in a row
+failed, whether a schedule's circuit breaker turned it off, and whether the
+changes that are not live passed a test. Worst first. Exits non-zero while a
+check is `bad`. `routine doctor` stays the preflight that also looks at the
+crew's container and the egress list.
+
+## `crewship routine cost-estimate <slug>`
+
+Estimates one run of a routine; nothing is run. The estimate is the average of the routine's last finished runs, or, without any, the sum of each agent step's average run cost. When a step has no recorded runs (or fans out) the estimate is unknown and the steps are listed. Calls `GET /api/v1/workspaces/{workspaceId}/pipelines/{slug}/cost-estimate`; needs MANAGER or above.
+
+```bash
+crewship routine cost-estimate monthly-accounting-pack
+crewship routine cost-estimate monthly-accounting-pack -f json
+```
+
+No flags beyond the global ones.
+
+## `crewship routine templates`
+
+```bash
+crewship routine templates create "Daily digest" --from-routine daily-digest --category ops
+crewship routine templates create "From a file" --file definition.json
+crewship routine templates list
+crewship routine templates get <template_id>
+crewship routine templates use <template_id> --slug morning-digest --crew-id <crew>
+crewship routine templates delete <template_id>
+```
+
+`templates delete` answers `204`; with `--format json` it prints
+`{"deleted": true, "template_id": …}`.
+
+A template is a name and a routine definition the workspace keeps. `use`
+saves a **draft** (nothing is published): test it and publish it from the
+routine page. A definition that could not be saved as a routine is refused at
+`create`. Names are unique per workspace, ignoring case.
+
+### `crewship routine templates create`
+
+Save a workspace template from `--from-routine <slug>` or `--file <definition.json>`.
+`--description` sets its one-line purpose and `--category` its grouping label.
+This creates a template, without running a routine.
+
+### `crewship routine templates use`
+
+Create a draft from a template ID. `--slug` is required; `--name` overrides the
+display name (otherwise the template name is used). `--crew-id` selects the
+owning crew. This does not publish or execute the draft.
+
+## `crewship routine folders`
+
+Folders organise the Routines panel (Group by Folder). They grant no access.
+
+```bash
+crewship routine folders create "Market intel" --color teal
+crewship routine folders list
+crewship routine folders move weekly-scan daily-news --folder <folder_id>
+crewship routine folders move weekly-scan --none      # take it out of its folder
+crewship routine folders update <folder_id> --name "Intel"
+crewship routine folders create "Daily" --parent <folder_id> --icon rocket   # a subfolder
+crewship routine folders update <folder_id> --icon briefcase   # --icon "" clears it
+crewship routine folders update <folder_id> --parent <other_id> # move the folder
+crewship routine folders update <folder_id> --parent ""         # back to the top level
+crewship routine folders delete <folder_id>           # routines are kept, unfiled; subfolders move up
+```
+
+`folders delete` answers `204`; with `--format json` it prints
+`{"deleted": true, "folder_id": …}`.
+
+`create` and `update` refuse a name another folder already has (ignoring case).
+`--icon` takes a name from the crew icon registry (the same set as page
+folders); any other is refused with the list's shape. Folders nest at most
+three levels deep, and a folder cannot go inside itself or one of its
+subfolders. `list` shows each folder as its path (`Ops / Daily`).
+`move` is all-or-nothing and takes up to 200 routines. Creating, renaming and
+moving need MANAGER or above.
+
+---
+
+### `crewship routine folders update`
+
+Update the supplied fields of a folder ID. `--name` changes its name; `--color`
+changes its palette colour (an empty string clears it); `--icon` changes its
+registry icon (an empty string clears it). `--parent` moves it under another
+folder, or to the top level when given an empty string. Folder placement does
+not grant access to routines.
+
+## `crewship routine get <slug>`
+
+Show full routine detail including the DSL definition.
+
+```bash
+crewship routine get summarize-text
+crewship routine get summarize-text -f json | jq '.definition.steps'
+crewship routine get summarize-text -f yaml
+```
+
+Output: human header (slug, name, author, status, invocations) + pretty-printed
+DSL JSON. While an unpublished draft exists the header has a `Draft:` line —
+`DRAFT r2, updated <time> by <user> · TESTED PASSED at <time> (run uses the
+published version)` — naming its revision and the latest Test result of
+exactly the definition it holds (`untested` when none ran, `FAILED (<status>)`
+when it failed).
+`--format json|yaml|ndjson` returns the routine document exactly as the API
+sent it: `draft` with its `test_result`, `files`, `manifest`, `behavior` and
+`definition` included.
+
+<Note>
+  This command previously owned a **local** `--format` flag accepting only
+  `human` or `json`. Because the local flag took the name `format` it shadowed
+  the global one and captured its `-f` shorthand, so `-f json` worked while
+  `-f yaml` and `-f ndjson` were rejected outright — on a command whose help
+  advertised all five. The global flag now applies; `--format human` still
+  renders the human report.
+</Note>
+
+## `crewship routine access <slug>`
+
+Ask the server which routine actions your current workspace membership permits.
+`run` is conditional even when your role or `routine.run` grant qualifies: status,
+inputs, dependencies, budget and concurrency are checked when you start it.
+
+```bash
+crewship routine access summarize-text
+crewship routine access summarize-text -f json
+```
+
+---
+
+## `crewship routine save`
+
+Save a new routine from a JSON DSL file. Test_run gate runs first; if it fails, save aborts with a structured error pointing at the failing step.
+
+```bash
+crewship routine save \
+    --name "email-fetch-summarize" \
+    --description "Fetch new emails since a date and summarize." \
+    --definition email-fetch.json \
+    --author-crew crew_marketing \
+    --author-agent agent_lead
+```
+
+| Flag | Required | Description |
+|------|:---:|-------------|
+| `--name` | ✓ | Human-readable name; slug derived from this |
+| `--description` | | One-line summary shown in `[AVAILABLE ROUTINES]`. On re-save, omitting the flag preserves the stored description; pass `--description ""` to clear it. |
+| `--definition` | ✓ | Path to JSON DSL file |
+| `--author-crew` | ✓ | crew slug or id that owns this routine |
+| `--author-agent` | | Agent slug or id the routine **acts as**. Must belong to `--author-crew`. Required when the DSL has a `crewship` step using `issue.comment` |
+| `--sample-inputs` | | JSON inputs the test_run uses |
+| `--change-summary` | | One-line note stored on the version row (shown by `routine versions` and the versions UI) |
+| `--cron` | | Cron expression for a schedule trigger, created in the SAME transaction as the routine (e.g. `"0 9 * * 1-5"`) |
+| `--timezone` | | IANA timezone the `--cron` expression is evaluated in (default `UTC`) |
+| `--catchup-policy` | | `skip`\|`once`\|`all` — what happens to occurrences missed while the schedule was off (default `once`) |
+| `--max-consecutive-failures` | | Circuit-breaker trip threshold for the schedule (default `5`) |
+| `--trigger-manual` | | Explicitly declare the routine has no trigger, instead of just omitting one |
+| `--draft` | | Create the trigger disabled and raise one approval item instead of activating it immediately. Requires `--cron` |
+| `--trigger-inputs` | | Preset input the `--cron` schedule fires with, as `key=value` (repeatable; a value that parses as JSON keeps its type, so `count=3` is a number and `who='"3"'` is text). Requires `--cron`. Sent as `trigger.inputs` |
+
+<Note>
+  Atomic authoring (B8): passing `--cron` creates the routine, its version,
+  and the schedule together — a bad cron expression or timezone rolls the
+  whole save back, not just the trigger. The save output names the first
+  fire time: `Trigger: schedule 0 9 * * 1-5 — first run 2026-09-08T07:00:00Z`.
+  With `--draft`, the trigger is created DISABLED and the output instead
+  shows `Trigger: schedule ... — DISABLED, awaiting MANAGER approval` plus
+  the exact `crewship routine schedules activate <id>` command to turn it on
+  — that command is also how the one approval item this raises gets
+  resolved. `--cron` and `--trigger-manual` are mutually exclusive.
+</Note>
+
+<Note>
+  **`409 schedule_conflict` on re-save.** A recipe change that an enabled,
+  unpinned plan's stored preset can no longer satisfy (a renamed or newly
+  required input) is refused, and the CLI prints the server's hint. The way
+  out is the same save carrying the repaired preset — the plan is updated
+  before the preset gate runs, so this lands where the bare save did not:
+
+  ```bash
+  crewship routine save --name nightly --definition nightly.json --author-crew ops \
+      --cron "0 9 * * *" --trigger-inputs recipient=alice --trigger-inputs count=3
+  ```
+
+  The alternatives the hint names (repair the plan first with
+  `schedules update --inputs`, or disable → publish →
+  repair → re-enable) work too; this one is a single command.
+</Note>
+
+<Note>
+  `--author-agent` is not a credit line. Every `crewship` step in the routine
+  dispatches under that agent's identity, and `issue.comment` has no other
+  source for one — a comment needs an author it can name. Saving a routine that
+  contains an `issue.comment` step **without** `--author-agent` is refused:
+
+  ```
+  pipeline: step "report" (crewship issue.comment) crewship action needs an
+  acting agent and the routine has none — … Save with --author-agent <slug|id>
+  ```
+
+  The refusal is at save on purpose. The same routine used to save clean and
+  then fail every run with `400: agent_id is required`.
+</Note>
+
+---
+
+## `crewship routine draft`
+
+Keep edits separate from the published recipe. These commands require MANAGER
+or above in the selected workspace. A saved draft survives editor closure and
+server restart; it does not start work or activate its proposed schedule.
+
+```bash
+crewship routine draft list
+crewship routine draft get digest -f json > draft.json
+# Edit draft.json.document, preserving the outer revision/base fields.
+crewship routine draft save draft.json -f json > saved.json
+crewship routine draft publish saved.json
+```
+
+`get` returns either the saved draft or a revision-zero baseline. For a new
+recipe, fill `document.slug`, `document.name`, and `document.definition`; the
+slug must match the envelope. `save` returns the new revision envelope. Use a
+separate output file so shell redirection cannot truncate the input file.
+
+`publish` validates the exact definition without running its steps, then
+publishes the exact saved ID/revision. Capability changes that require review
+need an explicit `--approve-risk`. A stale editor, changed published recipe or
+incompatible recurring-plan preset returns a conflict; the draft stays saved.
+Unpinned recurring plans follow the newly published recipe. Accepted runs and
+pinned plans keep their version.
+
+```bash
+crewship routine draft publish saved.json --approve-risk
+crewship routine draft discard saved.json
+```
+
+`discard` deletes only the revision named by the file. Legacy `routine save`
+continues to publish directly; it has not become a draft-save command.
+
+Chat authoring uses `get_routine_draft` and `save_routine_draft` against the
+same revision envelope. The agent returns an `editor_url` containing the
+saved draft ID. Open it in Routines to review Recipe / Test / Publish.
+A discarded-and-recreated draft rejects the old link. Neither agent draft
+tool publishes or activates a trigger; legacy `save_routine` still publishes
+directly. Crew/workspace/acting-agent identity is checked by the server.
+
+A publication or rollback blocked by a recurring preset returns HTTP 409
+with `schedule_conflict` (`schedule_id`, `name`, `reason`). An enabled plan
+following HEAD must remain compatible with the selected recipe. Pinned
+plans retain their archived version; disabled plans do not block publication.
+
+To repair incompatible schemas, save the recipe and its trigger inputs in
+one operation, or disable the plan, publish, then repair its inputs and enable
+it. Re-enabling validates the effective recipe version and inputs, including
+a wake routine's preset. Disabling an invalid legacy plan remains possible.
+Saving new inputs still checks the current target; pausing alone does not
+make inputs for an unpublished draft valid against the old HEAD.
+
+The browser keeps live plans, webhooks and budgets in **Plan**, outside the
+draft editor. Cancelling Edit discards local edits, not an explicitly saved
+draft. **Publish** opens a change review and requires confirmation before
+validation and publication. **Run** reviews inputs and possible effects;
+Test validates without running agents or external actions.
+
+New manual one-time, delayed and debounced starts pin the accepted published
+version. Coalescing preserves the first pin and validates the replacement
+inputs against it. `routine pending list` shows the version. Missing archives
+are refused explicitly; new manual deferrals without an archive return 409.
+Only older already-stored unpinned entries retain live-at-dispatch behavior.
+
+## `crewship routine delete <slug>`
+
+Soft-delete a routine after a confirmation prompt. The row is preserved for
+audit, but the routine is no longer available for normal listing or invocation.
+Its schedules are deleted with it: the same transaction soft-deletes and
+disables every schedule targeting the routine, so nothing keeps firing (or
+plan-listing) against a deleted routine.
+
+```bash
+crewship routine delete my-routine
+crewship routine delete my-routine --yes
+```
+
+| Flag | Short | Type | Default | Description |
+|------|-------|------|---------|-------------|
+| `--yes` | `-y` | `bool` | `false` | Skip confirmation. |
+
+Backed by `DELETE /api/v1/workspaces/{ws}/pipelines/{slug}`.
+
+---
+
+## `crewship routine run <slug>`
+
+Invoke a saved routine against the live execution tier.
+
+```bash
+crewship routine run summarize-text --inputs '{"text":"..."}'
+crewship routine run pr-review-structured --inputs '{"diff":"..."}'
+
+# Force every agent_run step onto a specific tier (eval / debug)
+crewship routine run eval-extract-emails --tier-override fast
+crewship routine run eval-extract-emails --tier-override smart
+
+# One-time start tonight, pinned to the recipe version that passed preflight
+crewship routine run nightly-report --fire-at 2026-09-16T22:00:00Z --inputs '{"who":"alice"}'
+
+# Run an archived version now (a historical manual start; HEAD is untouched)
+crewship routine run nightly-report --version 3
+
+# Run only if the reviewed HEAD still has this definition hash
+crewship routine run nightly-report --expected-hash <sha256>
+
+# Fire and return the run id immediately; poll it later (or add --wait)
+crewship routine run nightly-report --async
+crewship routine run nightly-report --async --wait --idempotency-key "$launch_key"
+```
+
+For an immediate run, `--delay` or `--fire-at`, the CLI generates a key unless
+you supply one. If the connection drops, check `crewship routine runs nightly-report`
+or `crewship routine pending list --status all`. To recover a missing receipt,
+repeat the same command with the key printed in the error. For example, if
+the original command used `--delay 90` and the error showed `cli-7bf2`, run
+
+```bash
+crewship routine run nightly-report --delay 90 --idempotency-key cli-7bf2
+```
+
+A pending start keeps its original `pending_id` and `fire_at`. Changing the
+delay or inputs with that key returns `409`. For immediate starts, only retry
+within the deduplication window. If the server cannot yet confirm who
+started the run, check the history and keep the same key. Choose another
+key only for a new run.
+
+A synchronous request times out after ten minutes. Disconnecting before a
+human wait can cancel the run, and completed steps may already have taken
+effect. Check the run history before starting again. With `--async --wait`,
+the polling timeout leaves the run active. Continue watching it with
+`crewship wait --routine <run-id>`.
+
+| Flag | Description |
+|------|-------------|
+| `--inputs` | JSON inputs for the run |
+| `--invoking-crew` | Legacy no-op; the public run route records only the authenticated caller. |
+| `--tier-override` | force every `agent_run` step onto `trivial`/`fast`/`moderate`/`smart`. Step-level `model_override` still wins. Empty (default) = use authored complexity. Used by the eval suite to diff weak vs strong worker tiers without DSL changes. |
+| `--wait` | block until the run reaches a terminal status — keeps polling through `WAITING` approvals and `DEDUPED` originals instead of returning the receipt. |
+| `--wait-timeout` | maximum time `--wait` polls before giving up (default `30m`, `0` = forever). |
+| `--metadata` | JSON object stored on the run + exposed to steps (e.g. `'{"source":"manual"}'`) |
+| `--tag` | Attach tag(s) to the run for filtering/grouping (repeatable; max 10) |
+| `--batch` | Path to a JSONL / JSON-array file of input sets — fan out N runs (tagged `batch:<id>`) |
+| `--delay` | Defer the run N seconds (parked in `pending_runs`; returns `SCHEDULED`) |
+| `--ttl` | Expire a deferred run if not dispatched within N seconds. A start queued for a full concurrency slot defaults to 3600 |
+| `--reject-if-busy` | When the routine's concurrency slot is full, fail with `429` instead of queuing the start. By default the start is queued and the CLI prints `Queued:` with its pending ID (`SCHEDULED`, `queued: true`). Sent as `queue_if_busy: false` |
+| `--priority` | Dispatch priority for deferred runs (higher fires first) |
+| `--idempotency-key` | Reuse the original request key to recover a pending start or an existing run (`DEDUPED`). |
+| `--idempotency-ttl` | Dedupe window in seconds for `--idempotency-key` (`0` = server default, 24h) |
+| `--debounce-key` | Coalesce burst triggers sharing this key into one run |
+| `--debounce-window` | Debounce window in seconds (default 30) — fires this long after the last trigger |
+| `--debounce-max` | Max debounce extension in seconds (a continuously-retriggered key still fires by then) |
+| `--fire-at` | One-time start: park the run until this RFC3339 instant (offset required, at most two years out), pinned to the recipe version that passed preflight, and return `SCHEDULED`. Cannot be combined with `--delay`, `--ttl` or `--debounce-key` (`400`). Sent as `fire_at` |
+| `--pinned-version` | Run this archived recipe version instead of HEAD — immediate or `--fire-at` starts only; `--delay`/`--debounce-key` keep their own version policy (`400`). A version that does not exist is `404 recipe version not found`. Sent as `pinned_version` |
+| `--version` | Alias of `--pinned-version`; the two flags cannot be combined. |
+| `--expected-hash` | SHA-256 of the definition shown in the preview. For an immediate HEAD start, the server returns `409` if HEAD changed and pins the verified version before execution. Combine with `--version` to check an archived version. Mutable step overrides are skipped so they cannot alter the reviewed recipe. Unsupported for delayed/debounced/one-time starts and batch runs. |
+| `--async` | Send `Prefer: respond-async`: the server answers `202 {run_id, status: "IN_PROGRESS"}` as soon as the run row is durable instead of holding the connection for the whole run. Prints the run id and the `crewship wait --routine` / `routine result` follow-ups; combine with `--wait` to poll it to a terminal status |
+
+When `--wait` polls an existing run, `failed`, `interrupted`, `cancelled`, `canceled`, and
+`needs_reconciliation` terminate polling with a nonzero exit in both human and
+machine formats. Reconciliation requires inspecting the execution outcome before
+retrying; it is never reported as successful completion.
+
+Output: `run_id`, `status`, `output`, `duration_ms`, `cost_usd`. Immediate runs
+use `COMPLETED`, `FAILED`, or `CANCELLED`; `WAITING` means the run is parked at
+an approval waitpoint and is not a failure; `DEDUPED` means the idempotency key
+returned the original run. A delayed, debounced or `--fire-at` invocation
+returns `SCHEDULED` with `pending_id`, `fire_at`, `priority`, and `coalesced`
+instead of a run id. For `--fire-at`, the machine output also includes
+`pinned_version`, the recipe version shown in [`pending list`](#pending-list). With
+`--async` an in-flight run returns `IN_PROGRESS` plus the run id. A run that
+finishes before the asynchronous acknowledgement may still return its ordinary
+`200` result. The API uses `202` for deferred and in-flight async receipts.
+
+An immediate start queued for capacity also returns a `pending_id`. If a
+retry returns `UNKNOWN`, inspect `crewship routine pending get <pending_id>`
+and the run history before starting again. A `pending_id` identifies the
+start. Use the actual `run_id` for `routine result` once the run is linked.
+
+<Note>
+If the routine hits a `kind: approval` gate, `run` terminates with **`status: WAITING`** (exit 0, not a failure): it prints `paused at approval step: <id>` plus the waitpoint token and the `approve`/`reject` command hints, then releases its execution slot. A held `crewship` action inside `foreach` returns the same `WAITING` receipt, with that item's token, once the item starts waiting; that run keeps its slot, shows as `running`, and continues on the server, so the CLI may exit (a server restart cancels it). A held action in a nested routine still blocks a synchronous `run`; use `--async` for those. Before anything waits for a person, interrupting a synchronous `run` still cancels it. Resume it with [`crewship routine waitpoints approve|reject <token>`](#crewship-routine-waitpoints). See [HITL waitpoints](/guides/routines#hitl-waitpoints).
+
+With `--wait`, the CLI instead keeps polling the run until the approval is resolved and the run finishes — the "trigger and get the real outcome" path for scripts and agents. You can also wait later with [`crewship wait --routine <run_id>`](/cli/wait). Deferred receipts (`SCHEDULED` from `--delay`/`--debounce-key`) have no run id yet and are not waitable.
+</Note>
+
+### Common errors
+
+- **API error (500): `pipeline: concurrency_key rendered to empty value (referenced input missing or empty)`** — the DSL declared a `concurrency_key` template that references an input you didn't supply, and the template has no literal text to fall back on. See [Troubleshooting in the routines guide](/guides/routines#run-returns-500-pipeline-concurrency-key-rendered-to-empty-value) for the four fixes.
+
+---
+
+## `crewship routine result <run_id>`
+
+Prints a finished run's **deliverable**: the final output, followed by a
+**Files changed during this run** section listing the artefacts on the
+run's crew that were written inside the run window (e.g. `report.pdf`,
+`summary.md`) with a fetch hint. For a document-processing routine the
+files *are* the deliverable, so this is the one view that surfaces them.
+
+```bash
+crewship routine result run_abc123
+```
+
+```
+Run run_abc123: COMPLETED (1200ms, $0.0042)
+
+Final output:
+  The quarterly report is ready.
+
+Files changed during this run:
+  report.pdf                     1.2 KB  crew_x/writer/report.pdf
+  summary.md                      340 B  crews/crew_x/shared/summary.md
+  fetch: crewship crew files get crew_x <path>
+```
+
+<Warning>
+This is a **correlation, not proof of authorship.** Files are matched by
+comparing each file's modification time against the run's
+`[started_at, ended_at]` window under the run's crew (agent `/output` +
+`/crew/shared`) — no executor changes, so it works for any past run. That
+means the list can also include:
+
+- files written by a **concurrent chat session** on the same crew while
+  the run was in flight;
+- files from **another run** on the same crew whose window overlapped;
+- files authored earlier but **re-saved** during the window (an mtime
+  bump with no content change).
+
+Read it as "what changed on the crew while this ran", not "what this run
+uniquely produced".
+</Warning>
+
+The `--client` view lists the same files **by bare name only** — the
+internal crew id, agent-slug paths, and the `crew files get` fetch hint
+are stripped so the output is safe to forward to a customer. Backed by
+[`GET …/pipeline-runs/{runId}/files`](/api-reference/workspaces#run-window-file-changes).
+
+---
+
+## `crewship routine report <run_id>`
+
+Build a shareable report containing a run's inputs, step outcomes and outputs,
+final output, and (in the operator view) cost and duration. Markdown is the
+default; use `-f html` for a self-contained HTML page.
+
+```bash
+crewship routine report run_abc123
+crewship routine report run_abc123 -f html -o run.html
+crewship routine report run_abc123 --client
+```
+
+| Flag | Type | Description |
+|------|------|-------------|
+| `--out`, `-o` | `string` | Write the report to a file instead of stdout. |
+| `--client` | `bool` | Redact run ID, cost, duration, and per-step metadata for a customer-facing report. |
+
+---
+
+## `crewship routine approve <slug>`
+
+Approve a routine sitting in `proposed` status — the maker-checker checkpoint that flips it live so crews can invoke it. Requires the **MANAGER+** role.
+
+```bash
+crewship routine approve monthly-billing-digest
+```
+
+Backed by `POST /api/v1/workspaces/{ws}/pipelines/{slug}/approve`. Output: `Routine <slug> → <status>`. A `403` role error or `409` "routine is awaiting approval" run refusal is rendered from the server's Problem Details response. The CLI first reads the routine. When an OWNER or ADMIN runs it and the routine has http credential steps, it prints each step's destination and the credential it would send (to stderr) and asks for confirmation; `--yes` (`-y`) skips the question and accepts the list as printed. Without a terminal, `--credential-ids <id,id,…>` approves exactly the credentials you reviewed: the ids it printed, one per step in the order listed, `-` for a step without one (the CLI prints the value to pass); when a step now sends a different credential it stops before sending anything. `--definition-hash <hash>` pins the version you reviewed; it does not stand in for reviewing the credentials. It sends the hash as `expected_definition_hash` and the credentials printed as `expected_credential_ids`; those steps become approved credential destinations for exactly those credentials (a second line says so). Without a terminal and without `--credential-ids` or `--yes` it stops before approving. A routine changed since, or a step that would now send another credential, is refused with `409` (exit code 5).
+
+### Approve an older version
+
+```bash
+crewship routine approve monthly-billing-digest --version 3
+```
+
+A schedule, a webhook or a run can name one version of a routine. A version that would need a review runs only after someone approved exactly that version: by approving the proposal, publishing or importing it, or rolling back to it. `--version <n>` approves one stored version and leaves the routine and its status as they are. The request carries `version` and the version's `expected_definition_hash`. Without an approval the run, and a new schedule or webhook for that version, is refused with `409` and the code `version_not_approved`.
+
+An approval belongs to one version of one routine: its workspace, its number, its content and the crew the routine works in. It ends when the routine is deleted or moves to another crew. The audit log records it as history; shortening that log does not end it.
+
+A review covers the same things as when the routine is saved, including an integration its crew does not have. When the server cannot tell, the version counts as one that needs a review. A version whose stored definition cannot be read is refused with `409` and the code `version_unreadable`, and a schedule or webhook for a version that does not exist with `version_missing`. A webhook or schedule that names such a version can still be switched off.
+
+The server asks again in the moment it writes the run, so a routine disabled just before that does not start. A run that waited for a person or an event is checked before it goes on, with its step overrides: it may differ from the approved version only in the prompt and the model of its agent steps.
+
+The version that was live when Crewship began to keep approvals goes on running while it stays live. Once another version replaces it, it needs an approval like any other. A backup carries the approvals. One made before Crewship kept them restores each active routine's live version in the same way, and every older version waits for an approval.
+
+---
+
+## `crewship routine reject <slug>`
+
+Reject a proposed routine, removing it. Requires the **MANAGER+** role.
+
+```bash
+crewship routine reject monthly-billing-digest
+```
+
+Backed by `POST /api/v1/workspaces/{ws}/pipelines/{slug}/reject`. Output: `Routine <slug> → <status>`.
+
+---
+
+## `crewship routine disable <slug>`
+
+Airbag switch: disable an active routine. Cancels any in-flight runs and refuses new invocations (`run` then returns `409 routine is disabled`). Requires the **OWNER/ADMIN** role.
+
+```bash
+crewship routine disable runaway-routine
+```
+
+Backed by `POST /api/v1/workspaces/{ws}/pipelines/{slug}/disable`. Output: `Routine <slug> → <status>`; when runs are cancelled a second line reports `  cancelled N in-flight run(s)`.
+
+---
+
+## `crewship routine enable <slug>`
+
+Re-enable a disabled routine so it accepts invocations again. Requires the **OWNER/ADMIN** role.
+
+```bash
+crewship routine enable runaway-routine
+```
+
+Backed by `POST /api/v1/workspaces/{ws}/pipelines/{slug}/enable`. Output: `Routine <slug> → <status>`. The CLI first reads the routine and, when it has http credential steps, prints each step's destination and the credential it would send (to stderr) and asks for confirmation; `--yes` (`-y`) skips the question and accepts the list as printed. Without a terminal, `--credential-ids <id,id,…>` approves exactly the credentials you reviewed: the ids it printed, one per step in the order listed, `-` for a step without one (the CLI prints the value to pass); when a step now sends a different credential it stops before sending anything. `--definition-hash <hash>` pins the version you reviewed; it does not stand in for reviewing the credentials. It sends the hash as `expected_definition_hash` and the credentials printed as `expected_credential_ids`; when an OWNER or ADMIN runs it, those steps become approved credential destinations for exactly those credentials (a second line says so). Without a terminal and without `--credential-ids` or `--yes` it stops before enabling. A routine changed since, or a step that would now send another credential, is refused with `409` (exit code 5).
+
+---
+
+## `crewship routine doctor <slug>`
+
+Preflight checklist that walks every checkable precondition before `run` and emits a ✓/⚠/✗ report. Catches the blind alleys (missing crew provisioning, agent slug typo, missing credential, contradictory validation gate, cost cap too tight) at one round-trip instead of one failure-per-run.
+
+```bash
+crewship routine doctor eval-extract-emails
+crewship routine doctor my-routine -f json   # CI-friendly
+```
+
+Checks performed:
+
+- `routine_exists` — routine present in the workspace
+- `author_crew` — author crew exists, has a devcontainer config, provisioning status is `completed` (not `in_progress` or `failed`)
+- `agent_slugs` — every step's `agent_slug` and every `outcomes.grader_agent_slug` resolves to an agent in the **author crew** (runtime resolution is crew-scoped)
+- `credential:<TYPE>` — every entry in `credentials_required` has an active workspace credential of that type
+- `egress_allowlist` — `egress_targets` declared when `http` steps are present; no dead entries that match no host (`*`, `*.*`, empty); **warns** on loopback hosts (`localhost`, `127.0.0.0/8`) — legitimate on dev boxes, so a warning, not a failure
+- `cost_cap` — `max_cost_usd` is set and is at least 1.5× `estimated_cost_usd`
+- `validation:<step_id>` — gates are structurally satisfiable (`min_length ≤ max_length`, no string in both `must_contain` and `must_not_contain`)
+
+`foreach_agent_contention` warns when concurrent foreach items repeat a fixed
+agent target, including graders and nested loops. It names the recipe field
+path. `parallelism: 1` is sequential unless an enclosing foreach is concurrent;
+the default parallelism allows concurrency. Other work in the items may still
+overlap. The diagnostic does not predict item counts or conditional execution.
+
+Exit code is non-zero if any check FAILed. WARN does not propagate to the exit code — it's an operator hint, not a blocker.
+
+---
+
+## `crewship routine compare <slug>`
+
+Run two published versions on 1–20 cases. Each case needs a unique ID and an inputs object. Supply `expected_output` to check for an exact text match.
+
+```json
+[{"id":"one","inputs":{"text":"Hello"},"expected_output":"Hello"}]
+```
+
+Save the array in `cases.json`. This example authorizes two live runs that can incur costs and cause side effects. Omit `--yes` for a terminal prompt. Automation requires `--yes`.
+
+```bash
+crewship routine compare echo --left 2 --right 3 --cases cases.json \
+  --state echo-state.json --yes -f json
+```
+
+A and B run sequentially. Results include case ID, side, pinned version, run ID and status. Cost and duration appear when supplied by the server. A failed run still lets the other side run. The command then exits with an error. An output difference is reported as `exact_match: false`.
+
+Keep the private state file (mode `0600`) and its adjacent lock on local storage. The checkpoint stores a fingerprint, batch ID, request keys and run IDs. Repeat the same command after interruption. Changing the case file, versions, server, workspace or routine invalidates the checkpoint.
+
+An accepted run is read by ID. If the start response was lost, check History for the reported key and retry with the same state file. Recovery searches the latest 500 records. Without a matching record the command stops to prevent a duplicate. Choosing a different `--state` starts a new paid batch. Busy routines refuse the start instead of joining a queue. Wait for capacity and repeat with the same `--state`. If an older server returns a pending ID, wait for that run to appear in History.
+
+## `crewship routine bench <slug>`
+
+Run a routine N times with the same inputs and report pass-rate, cost stats, and latency distribution. Statistical stability characterisation — use to decide whether a routine is production-ready at its current tier.
+
+```bash
+# 10 runs at the routine's authored tier
+crewship routine bench eval-extract-emails --runs 10
+
+# 5 runs with explicit tier override and JSON output for CI
+crewship routine bench eval-extract-emails --runs 5 --tier-override fast -f json
+
+# Bench with custom inputs + spaced cooldown for rate-limited credentials
+crewship routine bench summarize-text --runs 5 --cooldown-ms 1000 \
+    --inputs '{"text":"specific text to bench"}'
+```
+
+| Flag | Description |
+|------|-------------|
+| `--runs` | Number of runs (default 10) |
+| `--tier-override` | Force every `agent_run` step onto a tier (`trivial`/`fast`/`moderate`/`smart`). Empty = authored complexity. |
+| `--inputs` | JSON inputs forwarded to every run |
+| `--fail-fast` | Abort on the first non-pass instead of completing every run |
+| `--cooldown-ms` | Delay between runs (useful when stress-testing rate-limited credentials) |
+
+Output reports total / mean / p95 / max cost; p50 / p95 / max duration; fail-reason breakdown bucketed into `cost-cap` / `rubric-fail` / `gate-fail` / `auth-fail` / `timeout` / `other`. Headline verdict label so the operator doesn't need to interpret the stats:
+
+| Verdict | When |
+|---|---|
+| `PRODUCTION_READY` | ≥90% pass rate |
+| `FLAKY` | 70–90% pass rate (investigate top fail reason) |
+| `UNRELIABLE` | &lt;70% pass rate (escalate tier or rewrite gates) |
+| `BROKEN` | 0% pass rate (auth issue, unsatisfiable gate, or cost guardrail trips every time) |
+| `INSUFFICIENT_DATA` | 0 runs |
+
+---
+
+## `crewship routine backtest <slug>`
+
+Replay a corpus of recent, successful runs against a **candidate version** and diff the outputs — validate a routine change before rollout, without creating a new version or touching which version is live. The live version is unchanged: `--against` names an immutable [`versions`](#crewship-routine-versions-slug) row; the backtest never bumps `head_version` and never changes what `run`/schedules/webhooks execute. Replayed runs still execute real work and may make external writes or incur model costs.
+
+```bash
+# Backtest v9 against the last 7 days of successful runs
+crewship routine backtest support-triage --against 9 --last 7d
+
+# Narrower corpus + JSON for CI (non-zero exit on regression)
+crewship routine backtest support-triage --against 9 --last 24h --limit 5 -f json
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--against` | int | | **Required.** Candidate routine version to backtest (see `routine versions <slug>`) |
+| `--last` | string | `7d` | How far back to pull the corpus of successful runs (`1h`, `24h`, `7d`, or an RFC3339 timestamp) |
+| `--limit` | int | `20` | Max captured runs to replay |
+
+Composes two existing primitives — no new engine surface:
+
+1. **Corpus selection** — `GET /api/v1/workspaces/{ws}/pipelines/{slug}/run-records?status=completed`, filtered client-side to the `--last` window (newest-first, capped at `--limit`).
+2. **Pinned-version replay** — for each corpus run, `POST /api/v1/workspaces/{ws}/pipelines/runs/{run_id}/replay` with `{"pinned_version": N}`. This replays that run's **original captured inputs** against the pinned version's definition instead of head (same `PinnedVersion` mechanism the cron scheduler and webhook dispatch already use for pinned triggers) and is graded against what was actually recorded.
+
+Per-run verdict:
+
+| Verdict | Meaning |
+|---|---|
+| `MATCH` | Candidate passed and its output is byte-identical to the original |
+| `DIVERGED` | Candidate passed but produced different output — behaviour changed |
+| `REGRESSED` | Candidate did not pass (`FAILED` / `CANCELLED` / etc.) |
+| `ERROR` | The replay call itself failed (transport error, or `--against` names a deleted version) |
+
+Aggregate verdict (also the process exit code — `REGRESSION_DETECTED` exits non-zero, CI-friendly like `eval baseline diff`):
+
+| Verdict | When |
+|---|---|
+| `NO_CORPUS` | No completed runs found in the `--last` window |
+| `CLEAN` | Every replayed run matched exactly |
+| `DIVERGED_OUTPUTS` | No regressions, but at least one output changed |
+| `REGRESSION_DETECTED` | At least one run regressed or errored |
+
+For a matrix sweep across many routines/tiers or a saved regression baseline, see [`eval scenarios`](/cli/eval#crewship-eval-scenarios) and [`eval baseline`](/cli/eval#crewship-eval-baseline) — `backtest` answers a narrower question ("is *this* candidate version safe to promote?") using the workspace's own recent traffic as the corpus instead of an authored eval suite.
+
+---
+
+## `crewship routine appearance`
+
+A routine's icon and colour — how it renders in lists. A workspace ends up with dozens of routines that look identical; an icon makes one findable at a glance, using the same set crews and projects use.
+
+Presentation only. It never touches the definition, so setting an icon does **not** create a routine version, does **not** re-run the governance risk check, and does **not** invalidate a save token. Leave a routine unset and the UI derives a stable icon from its slug, so every routine still looks different without anyone choosing.
+
+### `routine appearance get <slug>`
+
+```
+crewship routine appearance get monthly-accounting-pack
+```
+
+### `routine appearance set <slug>`
+
+```
+crewship routine appearance set monthly-accounting-pack --icon receipt --color amber
+crewship routine appearance set monthly-accounting-pack --color cyan     # icon untouched
+crewship routine appearance set monthly-accounting-pack --clear          # back to derived
+```
+
+Only the flags you pass are sent: an absent field is left alone, so changing a colour never wipes an icon you did not mention. `--clear` removes both.
+
+`--color` takes a palette id: `blue`, `emerald`, `violet`, `amber`, `rose`, `cyan`, `lime`, `fuchsia`.
+
+API: `PATCH /pipelines/{slug}/appearance`.
+
+## `crewship routine budget`
+
+Per-routine monthly spend budget (#1422 item 3) — a cap you set out-of-band from the DSL, compared against actual `pipeline_runs.cost_usd` for the current calendar month. Distinct from DSL `max_cost_usd` (a per-RUN hard gate the executor enforces mid-run); this is a budget-**vs-actual view**, not an enforcement gate — going over doesn't block the next run.
+
+### `routine budget get <slug>`
+
+Requires `crewship login` and a workspace context; the API is a member-scoped
+read. `--format json` returns the response fields exactly, including `month`,
+`spent_usd`, and (when a positive cap exists) `pct_used` and `over_budget`.
+
+```bash
+crewship routine budget get my-routine
+```
+
+Prints an ASCII meter + `$spent of $cap (pct%)`, or a "no budget set" hint with the current spend if none is configured. `--format json` returns `{slug, has_budget, monthly_budget_usd, month, spent_usd, pct_used, over_budget}` (`pct_used`/`over_budget` are omitted when `has_budget` is false).
+
+### `routine budget set <slug> --amount <N>`
+
+```bash
+crewship routine budget set my-routine --amount 50
+crewship routine budget set my-routine --amount 0    # clears the budget
+```
+
+| Flag | Required | Description |
+|------|:---:|-------------|
+| `--amount` | ✓ | Monthly cap in USD. `0` clears an existing budget. Negative values are rejected. |
+
+Setting a budget never touches the DSL and never bumps the routine's version history — it's independent of `routine save`/`rollback`.
+The mutation requires the OWNER/ADMIN `manage` capability and returns `200 OK`
+with the same budget object as `budget get`.
+
+### `routine budget summary`
+
+```bash
+crewship routine budget summary
+```
+
+Workspace-wide roll-up: every routine with a budget set **or** spend this month (a routine with neither is excluded — a fresh workspace can have dozens of zero-cost deterministic routines, and listing all of them would be noise). Table columns: `ROUTINE BUDGET SPENT PCT STATUS` (`STATUS` shows `OVER` when spend exceeds the cap), plus a workspace total line. `--format json` returns `{month, routines: [...], total_budget_usd, total_spent_usd}`.
+This is a member-scoped read and returns `200 OK`; each routine row includes
+`slug`, `monthly_budget_usd`, `spent_usd`, and optional `pct_used`/
+`over_budget`.
+
+---
+
+## `crewship routine state`
+
+Inspect and repair a routine's **durable cross-run state** — the key/value bucket behind `{{ routine.state.<key> }}` and a step's `state_write` binding. See [Cross-run state](/guides/routines#cross-run-state--routine-state-%3Ckey%3E-) for how a routine reads and writes it.
+
+State is scoped per **(routine, schedule)**: two cron schedules of the same routine keep independent watermarks, and manual / webhook runs share a separate bucket shown as `(manual/webhook)`. That isolation is the reason this command exists — when a routine "stops seeing new items", the stuck cursor sits in a bucket you can't guess from the outside, and until now nothing outside a run could read it.
+
+<Warning>
+Mutations are **ADMIN-tier**. A watermark governs what every future *unattended* run does — rewriting one has the same blast radius as disabling the routine.
+</Warning>
+
+### `routine state list <slug>`
+
+```bash
+crewship routine state list nightly-import
+crewship routine state list nightly-import --schedule psched_abc123
+crewship routine state list nightly-import --schedule ""   # the manual/webhook bucket
+```
+
+Prints each bucket as `schedule: <id>` followed by a `KEY VALUE UPDATED` table. **Omitting `--schedule` shows every bucket** — that's the diagnostic default. `UPDATED` is usually the tell: a cursor frozen days ago next to schedules that ran this morning.
+
+Passing `--schedule ""` explicitly is *not* the same as omitting it: an empty value selects the shared manual/webhook bucket, while an absent flag means "all buckets".
+
+`--format json` returns `{slug, buckets: [{schedule_id, entries: [{key, value, updated_at}]}]}`.
+
+### `routine state set <slug> <key> <value>`
+
+```bash
+crewship routine state set nightly-import last_id 41200 --schedule psched_abc123
+```
+
+Writes one key into one bucket. The next run of that schedule reads the new value from `{{ routine.state.<key> }}`. This is the preferred repair — rewinding to a known-good cursor is bounded, where clearing is not.
+
+### `routine state rm <slug> <key>`
+
+```bash
+crewship routine state rm nightly-import last_id --schedule psched_abc123 --yes
+```
+
+Removes one key. The next run reads it as empty. A key that was never written returns **404** rather than a silent success — a mistyped key is the usual reason a delete "doesn't work", and reporting success would send you looking in the wrong place.
+
+### `routine state clear <slug>`
+
+```bash
+crewship routine state clear nightly-import --schedule psched_abc123 --yes
+```
+
+Drops every key in **one** bucket and reports how many went. There is deliberately no "clear every schedule" form: each schedule's cursor is an independent watermark, and dropping all of them at once makes every schedule reprocess its whole backlog with no undo.
+
+| Flag | Applies to | Description |
+|------|-----------|-------------|
+| `--schedule <id>` | all | Schedule that owns the bucket. Omit on `list` for every bucket; pass an empty value for the shared manual/webhook bucket. |
+| `--yes` / `-y` | `rm`, `clear` | Skip the confirmation prompt. |
+
+---
+
+## `crewship routine records <slug>`
+
+List runs for a routine using the `pipeline_runs` projection (introduced in migration v83). Backed by indexed columns, so this is O(log n) where `runs` is O(scan-with-LIKE) over `journal_entries`. Prefer `records` for filterable / scriptable run history.
+
+```bash
+crewship routine records eval-extract-emails
+crewship routine records eval-extract-emails --status failed --limit 100
+crewship routine records eval-extract-emails --json | jq '.[] | select(.cost_usd > 0.05)'
+```
+
+| Flag | Description |
+|------|-------------|
+| `--limit` | Max records to return, 1–500 (default 50) |
+| `--status` | Filter: `queued`/`running`/`completed`/`failed`/`cancelled`/`interrupted`/`dry_run` |
+| `--tag` | Filter by run tag (e.g. `batch:<id>`) |
+| `--json` | Emit JSON for scripting |
+
+Falls back with a clear message to `crewship routine runs <slug>` when the server predates v83.
+
+### Reading the TRIGGER and CHAIN columns
+
+`TRIGGER` is not a verbatim print of the row's `triggered_via`. Every *deferred*
+run — cron schedules and [automations](/guides/automations) alike — is fired by
+the same dispatcher and stored with `triggered_via: "schedule"`, so the raw
+field cannot tell the two apart. When a run carries an `automation_name`, the
+column reads `automation` and `SOURCE` names the rule that started it:
+
+```text
+RUN ID            STATUS     OUTCOME    MODE  TRIGGER     SOURCE            DURATION  REPORTED USAGE  STARTED
+crun_9f2c…        completed  SUCCEEDED  live  automation  Triage new bugs   4.1s      ~$0.0031        2026-08-07 08:00
+crun_71ab…        completed  NEEDS_HUMAN live schedule    sch_nightly       12.4s     ~$0.0180        2026-08-07 07:00
+crun_2d40…        completed  FAILED     live  manual      —                 1.2s      ~$0.0004        2026-08-07 06:41
+```
+
+`REPORTED USAGE` is the run's `cost_usd`: the usage the agent CLIs reported, priced
+at list rates. It is not a billed amount. Calls under a subscription plan are not
+charged per call, and only metered calls reach the cost ledger (`crewship cost`).
+Machine formats keep the field name `cost_usd`.
+
+`OUTCOME` is the §9.6 routing decision (work package B6, #2349) — `-` when the run
+predates the `outcome` column. It is not the same question `STATUS` answers: a run whose
+process completed cleanly but never reported a recognised outcome — while holding an
+`agent_run` step that could have — shows `FAILED` here (`error_message` names it
+`"no outcome reported"`); an agentless routine, which has nobody to report one, shows
+`SUCCEEDED` with no error. `NEEDS_HUMAN` is the one value
+that raises an inbox item (`crewship inbox list --kind run_needs_human`). Full vocabulary:
+[API reference → Issues → Outcome](/api-reference/issues#outcome).
+
+`CHAIN` appears **only when some run on the page was composed** rather than
+started directly — a routine that another routine called, or one an automation
+fired from an event a run emitted. The number is `chain_depth`: hops from
+whatever a human did, capped at 8. A workspace where nothing composes never
+sees the column.
+
+Structured output (`--format json|yaml|ndjson`) always carries the underlying
+fields, whether or not the table drew them:
+
+| Field | Meaning |
+|-------|---------|
+| `chain_depth` | Composed hops from a human action. `0` = a run somebody started. Always present. |
+| `chain_origin` | The run or journal entry that started the chain. Absent on a chain root. |
+| `automation_id` / `automation_name` | The rule that fired this run. Absent unless an automation did. |
+| `trigger_event_type` | The journal event type that matched the rule. |
+| `outcome` | The §9.6 routing decision (work package B6, #2349). Absent on a non-terminal run or one that predates the column. |
+
+```bash
+# Every run a rule started, and which rule
+crewship routine records daily-triage --format json \
+  | jq '.[] | select(.automation_name) | {id, automation_name, trigger_event_type}'
+
+# Anything approaching the depth ceiling
+crewship routine records daily-triage --format json | jq '.[] | select(.chain_depth >= 6)'
+```
+
+---
+
+## `crewship routine runs <slug>`
+
+List recent invocations from the routine's journal history. The human table
+shows timestamp, event type, severity, run ID, and summary; structured formats
+return the complete rows.
+
+```bash
+crewship routine runs summarize-text
+crewship routine runs summarize-text --limit 100 --format json
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--limit` | `int` | `20` | Maximum number of run entries to return (1–500). |
+
+Backed by `GET /api/v1/workspaces/{ws}/pipelines/{slug}/runs`.
+
+---
+
+## `crewship routine active`
+
+List in-flight runs across the entire workspace (not scoped to a single slug). Useful when triaging "is anything still running?" before a deploy or restart.
+
+```bash
+crewship routine active
+```
+
+Backed by `GET /api/v1/workspaces/{ws}/pipelines/runs/active` — the handler note in `internal/api/pipeline_runs.go` flags it as **single-replica scope**: in a multi-replica deployment the response only reflects runs hosted by the replica the request landed on.
+
+**Output columns:** RUN_ID (truncated), SLUG, STATUS (`running`, or `waiting` for a run parked at a waitpoint), STARTED, CANCEL_REQ, CONCURRENCY_KEY. Empty list prints `No active runs.`
+
+Pair with `routine cancel <run_id>` to terminate any of the listed runs.
+
+---
+
+## `crewship routine runs-all`
+
+List runs of **any** status across **every** routine in the workspace — not scoped to one slug, and not limited to in-flight runs. Backs the Activity dock's Runs sub-tab.
+
+```bash
+crewship routine runs-all
+crewship routine runs-all --status failed --limit 100
+crewship routine runs-all --since 2026-08-01T00:00:00Z
+crewship routine runs-all --status active   # running+queued+paused+waiting
+```
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--status` | | Filter by status: `queued`\|`running`\|`completed`\|`failed`\|`cancelled`\|`interrupted`\|`dry_run`\|`waiting`\|`paused`, or `active` (`running`+`queued`+`paused`+`waiting`). |
+| `--since` | | RFC3339 lower bound on `created_at`. |
+| `--limit` | `50` | Max rows to return (server cap 200). |
+
+Backed by `GET /api/v1/workspaces/{ws}/pipeline-runs`, sorted `started_at` DESC (newest first).
+
+**Output columns:** RUN_ID (truncated), SLUG, STATUS, MODE, STARTED, DURATION, REPORTED USAGE (`~$` reported by the agent CLIs, not billed spend; `—` when none), TRIGGER. Empty list prints `No runs.`
+
+<Note>
+Distinct from `routine runs <slug>` / `routine records <slug>` (one routine's history) and `routine active` (in-flight only, no filters): `runs-all` is the cross-pipeline, any-status feed, filterable server-side.
+</Note>
+
+---
+
+## `crewship routine logs <run_id>`
+
+Fetch the full journal trace for a single run. Post-mortem and CI-diagnostics surface — every step's prompt, output, validation verdict, and cost in one document.
+
+```bash
+crewship routine logs run_cmox10oci00016b48aacd
+crewship routine logs run_cmox10oci00016b48aacd --show-outputs
+crewship routine logs run_cmox10oci00016b48aacd --slug eval-extract-emails
+crewship routine logs run_cmox... --slug eval-... --json | jq '.events[] | select(.type=="pipeline.step.failed")'
+```
+
+<Note>
+`--show-outputs` prints the **full, untruncated** output each step returned (from the run's persisted `step_outputs`), for post-mortem "what did this step actually return?" debugging — the slug-free state view previously showed only status/error, and `routine run` truncates step outputs to a preview. Works on the slug-free form (`routine logs <run_id> --show-outputs`); the whole run map (including `step_outputs`) is also available via `--format json`.
+</Note>
+
+Example output (table mode, with `--slug`):
+
+```text
+TIME          EVENT             SEVERITY  DURATION  COST     SUMMARY
+18:42:01.103  run.started       info      —         —        Pipeline pr-review starting…
+18:42:01.110  step.started      info      —         —        Pipeline pr-review step extract started
+18:42:03.421  step.completed    info      2.31s     $0.0021  Pipeline pr-review step extract completed
+18:42:03.428  step.started      info      —         —        Pipeline pr-review step summarise started
+18:42:05.812  step.completed    info      2.38s     $0.0013  Pipeline pr-review step summarise completed
+18:42:05.820  run.completed     info      —         —        Pipeline pr-review completed
+
+Completed in 4.7s · cost $0.0034
+```
+
+The `DURATION` and `COST` columns surface the per-step `duration_ms` / `cost_usd` from the journal payload (em-dash means "not applicable" — started / failed events don't carry them). Matches the Runs-tab waterfall in the UI so the same numbers reconcile across surfaces.
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--slug` | | Routine slug the run belongs to (optional; enables full journal timeline) |
+| `--full` | `false` | Full per-run journal timeline via the run-logs endpoint (no `--slug` needed) |
+| `--json` | `false` | JSON output for scripting |
+| `--client` | `false` | Redacted client-facing summary with no run ID, mode, cost, tier, or trigger |
+
+Pair with `routine watch` for live observation and `routine logs` for post-hoc forensics.
+
+---
+
+## `crewship routine dry-run <slug>`
+
+Preview what the routine WOULD execute without invoking agents. Returns a structured `would_execute` report with each step's resolved tier, rendered prompt, and estimated cost.
+
+```bash
+crewship routine dry-run summarize-text --inputs '{"text":"..."}'
+```
+
+Example output:
+
+```
+Dry run: DRY_RUN_OK (estimated 0ms, $0.0034 total)
+
+Step 1 [extract] (agent_run):
+  would call agent: viktor
+  resolved tier: claude/claude-haiku-4-5
+  estimated cost: $0.0021
+  rendered prompt:
+    Extract the key entities from the following text...
+
+Step 2 [summarise] (agent_run):
+  would call agent: tomas
+  resolved tier: claude/claude-sonnet-4-6
+  estimated cost: $0.0013
+  rendered prompt:
+    Write a 2-sentence summary of...
+```
+
+Zero side effects — useful for "is this routine wired correctly?" without burning tokens.
+
+The cost figure is an order-of-magnitude estimate (flat token-density heuristic, not real pricing). The same report renders inline in the UI: click **Dry run** in the routine detail panel and the report appears above the tab bar.
+
+---
+
+## `crewship routine validate [file.json|file.yaml]`
+
+Offline DSL validation with **no server call** (by default). Reads from the file argument or stdin if absent.
+
+```bash
+crewship routine validate routine.json
+crewship routine validate routine.yaml
+cat routine.json | crewship routine validate
+crewship routine validate routine.json --json   # machine-readable
+```
+
+Exit code 0 = valid, 1 = invalid. CI-friendly:
+
+```yaml
+- name: Validate routine DSL
+  run: crewship routine validate routines/*.json routines/*.yaml
+```
+
+Runs the same parse + validate + step-id-uniqueness checks the server would, **except** cross-routine cycle detection (which needs the workspace's full call graph) and slug uniqueness (which needs the DB). Beyond the schema checks, `validate` catches three authoring mistakes that used to only surface at `save` or the first run:
+
+- **`concurrency_key` that can render empty** — a key built entirely from `{{ inputs.X }}` refs where none is `required: true`/defaulted (e.g. `"{{ inputs.account_id }}"` with `account_id` optional) is rejected: a run that omits the inputs renders the key empty and dies at run time (`concurrency_key rendered to empty value`). Anchor one referenced input, or add literal text (`"tenant-{{ inputs.account_id }}"` always renders non-empty) — both accepted.
+- **Unsatisfiable output gates** — a step whose `validation` has `min_length > max_length`, or the same token in both `must_contain` and `must_not_contain`, is rejected: no output could ever pass it.
+- **Dead egress entry** — an `egress_targets` value of `*`, `*.*`, or an empty host matches **no** real host at run time (targets are literal/subdomain-suffix matched, not globbed), so it silently denies every `http` step's egress. Rejected at author time. List real hostnames instead, or omit `egress_targets` entirely for unrestricted egress. (Loopback hosts like `localhost`/`127.*` are matchable and stay a `doctor` warning, not a hard error — legitimate on dev boxes.)
+
+### Resolving agent slugs offline
+
+By default `validate` skips the "does this `agent_slug` exist?" check because it needs the crew roster. Supply the roster to make typos fail here instead of at `save`:
+
+| Flag | Type | Description |
+|------|------|-------------|
+| `--agents` | comma-separated slugs | Resolve `agent_slug` references against this list — fully offline, ideal for CI/airgapped checks |
+| `--author-crew` | crew slug or ID | Resolve against the crew's **live** roster (one `GET /api/v1/agents` call). Mutually exclusive with `--agents` |
+
+```bash
+# Airgapped: you enumerate the roster
+crewship routine validate r.json --agents triage,writer,editor
+
+# One server call to fetch the author crew's roster
+crewship routine validate r.json --author-crew growth
+```
+
+A typo'd `agent_slug` (or an `outcomes.grader_agent_slug`) not in the resolved set fails validation, naming the step — and, if a close match exists in the resolved roster, suggests it (`did you mean: triage?`). The same fuzzy suggestion applies to an unresolved `{{ inputs.X }}` reference against a typo'd input name.
+
+### Every failure in one pass, with a jump-to path
+
+`validate` no longer stops at the first problem — it accumulates every static-check failure it finds and reports them all together, each prefixed with a JSON-pointer path to the offending field (`/name`, `/steps/2/agent_slug`, `/steps/0/http/url`, …) so an editor/LSP integration can jump straight there:
+
+```text
+✗ routine.json failed at validate phase:
+  2 validation errors:
+  - /name: pipeline: name "BAD NAME" must be lowercase kebab-case (1–64 chars, a-z 0-9 - _)
+  - /steps/0/agent_slug: pipeline: step "a" references unknown agent_slug "triaeg" (did you mean: triage?)
+```
+
+This matters most for the `capabilities | claude -p → validate → fix` authoring loop (see [Routines cookbook](/guides/routines-cookbook)): an AI author fixing every reported field in one revision converges in fewer round-trips than fixing one error, re-running, hitting the next one, and repeating. The one exception is the step-count bound (`MaxPipelineSteps`, 500) — a definition already over that limit fails immediately on its own, since walking the rest of the checks against an oversized definition isn't meaningful.
+
+## `crewship routine capabilities <crew>`
+
+Dump the authoring bundle for a crew: the routine DSL schema, agent slugs,
+container CLIs and datastores, connected integrations and enabled tools, and
+wired runtimes. The human view is a summary; JSON/YAML/NDJSON include the full
+bundle, including the schema.
+
+```bash
+crewship routine capabilities backend-team
+crewship routine capabilities backend-team --format json
+```
+
+Backed by `GET /api/v1/crews/{crewId}/capabilities`.
+
+## `crewship routine init`
+
+Scaffold an editable routine DSL locally. With no flags it prints a minimal
+one-step `agent_run` skeleton; `--script` emits a deterministic script-backed
+scaffold; `--from` clones an existing routine definition and requires the
+server. `--from` and `--script` are mutually exclusive.
+
+```bash
+crewship routine init -o routine.json
+crewship routine init --script -o routine.json
+crewship routine init --from summarize-text -o copy.json
+```
+
+| Flag | Type | Description |
+|------|------|-------------|
+| `--from` | `string` | Clone an existing routine's definition by slug. |
+| `--script` | `bool` | Scaffold a script-backed routine. |
+| `--output`, `-o` | `string` | Write to a file instead of stdout. |
+
+## `crewship routine schema`
+
+Print the published draft 2020-12 routine DSL JSON Schema, or write it to a
+file for editor autocomplete and offline authoring.
+
+```bash
+crewship routine schema
+crewship routine schema -o routine.schema.json
+```
+
+| Flag | Type | Description |
+|------|------|-------------|
+| `--output`, `-o` | `string` | Write the schema to a file instead of stdout. |
+
+## `crewship routine fixture-test <recipe.json|recipe.yaml>`
+
+Test a selected top-level step without contacting Crewship or executing external
+work. This is separate from `validate` (no step computation) and `step-run`
+(real execution). The HTTP API exposes the same implementation at
+`POST /api/v1/workspaces/{workspaceId}/pipelines/fixture_test`, and `--remote`
+sends this command's input there instead of running it in the binary — the
+same request body, the same report, and the server's `400` (untestable recipe
+or step) or `403` (below the `create` tier) relayed as the usual API error.
+Use it from an agent container that has a token but no local build, or to
+confirm the server's build reaches the verdict yours does. The default stays
+offline: no login, no workspace, no network.
+
+```bash
+crewship routine fixture-test invoice.json --step normalize \
+  --input @sample-inputs.json --outputs @captured-outputs.json
+crewship routine fixture-test invoice.json --step fetch \
+  --fixture-output-file sample-response.json
+crewship routine fixture-test invoice.json --step normalize --input @sample-inputs.json --remote
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--step` | Required top-level step ID. |
+| `--input` | Typed JSON object, inline or `@file`; recipe defaults apply. |
+| `--outputs` | JSON object keyed by upstream step ID, inline or `@file`. |
+| `--fixture-output-file` | Explicit replacement output for an agent, HTTP or script step. An empty file is an empty fixture. |
+| `--env` | Sample `env.*` and `run.*` values: string-valued JSON object, inline or `@file`. |
+| `--metadata` | Sample `run.metadata.*` values: JSON object, inline or `@file`. |
+| `--secrets` | Fake `secrets.*` samples: string-valued JSON object, inline or `@file`. Never real credentials. |
+| `--remote` | Run the test on the configured server (needs login + workspace) instead of in this binary. |
+
+Transforms use the same pure Go transform implementation as a live run and
+refuse missing template values. Agent/HTTP/script steps only validate the
+supplied replacement; without it they fail closed. Other types are not
+supported. Output schema validation blocks file and remote schema references;
+local fragment references remain supported.
+
+The report includes `execution_mode: fixtures`, `output_source`, exact
+`definition_hash`, `fixture_hash`, output, `valid`, `validation_declared`, and
+limitations. No declared checks is explicitly distinguished from passing a
+real output contract. A failed output check returns a nonzero CLI exit code.
+
+This does not run the DAG, conditions, retries, outcome graders or real model
+calls, does not prove credentials/service behavior, and does not mint a
+publication token. Test data is supplied per request/file; there is no shared
+production fixture cache or persistent fixture store. Editing a definition or
+input changes its evidence hash. Existing run exports can be used as input
+files subject to their normal workspace access.
+
+In the editor's Test section, **Load captured data** copies a run's recorded
+inputs and available outputs on request. The source run/hash remain visible.
+The archive and output read must both be available; failures never become empty
+fixtures. For agent/HTTP/script steps, **Use captured output for this step** is
+an explicit replacement choice. Import does not resume the source or run work.
+
+No server environment or credential vault is read for `--env`, `--metadata`
+or `--secrets`; they are explicit samples.
+
+
+## `crewship routine step-run <slug> <step>`
+
+This executes real work and can make external writes or incur model costs.
+`--input` and `--outputs` supply data; they do not isolate the executed step.
+The response includes `execution_mode: live`. The legacy `simulated: true`
+means only that no pipeline run record is created.
+
+Execute one `agent_run`, `http`, `script`, or `transform` step in isolation,
+without a DAG or persisted run record. `wait`, `notify`, `call_pipeline`, and
+`code` steps are unsupported. HTTP and script steps still perform their real
+egress/container work.
+
+```bash
+crewship routine step-run parse-invoice extract --input @sample.json
+crewship routine step-run reconcile-invoices reconcile --input @sample.json --outputs @upstream.json --tier-override fast
+```
+
+| Flag | Type | Description |
+|------|------|-------------|
+| `--input` | `string` | JSON input object, inline or `@file.json`. |
+| `--outputs` | `string` | JSON `step_id` → output fixture for upstream references, inline or `@file.json`. |
+| `--tier-override` | `string` | Agent tier override: `trivial`, `fast`, `moderate`, or `smart`; ignored for deterministic steps. |
+| `--confirm-repeat` | `string` | Supply the unresolved attempt ID to authorize another live execution. |
+
+If you see `live step outcome unknown`, check external writes and model
+charges. The server has no run record to consult. The CLI remembers the
+attempt for this server, workspace, account, routine and step in the same
+local configuration, even after you sign back in or change the inputs.
+If account verification fails, sign in again before proceeding.
+
+Only if you intend to run the step again, repeat the command with
+`--confirm-repeat <attempt-id>` using the ID from the warning. This can
+duplicate side effects. If the new execution also has an unknown outcome,
+check its effects again and use the new ID for any further confirmation.
+
+The human output includes the PASS/FAIL validation verdict and output; JSON,
+YAML, and NDJSON return the structured result. Backed by
+`POST /api/v1/workspaces/{ws}/pipelines/{slug}/step_run`.
+
+---
+
+## `crewship routine tag <slug>`
+
+Add or remove discovery tags on a routine **definition** — distinct from run tags. Definition tags power cross-crew discovery via `routine list --tag <tag>`. Pass `--add` (repeatable) and/or `--remove`; at least one is required.
+
+```bash
+crewship routine tag invoice-parser --add billing --add finance
+crewship routine tag invoice-parser --remove finance
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--add` | string (repeatable) | | Tag(s) to add |
+| `--remove` | string | | A single tag to remove |
+
+Adds are sent as `PUT /api/v1/workspaces/{ws}/pipelines/{slug}/tags`; a removal is `DELETE /api/v1/workspaces/{ws}/pipelines/{slug}/tags/{tag}`. When both flags are passed, the add runs first (`Tagged … +[…]`), then the removal (`Untagged … -…`).
+
+---
+
+## `crewship routine step-override`
+
+Override a single step's prompt or model **without bumping the routine version** — the change applies on the next run and can be cleared to revert to the authored value. A parent command with three children.
+
+### `step-override set <slug> <step_id>`
+
+Set a prompt and/or model override for one step. Pass at least one of `--prompt` / `--model`.
+
+```bash
+crewship routine step-override set pr-review extract --model claude/claude-sonnet-4-6
+crewship routine step-override set pr-review extract --prompt "Extract entities as JSON…"
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--prompt` | string | | Replacement prompt for the step |
+| `--model` | string | | Model/tier override for the step |
+
+Backed by `PUT /api/v1/workspaces/{ws}/pipelines/{slug}/steps/{step_id}/override`.
+
+### `step-override clear <slug> <step_id>`
+
+Remove a step's override, reverting it to the authored prompt/model.
+
+```bash
+crewship routine step-override clear pr-review extract
+```
+
+Backed by `DELETE /api/v1/workspaces/{ws}/pipelines/{slug}/steps/{step_id}/override`.
+
+### `step-override list <slug>`
+
+List the active step overrides for a routine.
+
+```bash
+crewship routine step-override list pr-review
+```
+
+Backed by `GET /api/v1/workspaces/{ws}/pipelines/{slug}/overrides`. **Output columns:** STEP, MODEL, PROMPT (truncated to 50 chars). No overrides prints `No step overrides — routine runs as authored.`
+
+---
+
+## `crewship routine watch <slug>`
+
+Stream live run + step events for a routine. Polls every 2s, dedupes events, prints in chronological order with ANSI colour by status.
+
+```bash
+crewship routine watch summarize-text
+crewship routine watch summarize-text --json | jq '.entry_type'
+crewship routine watch summarize-text --once     # exit on first run terminal
+crewship routine watch summarize-text --run-id <id>
+```
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--json` | false | JSON Lines instead of coloured text |
+| `--once` | false | Exit after the first run completes / fails |
+| `--run-id` | | Filter to events for one run_id only |
+| `--interval` | 2s | Poll interval (Go duration format) |
+| `--since` | 5m | Lookback window on first poll (Go duration; currently informational — full window per page) |
+| `--progress` | false | Replace the raw event tail with one updating client-facing line showing step progress, cost, and elapsed time; exits when the run finishes. |
+
+Ctrl-C / SIGTERM exit cleanly.
+
+---
+
+## `crewship routine versions <slug>`
+
+```bash
+crewship routine versions summarize-text
+```
+
+**Output columns:** VERSION, HEAD, PARENT, HASH, AUTHOR, TESTED, CREATED, SUMMARY. The `*` marker tags the current HEAD.
+TESTED is the latest Test run of that version's exact definition: `PASSED`,
+`FAILED` (with how it ended, e.g. `FAILED (timeout)`) or `untested`.
+`--format json|yaml|ndjson` prints the server's rows untouched, each with its
+`test_result` object when one exists.
+
+### `crewship routine versions show <slug> --version N`
+
+Show one immutable version's metadata and full DSL definition.
+
+```bash
+crewship routine versions show summarize-text --version 3
+crewship routine versions show summarize-text --version 3 | jq '.definition'
+```
+
+| Flag | Required | Description |
+|------|:---:|-------------|
+| `--version` | ✓ | Target positive version number. |
+
+Backed by `GET /api/v1/workspaces/{ws}/pipelines/{slug}/versions/{version}`.
+
+## `crewship routine diff <slug> --from N --to M`
+
+Unified diff between two versions' definitions (#1422 item 5) — `versions
+show <n>` dumps one version at a time for external diffing; this is the
+native in-product equivalent. The diff is computed over pretty-printed
+JSON, so a single field change reads as a single-hunk diff instead of the
+whole minified blob changing.
+
+```bash
+crewship routine diff summarize-text --from 2 --to 5
+crewship routine diff summarize-text --from 2 --to 5 --format json | jq -r .unified_diff
+```
+
+| Flag | Required | Description |
+|------|:---:|-------------|
+| `--from` | ✓ | Source version number |
+| `--to` | ✓ | Target version number |
+
+Identical versions (same `definition_hash`) print a one-line confirmation
+instead of an empty diff. `--format json` returns `{slug, from_version,
+to_version, from_hash, to_hash, identical, unified_diff}`.
+
+`crewship routine rollback <slug> --to N` requests this diff from HEAD to
+the target before changing anything. An empty diff with different hashes
+means the versions differ only in formatting. For an oversized diff (HTTP
+413), `--yes` prints a warning and the credential destinations and proceeds.
+Without `--yes`, a 413 stops rollback. HTTP 429 always stops rollback.
+
+An explicit `routine diff` refusal is an error: `413` exits 1 and says the
+comparison is too large; `429` exits 6 and asks the caller to try again shortly.
+View versions separately or ask an administrator to adjust the shared
+[diff limits](/configuration/environment#diff-preview-computation). The CLI does
+not automatically retry a refused preview.
+
+## `crewship routine iterate <slug>`
+
+Run a scored improvement loop over a saved routine: run → a **grader**
+agent scores the output against your rubric (`{"score": 0-100,
+"feedback": "..."}`) → below target, an **optimizer** agent rewrites the
+definition → local validation → you confirm → the definition saves as a
+**new immutable version** whose `change_summary` records the round and
+score (`iterate round 2: score 74/100 — misses the TL;DR`). The loop
+stops at `--target` or after `--rounds`.
+
+```bash
+crewship routine iterate summarize-text \
+  --rubric ./rubric.md --inputs '{"text": "..."}' \
+  --grader reviewer --optimizer lead --author-crew eng \
+  --rounds 3 --target 90
+```
+
+| Flag | Required | Default | Description |
+|------|:---:|---------|-------------|
+| `--rubric` | ✓ | | Grading contract: file path or literal text. Write it like a brief to a colleague. |
+| `--grader` | ✓ | | Agent slug that scores each run against the rubric |
+| `--author-crew` | ✓ | | Crew slug/id that owns the routine (agent slugs resolve against it) |
+| `--optimizer` | | the grader | Agent slug that rewrites the definition between rounds |
+| `--rounds` | | `3` | Maximum improvement rounds (1–10) |
+| `--target` | | `90` | Stop when the grader score reaches this |
+| `--inputs` | | | JSON inputs passed to every run |
+| `-y`, `--yes` | | `false` | Skip the per-round save confirmation |
+| `--run-timeout` | | `10m` | Timeout for each synchronous routine run |
+| `--agent-timeout` | | `10m` | Timeout for each grader or optimizer agent call |
+| `--max-turns` | | server default | Max turns for grader/optimizer agent calls |
+
+Guardrails, by construction:
+
+- **Every save goes through the normal gates** — the server-side
+  test-run gate and governance maker-checker apply exactly as for a
+  human author. A definition that gains risky steps (`http`, `code`,
+  egress) lands as **`proposed`** and the loop stops with a message;
+  the optimizer prompt also instructs against adding such steps.
+- **Everything is versioned** — each accepted round is one row in
+  `routine versions`; `crewship routine rollback <slug> --to N` undoes
+  any of it.
+- **Human-in-the-loop by default** — each save asks for confirmation;
+  `--yes` is for unattended runs and stays auditable via the version
+  trail.
+- A run parked on an approval waitpoint aborts the loop (iterate does
+  not drive approval flows); deferred/deduped runs abort too.
+
+Exit summary lists per-round status, score, and whether a version was
+saved; `--format json` emits the same machine-readable.
+
+## `crewship routine rollback <slug>`
+
+```bash
+crewship routine rollback summarize-text --to 3
+```
+
+| Flag | Required | Description |
+|------|:---:|-------------|
+| `--to` | ✓ | Target version number to roll back to |
+| `--yes`, `-y` | | Skip the prompt. Required when stdin is not a terminal. |
+
+A workspace OWNER or ADMIN can make a stored version live again without
+creating a new version. The CLI prints the diff and the target's HTTP
+credential destinations to stderr, then asks for confirmation even if
+there are no credentials. With `--yes` it still shows the destinations and warns if the diff exceeds the server limit.
+
+Review each URL and credential type. A template can choose the destination
+at run time. The server resolves the actual credentials during rollback.
+The preview does not pin credential IDs.
+
+## `crewship routine export <slug>`
+
+```bash
+crewship routine export summarize-text > bundle.json
+crewship routine export summarize-text --include-history > bundle-with-versions.json
+```
+
+| Flag | Description |
+|------|-------------|
+| `--include-history` | Include all version chain entries (default: HEAD only) |
+| `--no-scripts` | Export the recipe alone; do not inline `type: script` files |
+
+Output: `crewship-pipeline-bundle/v1` JSON to stdout. By default any `type: script` files the routine references are inlined into the bundle so it is portable. Suitable for pipe to `routine import` or commit to git.
+
+## `crewship routine import [bundle.json]`
+
+```bash
+crewship routine import bundle.json --crew acct
+cat bundle.json | crewship routine import --crew acct
+crewship routine export src-routine | crewship routine import --crew acct   # cross-workspace copy
+```
+
+| Flag | Required | Description |
+|------|:---:|-------------|
+| `--crew` | ✓ | Author crew slug/id that will own the imported routine (resolves its agent slugs; inlined scripts materialize into this crew's shared dir) |
+| `--force` | | Overwrite an existing crew script whose content differs (a crew script is shared across routines, so a differing dest fails loudly by default) |
+| `--no-scripts` | | Import the recipe without materializing inlined scripts |
+
+Pre-validates JSON locally before sending — typos at the keyboard get a local error rather than a 400 from the server.
+
+## `crewship routine cancel <run_id>`
+
+```bash
+crewship routine cancel run_cmovn40h30001c57bb667
+```
+
+Signals the run goroutine. Run terminates at the next safe point; the row is `cancelled` and the `pipeline.run.failed` journal payload has status `CANCELLED`. Completed effects are not undone. Exceeding the run’s own deadline remains `failed` / `FAILED` in both records. Already-terminal runs return 409.
+
+A run parked at a waitpoint (`waiting`) is cancelled in place: the row becomes `cancelled` and its pending approvals stop being actionable. If an approval, signal or event resumes the same run at that moment, exactly one side wins. Either the resume is refused and later resumes find the run cancelled, or the resumed run is cancelled before its next step and records `cancelled` itself. The response carries `"parked": true` when the cancel itself recorded the row; otherwise the run records `cancelled` when it stops.
+
+---
+
+## `crewship routine tree <run_id>`
+
+Show a run together with its child runs — those spawned via `call_pipeline` steps, deferred dispatch, or replay. Useful for tracing a fan-out or a parent→child chain end-to-end.
+
+```bash
+crewship routine tree run_cmox10oci00016b48aacd
+```
+
+Backed by `GET /api/v1/workspaces/{ws}/pipeline-runs/{run_id}/tree`.
+
+**Output columns:** RUN ID, PARENT (`(root)` for the top run), ROUTINE, STATUS, VIA (`triggered_via`), COST.
+
+---
+
+## `crewship routine changes <run_id>`
+
+Show the git diff a run's crew container produced: resolves the run to its crew (`invoking_crew_id`, falling back to the routine's `author_crew_id`), then reports that crew container's uncommitted changes — a file list with add/delete counts, plus the unified diff. Powers the Activity dock's Changes tab.
+
+```bash
+crewship routine changes run_cmox10oci00016b48aacd
+crewship routine changes run_cmox10oci00016b48aacd --format json | jq '.files[].path'
+```
+
+Backed by `GET /api/v1/workspaces/{ws}/pipeline-runs/{run_id}/changes`.
+
+**Output columns:** STATUS, PATH, `+`, `-`, followed by the unified diff text.
+
+<Note>
+A run with no resolvable crew, or whose crew container isn't a live git repo, answers `is_repo:false` rather than an error — the CLI prints "No git changes: …" and **exits 0**. That is the normal case for a workspace-level routine with no crew attached, not a failure. An unknown `run_id` is still a 404.
+</Note>
+
+---
+
+## `crewship routine replay <run_id>`
+
+Re-run a prior run with its original captured inputs. The new run is stamped `is_replay=true` + `replay_of=<run_id>` (steps can short-circuit side effects via `{{ env.is_replay }}`) and inherits the source run's tags so it groups with the original.
+
+```bash
+crewship routine replay run_cmox10oci00016b48aacd
+
+# Pin the replay to an immutable routine version instead of head —
+# read-only, never changes head_version. See `routine backtest` for
+# doing this across a whole corpus of recent runs at once.
+crewship routine replay run_cmox10oci00016b48aacd --version 9
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--version` | int | (head) | Pin the replay to this immutable routine version instead of head |
+| `--inputs` | string | inherited | Replace captured inputs with a JSON object, inline or `@file.json`; `{}` clears inputs |
+| `--metadata` | string | inherited | Replace captured metadata with a JSON object, inline or `@file.json`; `{}` clears metadata |
+| `--tags` | string | inherited | Replace captured tags with a JSON string array; `[]` clears tags |
+
+Omitted fields inherit the source run's values. Supplied fields replace the whole
+object or array; `null` is rejected. Changed inputs must satisfy the selected
+routine version's input-form contract. Replay executes real work using the
+current operator's authority.
+
+Backed by `POST /api/v1/workspaces/{ws}/pipelines/runs/{run_id}/replay` (body: `{"pinned_version": N}` when `--version` is set). Output: `Replayed <run_id> → new run <new_id>: <status> ($cost)`, plus the run output if non-empty. `--format json|yaml|ndjson` prints the server's replay result instead (`run_id`, `status`, `output`, `cost_usd`, …).
+
+---
+
+## `crewship routine metadata <run_id>`
+
+Mutate a run's metadata scratchpad. Later steps read the result as `{{ run.metadata.x }}`. Each flag takes a JSON object; pass at least one.
+
+```bash
+crewship routine metadata run_cmox... --set '{"stage":"done"}'
+crewship routine metadata run_cmox... --increment '{"count":1}'
+crewship routine metadata run_cmox... --append '{"errors":"oops"}'
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--set` | JSON object | | Keys to set outright |
+| `--increment` | JSON object | | Numeric keys to add to |
+| `--append` | JSON object | | Array keys to push a value onto |
+
+Backed by `PATCH /api/v1/workspaces/{ws}/pipeline-runs/{run_id}/metadata`. Prints the updated metadata object.
+
+---
+
+## `crewship routine signal <run_id>`
+
+Deliver a payload to a running run parked on a `wait:event` step (input-stream injection). The payload becomes that wait step's output.
+
+```bash
+crewship routine signal run_cmox... --event approval-received --payload "shipit"
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--event` | string | | **Required.** The `event_type` the `wait:event` step is waiting on |
+| `--payload` | string | | String payload that becomes the wait step's output |
+
+Backed by `POST /api/v1/workspaces/{ws}/pipeline-runs/{run_id}/signal`.
+
+Needs a run id, so it only works when you already have one. To wake **every**
+run parked on an event without knowing which they are, use
+[`crewship signal send`](/cli/signal) instead.
+
+---
+
+## `crewship routine executions <run_id>`
+
+Every step invocation a run made — retries, `foreach` items and nested
+`call_pipeline` steps each get their own row — with status, agent, model and
+the size of the output. Pages of 100; the command prints the next-page
+command when more remain. Distinct from `routine logs`
+(the journal trace) and `routine tree` (child *runs*,
+not steps).
+
+```bash
+crewship routine executions run_cmox10oci00016b48aacd
+crewship routine executions run_cmox10oci00016b48aacd --after 100
+crewship routine executions run_cmox10oci00016b48aacd --execution-id exec_9f0c... > step-output.txt
+crewship routine executions run_cmox10oci00016b48aacd -f json
+```
+
+| Flag | Description |
+|------|-------------|
+| `--after` | Cursor from the previous page's `next_cursor` (sent as `?after=`) |
+| `--execution-id` | Print this one execution's output instead of the list (sent as `?execution_id=`) |
+
+**Output columns:** EXECUTION_ID, PATH (`execution_path`, e.g. `/review/items/2/summarise`), ATTEMPT, KIND, STATUS (`running`, `completed`, `failed`, `skipped`, `waiting`, `cancelled`; a `running` row of a finished run reads `interrupted`), AGENT, MODEL, STARTED, ENDED, WAIT, WORK, OUTPUT (size), ERROR.
+
+`WAIT` is the measured time an agent attempt spent waiting for the shared
+agent lock. `WORK` is its elapsed time excluding that wait; it includes runtime
+preparation and finalization, not just model processing. JSON exposes these as
+nullable `agent_wait_ms` and `work_duration_ms`. Finished agent attempts that
+did not wait record zero. Legacy records, unfinished attempts and aggregate
+parent steps retain unknown timing (`null` / `—`); child waiting is not summed
+into parent rows again. STARTED and ENDED continue to describe the whole attempt.
+
+The list carries sizes, never transcripts — an execution's output can be
+megabytes, so it is a second call with `--execution-id`, which prints the
+output verbatim (`-f json` gives `{ id, output }`). `-f json` on the list is
+the endpoint's page: `{ rows[], next_cursor }`. An unknown run or execution is
+`404`; a malformed cursor is `400`.
+
+---
+
+## `crewship routine artifacts <run_id>`
+
+The artifacts a run **declared** — an `artifacts` envelope in a step's JSON
+output, or `/crew/shared` paths in its handoff — promoted, immutable, and tied
+to the step execution that produced them. Distinct from
+`routine result`, which lists files that *changed*
+on the crew during the run. Pages of 50.
+
+```bash
+crewship routine artifacts run_cmox10oci00016b48aacd
+crewship routine artifacts run_cmox10oci00016b48aacd --artifact-id art_7c1e...
+crewship routine artifacts run_cmox10oci00016b48aacd --download art_7c1e... --out report.pdf
+crewship routine artifacts run_cmox10oci00016b48aacd --download art_7c1e... --out - | wc -c
+```
+
+| Flag | Description |
+|------|-------------|
+| `--after` | Cursor from the previous page's `next_cursor` (sent as `?after=`) |
+| `--artifact-id` | Print this artifact's inline content (text/JSON kinds) instead of the list (sent as `?artifact_id=`) |
+| `--download` | Stream this **file** artifact's stored bytes (sent as `?download=`); a text artifact has no blob and is `404` |
+| `--out` | Where `--download` writes (default: the file name the server sends; `-` for stdout). Written atomically |
+
+`--artifact-id` and `--download` are mutually exclusive.
+
+**Output columns:** ARTIFACT_ID, KIND, LABEL, STATE, MEDIA_TYPE, SIZE (`content_bytes`), PATH (the producing `execution_path`), SOURCE, ERROR.
+
+`-f json` on the list is the endpoint's page: `{ artifacts[], truncated,
+next_cursor }`; with `--artifact-id` it is `{ id, content }`. A download is raw
+bytes with the artifact's own content type, never JSON.
+
+---
+
+## `crewship routine calendar`
+
+The routines workspace's Plan board as a list. One window, three kinds of
+event: `planned` occurrences computed from enabled schedules, `pending`
+one-time or deferred starts already parked (`run --fire-at`, `--delay`,
+`--debounce-key`), and `run` rows that executed. Past entries are real runs —
+never yesterday's cron extrapolated backwards.
+
+```bash
+crewship routine calendar                                     # the coming week
+crewship routine calendar --from 2026-10-01T00:00:00Z --to 2026-10-08T00:00:00Z
+crewship routine calendar --to 2026-09-20T00:00:00Z -f json
+crewship routine calendar --ics > crewship.ics               # import into a calendar app
+```
+
+| Flag | Description |
+|------|-------------|
+| `--from` | RFC3339 start of the window (default: now). Sent as `?from=` |
+| `--to` | RFC3339 end of the window, at most 32 days after `--from` (default: `--from` + 7 days). Sent as `?to=` |
+| `--ics` | Write the window as an iCalendar file to stdout (`GET .../pipelines/calendar.ics`) instead of a table |
+
+**Output columns:** AT, KIND, ROUTINE, RESULT (`status/outcome` for `run` rows), VERSION (pinned recipe for `pending` rows and pinned plans), INPUTS (the read-only preset preview, `—` for runs), ID (`schedule_id:instant` for planned, `pending_id`, or `run_id`).
+
+The table is sorted by time; `-f json` is the endpoint's body `{ events[],
+truncated }` in the server's order (planned, pending, run); each event also lists its `agents` (id, slug, name of the agents its routine's steps run). Planned and pending
+events carry an `inputs` preview that keeps safe primitives and replaces
+credential, file and secret-looking values with `{type: "credential"|"file"|"redacted"}`
+— it cannot replay a run. A window holding more than the server returns
+(1,000 events) prints a truncation warning: narrow the window rather than
+paging. A window outside zero to 32 days, or a malformed instant, is `400`.
+
+---
+
+## `crewship routine errors`
+
+List the workspace's failed runs bucketed by a stable error fingerprint (failing step + normalized message) so like failures group together. Pick a fingerprint and replay the whole bucket with [`bulk-replay`](#crewship-routine-bulk-replay).
+
+```bash
+crewship routine errors
+crewship routine errors --limit 100
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--limit` | int | `50` | Max fingerprint groups to list |
+
+Backed by `GET /api/v1/workspaces/{ws}/pipelines/runs/errors`. **Output columns:** FINGERPRINT, COUNT, ROUTINE, STEP, SAMPLE ERROR (truncated to 60 chars). No failures prints `No failed runs. 🎉`.
+
+---
+
+## `crewship routine bulk-replay`
+
+Replay every failed run under one fingerprint — the fix-and-retry companion to `errors`. Ship the fix, grab the fingerprint, then re-trigger the whole bucket.
+
+```bash
+crewship routine bulk-replay --fingerprint a1b2c3d4
+crewship routine bulk-replay --fingerprint a1b2c3d4 --limit 200
+```
+
+| Flag | Type | Default | Description |
+|------|------|---------|-------------|
+| `--fingerprint` | string | | **Required.** Error fingerprint to replay (from `routine errors`) |
+| `--limit` | int | `50` | Max runs to replay from the group |
+
+Backed by `POST /api/v1/workspaces/{ws}/pipelines/runs/bulk_replay`. Output: `Bulk replay: <replayed>/<requested> runs re-triggered for fingerprint <fp>`.
+
+---
+
+## `crewship routine pending`
+
+List or cancel deferred routine triggers — the parked dispatches created by `run --delay`, `--ttl`, `--debounce-key`, or `--priority`. The commands inspect waiting, dispatched and terminal receipts, or cancel a waiting start.
+
+### `pending list`
+
+The `REASON` column and `reason_code` in JSON/get expose stable server codes; old servers without a code display `unknown`. `recovery_unknown` calls for inspecting run history and server logs before another start, not automatic replay.
+
+```bash
+crewship routine pending list
+```
+
+Requires login and workspace context. Backed by `GET /api/v1/workspaces/{ws}/pipelines/pending` (`200 OK`, member-scoped). It defaults to at most 100 not-yet-fired rows. Use `--status pending|fired|failed|expired|cancelled|all` to inspect other receipts; terminal/history lists return newest first.
+
+The response retains `id`, `pipeline_slug`, optional `debounce_key`, `priority`, RFC3339Nano `fire_at`, `pinned_version` and the read-only `inputs` preview. It also includes `status`, `run_id` (empty until linked), `dispatch_attempts`, safe `last_error`, nullable `expires_at` and `next_attempt_at`, and `can_cancel` (the start is still pending and the caller has the update capability). The table adds STATUS, ATTEMPTS, RUN ID and REASON alongside the scheduled time and recipe version. Machine formats retain the full receipt. An empty default list prints `No deferred triggers pending.`
+
+```bash
+crewship routine pending list --status failed
+crewship routine pending list --status all -f json
+```
+
+### `pending get <pending_id>`
+
+```bash
+crewship routine pending get pnd_abc123
+crewship routine pending get pnd_abc123 -f json
+```
+
+Backed by `GET /api/v1/workspaces/{ws}/pipeline-pending/{pendingId}`. Returns the same receipt shape for a stable accepted ID, including failed, expired, cancelled and fired starts after they leave the default pending list. An unknown or another workspace's ID returns `404`.
+
+`fired` means the dispatcher claimed the start; it does **not** mean the routine completed. `run_id` may stay empty while the synchronous executor runs. Legacy fired rows without a run link are also returned unchanged; emptiness alone cannot establish whether work was lost. Once a link exists, use `routine result` to inspect the run's own status.
+
+Temporary routine concurrency rejection returns the start to pending with exponential backoff (2, 4, 8, 16, 32, then at most 60 seconds). Retry keeps the accepted ID, recipe pin, payload, priority and original `fire_at`; `next_attempt_at` controls eligibility. An explicit TTL remains the deadline and ends waiting as `expired` with a reason. Starts without TTL fail visibly after ten capacity attempts. The 5-second sweep and available worker slots also affect dispatch time; this is not a FIFO or ETA guarantee.
+
+Other executor errors are not retried automatically: the receipt becomes `failed` with a safe public reason. After a debounce start has been attempted, newer triggers open a separate debounce window so they cannot rewrite its accepted retry payload. Canceling is still possible while a retry is pending. A claimed/running dispatch is canceled through its run once the run link is available.
+
+### `pending cancel <pending_id>`
+
+```bash
+crewship routine pending cancel pend_abc123
+```
+
+Cancels a trigger before it fires. Requires the `update` capability (MANAGER+).
+Backed by `POST /api/v1/workspaces/{ws}/pipelines/pending/{pending_id}/cancel`,
+which returns `200 OK` with `{ "ok": true, "cancelled": "<pending_id>" }`;
+`--format json|yaml|ndjson` prints that document.
+Missing, expired, already-fired, or already-cancelled items return `404`;
+missing database wiring returns `503`.
+
+---
+
+## `crewship routine schedules`
+
+Manage cron-driven triggers. Scheduler runs in-process and ticks every 30s.
+
+### `schedules list`
+
+```bash
+crewship routine schedules list
+crewship routine schedules list --slug summarize-text
+crewship routine schedules list --json
+```
+
+**Output columns:** ID, NAME, ROUTINE, CRON, TZ, ENABLED, FAILS, WAKE, NEXT, LAST STATUS, MISSED, CREATOR, ARTIFACTS
+
+Where the workspace itself turned `artifact_agent_access_modes` on, ARTIFACTS says whether the schedule's
+fires reach their agents' standing artifacts now: `active`, or
+`stopped: <reason>` (`artifact_access` and `stopped_reason` in JSON). The
+reason is `routine_agent_authored` (the schedule runs a routine an agent
+authored, which never reaches artifacts; point it at a routine a person
+authored), `agent_created`, `creator_unknown`, `changed_since_saved`
+(the routine, an agent in its steps or a routine it calls changed after the schedule was saved, or the schedule
+was saved before this was recorded), `routine_runs_script` (the routine, or one it
+calls, has a script step, whose file can change after the schedule was saved;
+saving again does not help; starting the routine yourself does, and then you
+vouch for the script's file as it is too), or, about the creator as a
+person, `creator_not_member`, `creator_suspended`, `creator_access_revoked`,
+`creator_role` or `creator_restricted`; those five are shown only to the
+creator and to workspace OWNER/ADMIN, everyone else sees
+`creator_not_in_good_standing`. The state is computed with the same check
+every fire runs. Except for `routine_agent_authored` and `routine_runs_script`, a change to what the
+schedule runs (for example `schedules update <id> --cron …`) by a workspace
+OWNER or ADMIN in good standing restores it and makes them its creator.
+`schedules update` is ADMIN or higher, so a MANAGER, the schedule's creator
+included, gets `API error (403): Forbidden` and cannot restore it; they can
+create a new schedule instead (#5411). `routine_agent_authored` clears only
+when the schedule runs a routine a person authored.
+With the flag off ARTIFACTS is `—`.
+
+LAST STATUS shows the last recorded outcome. For `SKIPPED` it names the stored
+cause: capacity, catch-up, routine inactive, or previous run busy. Missing,
+empty and unknown reasons show `SKIPPED (reason unavailable)`; the CLI does
+not guess from today's routine state or missed count. `-f json` and `-f yaml`
+retain `last_status` and the optional `last_skip_reason` (`capacity`, `catchup`,
+`inactive`, `busy`), including unknown future reason strings. These are
+historical outcomes; `QUEUED` does not assert that a start is still waiting.
+
+A schedule pinned to a specific routine version shows the pin in the ROUTINE
+column as `slug@vN` (e.g. `daily-digest@v3`). The `--json` output carries it as
+`target_pipeline_version`, plus `last_status` (`COMPLETED` | `FAILED` |
+`SKIPPED` | `QUEUED` | `WAITING` | `DEDUPED` | `NEEDS_APPROVAL` | `CHECK_FAILED` — `WAITING`
+means the run parked on an approval gate, which is healthy, not a failure;
+`NEEDS_APPROVAL` means nobody approved the version, so nothing ran and the
+schedule stays on; `CHECK_FAILED` means Crewship could not check whether the
+routine may start, so nothing ran).
+
+### `schedules create`
+
+```bash
+crewship routine schedules create \
+    --slug summarize-text \
+    --name "daily-summary" \
+    --cron "0 9 * * *" \
+    --timezone "Europe/Prague" \
+    --inputs '{"text":"daily input"}'
+```
+
+| Flag | Required | Description |
+|------|:---:|-------------|
+| `--idempotency-key` | | If the connection drops, repeat `create` with the same settings and the key printed in the error to recover the original schedule ID. |
+| `--slug` | ✓ | Target routine slug |
+| `--cron` | one of `--cron` / `--when` | 5-field cron expression |
+| `--when` | one of `--cron` / `--when` | Natural-language schedule phrase — e.g. `"every weekday at 9"`, `"every day at 9am"`, `"every monday at 14:00"`, `"every hour"`, `"every 15 minutes"`. Parsed to a cron expression, previewed with its next 3 fire times, and confirmed before saving (skip the prompt with `--yes`). Mutually exclusive with `--cron`. |
+| `--name` | | Schedule name (default: `"<slug> schedule"`) |
+| `--timezone` | | IANA timezone (default: `UTC`; for host-local, pass an IANA zone such as `America/Los_Angeles` or read it from `cat /etc/timezone` / `timedatectl show -p Timezone --value`) |
+| `--inputs` | | JSON object passed as inputs on each tick |
+| `--enabled` | | Create enabled (default true) |
+| `--pin-version` | | Pin every fire to this immutable routine version instead of head (see the [Scheduling guide](/guides/scheduling)). If the pinned version is later deleted, fires **fail with an inbox alert** — they never silently fall back to head. |
+| `--wake-slug` | | Wake gate: agentless probe routine evaluated before each fire — the main routine runs only when the probe's output is truthy. |
+| `--wake-inputs` | | JSON object passed to the wake probe on each tick (requires `--wake-slug`). |
+| `--fail-closed` | | Wake gate: **hold** the run when the probe errors, times out, or ends without `COMPLETED`, instead of failing open (requires `--wake-slug`). A probe that is still waiting, for example for an approval, starts nothing either way and records `SKIPPED`. Default off — a broken probe fires the main run and records `last_wake_status: ERROR`. With this on, that outcome records `HELD` and no main run fires. Use it when the gate must *suppress* an autonomous run, not just save tokens. |
+| `--catchup` | | Missed-run catch-up policy for when the schedule falls overdue by more than one occurrence: `skip` / `once` (default) / `all`. See [Missed-run catch-up](/guides/routines#missed-run-catch-up). Ignored by wake-gated schedules, which always behave like `once`. |
+| `--spread` | | Fire-time spread window such as `5m`: every fire is offset by a stable per-schedule delay in `[0, window)` so schedules sharing a cron do not all start in the same second. Must be shorter than the cron interval (the shortest gap between occurrences). Default off. See [Spreading fire times](/guides/routines#spreading-fire-times). |
+| `--max-failures` | | Circuit breaker: consecutive failed fires before the schedule auto-disables. The CLI sends an explicitly supplied positive value; when omitted, the server default is `5`. |
+
+`create` is the only command that mints a schedule ID, and every other
+schedule command takes that ID with no prefix-matching fallback — so to
+script the family, read it back with a machine format rather than parsing
+the human output:
+
+```bash
+id=$(crewship routine schedules create --slug summarize-text \
+       --cron "0 9 * * *" --format json | jq -r .id)
+crewship routine schedules now "$id" --format json
+```
+
+### `schedules update <id>`
+
+Pass any subset of `--cron / --timezone / --name / --enabled / --inputs / --catchup / --pin-version / --unpin / --max-failures / --wake-slug / --wake-inputs / --no-wake / --fail-closed` to update. `--max-failures` is the positive consecutive-failure threshold at which the schedule auto-disables; omitting it keeps the existing threshold. An existing version pin survives updates that don't mention it; `--pin-version N` re-pins, `--unpin` removes the pin so fires track head again. Likewise the wake gate is preserved unless touched: `--wake-slug` sets/replaces the probe, `--wake-inputs` replaces its inputs, and `--no-wake` removes the gate so the schedule fires on every tick again (`--no-wake` and `--wake-slug`/`--wake-inputs`/`--fail-closed` are mutually exclusive). The fail-closed policy is preserved unless mentioned: `--fail-closed` holds the run on a probe failure, `--fail-closed=false` restores fail-open. `--catchup` sets `skip`, `once`, or `all`; omitting it preserves the current policy. `--spread 5m` sets the fire-time spread window and `--spread 0` turns it off; omitting it keeps the current window. A new `--cron` whose interval is not longer than the stored spread is refused.
+
+### `schedules preview`
+
+Show the next fire times for a cron expression and timezone — stateless, so
+it works for a schedule that has not been saved yet (the reliability
+editor's live preview and this command call the same server endpoint,
+`GET .../pipeline-schedules/preview`).
+
+```bash
+crewship routine schedules preview --cron "30 2 * * *" --timezone Europe/Prague --count 5
+```
+
+| Flag | Required | Description |
+|------|:---:|-------------|
+| `--cron` | one of | Five-field cron expression to preview. |
+| `--when` | one of | The schedule in words, e.g. `"every weekday at 8:30"`. The server derives the cron (`GET .../preview?phrase=`) and the output shows it. Not with `--cron`. |
+| `--timezone` | | IANA timezone (default `UTC`). |
+| `--count` | | How many fire times to show (default `5`, capped at `20`). |
+
+The computation uses real IANA tzdata, so it reflects DST transitions
+exactly: a spring-forward day with no valid local time for the cron's
+minute/hour is skipped, and a fall-back day's ambiguous local time can
+appear twice, one hour apart in UTC.
+
+## `crewship routine schedules enable <schedule_id>`
+
+Enable a schedule. The next scheduler tick can fire it; the cron expression
+and other schedule settings are unchanged. `schedules disable <schedule_id>`
+is the mirror image: it stops future ticks without altering anything else.
+
+```bash
+crewship routine schedules enable psched_abc123
+crewship routine schedules disable psched_abc123
+```
+
+Each command takes exactly one schedule ID and has no command-specific flags.
+Human output is `Schedule <schedule-id> enabled.` (or `disabled.`). With
+`--format json`, the acknowledgement contains the schedule `id` and
+`enabled: true` / `false`. Enabling re-validates the plan's saved inputs
+against the recipe it will run and answers `400` naming the input when they
+no longer fit; disabling is never judged.
+
+### `schedules now <id>`
+
+Force-fire ad-hoc (out-of-cycle invocation for testing). Honours the schedule's version pin — it executes exactly what the next cron tick would, and answers `409` if the pinned version no longer exists.
+
+If the connection drops, check the run history first. To recover the receipt
+within the deduplication window, repeat `now` with the same schedule ID and
+the `--idempotency-key` printed in the error. A retry that finds the original
+run returns its `run_id` and `status: DEDUPED`. If the schedule now targets a
+different routine, the same key returns `409` without starting that routine.
+Check the original run before using a new key. Omitting the key starts a new attempt.
+
+```bash
+crewship routine schedules now psched_abc --idempotency-key cli-8ac3
+```
+
+### `schedules activate <id>`
+
+Turn on a draft trigger created by atomic routine authoring (`routine save
+--cron ... --draft`, or an agent's `save_routine` call with `"activation":
+"draft"`). Enables the schedule, recomputes `next_run_at` from the current
+time, and resolves the one approval item the draft raised as approved. This
+is the one decision that item asks for. The command activates the schedule as it
+is when it runs; `--revision` with the `activation_revision` from `schedules list
+--json` activates only what you reviewed and fails when it changed since.
+
+```bash
+crewship routine schedules activate psched_abc123
+crewship routine schedules activate psched_abc123 --revision ACTIVATION_REVISION
+```
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--revision` | _(current)_ | Activate only this reviewed revision: the `activation_revision` from `schedules list --json`. A schedule or routine that changed since is refused. |
+
+The command takes exactly one schedule ID. Fails with a conflict if the
+schedule was never created as a draft, or was already activated.
+
+### `schedules delete <id>`
+
+Deleting this schedule stops future scheduling. Runs already queued may still start. Runs in progress will continue.
+
+```bash
+crewship routine schedules delete sch_abc123 --yes
+```
+
+`--yes` skips the confirmation prompt.
+
+### Machine-readable output
+
+Every `schedules` subcommand honours the global `-f/--format`
+(`table|json|yaml|ndjson`). `list` and `create` emit the full API row;
+`now`, `update`, `enable`, `disable`, `activate`, and `delete` emit an
+acknowledgement carrying the schedule `id` plus the verb that was applied:
+
+```bash
+$ crewship routine schedules now psched_abc --format json
+{
+  "id": "psched_abc",
+  "run_id": "prun_123",
+  "status": "COMPLETED",
+  "fired": true
+}
+```
+
+For a deduplicated `now` request, the CLI omits `fired`. Use
+`crewship routine result <run-id>` to check the original outcome.
+
+---
+
+## `crewship routine webhooks`
+
+Manage event-driven triggers. Each webhook is token-addressed (POST to `/api/v1/webhooks/{token}`), HMAC-signed for delivery integrity — every webhook has a signing secret, generated server-side when you do not supply one — and rate-limited per token.
+
+A webhook's **ingress profile** fixes how a delivery is signed and shaped, and is chosen once at `create`:
+
+| Profile | Signature header | Public URL | Accepts |
+|---|---|---|---|
+| `crewship` (default) | `X-Crewship-Signature: sha256=<HMAC-SHA256 of the raw body>` (or of `<timestamp>.<body>` with `X-Crewship-Timestamp`) | `…/api/v1/webhooks/<token>` | Any body; delivered as the routine's `event` input |
+| `github` | `X-Hub-Signature-256: sha256=<HMAC-SHA256 of the raw body>` — what GitHub sends | `…/api/v1/webhooks/<token>/github-pull-request` | `pull_request` events with action `opened`, `synchronize` or `reopened`; `ping` and anything else is acknowledged with `200 IGNORED` |
+
+The profile cannot be changed by `update`; create a new webhook to switch a sender's protocol. See [Webhooks → GitHub pull requests](/api-reference/webhooks#post-/api/v1/webhooks/token/github-pull-request) for the server contract.
+
+### `webhooks list`
+
+```bash
+crewship routine webhooks list
+crewship routine webhooks list --slug pr-review-structured
+```
+
+**Output columns:** ID, NAME, ROUTINE, PROFILE, HMAC, FIRES, LAST STATUS, RATE/MIN, ENABLED
+
+PROFILE is the ingress profile (`crewship` or `github`); machine output carries it as `ingress_profile`. The explicit `--json` flag is a deprecated alias for `--format json`.
+
+A version-pinned webhook shows the pin in the ROUTINE column as `slug@vN`. LAST STATUS is `COMPLETED` | `FAILED` | `DEDUPED` | `WAITING` (`WAITING` = the dispatched run parked on an approval gate — healthy, resumes on approval).
+
+### `webhooks receipts list`
+
+```bash
+crewship routine webhooks receipts list
+crewship routine webhooks receipts list --webhook pwh_123
+crewship routine webhooks receipts list --webhook pwh_123 --source-id evt-8f4c1a2e
+```
+
+Read the receipts routine deliveries leave behind — no work item, only the
+identity, the body fingerprint and the pipeline run. Paginated at 100 rows.
+Passing `--webhook` together with `--source-id` asks "did you receive this one"
+and answers with zero or one row; `--source-id` on its own is refused because a
+sender's delivery id is only unique within a webhook.
+
+**Output columns:** ID, WEBHOOK, SOURCE ID, RUN, RUN STATUS, RECEIVED, DEDUP UNTIL
+
+RUN STATUS reads `(run record not available)` when there is no run record to
+read: the run may not have started yet (the receipt is written before
+execution starts), may have failed before a record was written, or its record
+may have been removed by run retention. The absence does not say which, and
+the CLI does not guess. A receipt deduplicates
+redeliveries for 30 days from acceptance; a daily sweeper removes it after
+that, and the same identifier then runs again.
+
+| Flag | Required | Description |
+|------|:---:|-------------|
+| `--webhook` | | Only receipts accepted by this webhook id |
+| `--source-id` | | The sender's delivery id; requires `--webhook` and answers with zero or one row |
+| `--after` | | Cursor from a previous page's `next_cursor` |
+
+### `webhooks receipts get <receipt-id>`
+
+```bash
+crewship routine webhooks receipts get crcp0000000000000
+```
+
+One receipt: webhook, source delivery id, signature profile, body fingerprint
+and size, the pipeline run and its current status, and until when a redelivery
+is deduplicated. The payload is not returned; inspect the run with
+`crewship routine logs <run-id>`.
+
+### `webhooks create`
+
+```bash
+crewship routine webhooks create \
+    --slug pr-review-structured \
+    --name "github-pr-reviews" \
+    --hmac-secret "$(openssl rand -hex 32)" \
+    --rate-limit 30
+crewship routine webhooks create --slug pr-review-structured --ingress-profile github
+```
+
+<Warning>
+**Stripe-style secret reveal:** the signing secret is shown ONCE in the response. Save it now, or rotate it later with `routine webhooks update <id> --rotate-secret` (the URL survives; only delete+recreate changes the URL).
+</Warning>
+
+| Flag | Required | Description |
+|------|:---:|-------------|
+| `--slug` | ✓ | Target routine slug |
+| `--name` | | Webhook name (default: `"<slug> webhook"`) |
+| `--hmac-secret` | | HMAC signing secret. Empty does **not** disable verification: the server generates a secret and the response shows it once. Every fire must be signed. |
+| `--ingress-profile` | | `crewship` (default) or `github`. Fixed for the webhook's lifetime — `update` refuses to change it. With `github` the printed public URL ends in `/github-pull-request` and the reveal block tells you to paste the secret into GitHub's webhook settings. |
+| `--rate-limit` | | Max fires per minute (default 60) |
+| `--inputs-template` | | JSON template merged with the request body |
+| `--base-url` | | Override the public base URL printed |
+| `--pin-version` | | Pin every fire to this immutable routine version instead of head. A fire whose pinned version no longer exists answers `409` — never a silent head run. |
+| `--signal-event-type` | | Deliver a signal instead of starting a run: the `wait: event` `event_type` to wake. Requires `--signal-correlation-path`. `crewship` profile only. See [Routines](/guides/routines). |
+| `--signal-correlation-path` | | Dotted JSON path in the verified body whose value must equal the wait step's `correlation_key` (e.g. `order.id`). |
+
+### `webhooks update <id>`
+
+Edit a webhook in place (F21) — before this command existed, changing
+anything meant delete + recreate, which mints a new token and therefore a
+new public URL, breaking every sender already configured against the old
+one. `update` never touches the token.
+
+```bash
+crewship routine webhooks update wh_abc123 \
+    --name "github-pr-reviews-v2" \
+    --rate-limit 120 \
+    --inputs-template '{"source":"github"}'
+```
+
+| Flag | Description |
+|------|-------------|
+| `--name` | New webhook name. |
+| `--slug` | Retarget the webhook to a different routine slug. |
+| `--rate-limit` | New max fires per minute. |
+| `--inputs-template` | Replace the JSON template merged with the request body. |
+| `--enabled` / `--enabled=false` | Set enabled state — presence required, same convention as `schedules update`. |
+| `--pin-version` | Pin (or re-pin) the webhook to a specific routine version; fires execute that immutable version instead of head. |
+| `--grace` | With `--rotate-secret`: keep the replaced secret valid for `none` (default), `1h`, `24h` or `7d`, so a sender can be switched over without a window of 401s. Refused without `--rotate-secret`. |
+| `--unpin` | Remove the version pin (fires track head again). Mutually exclusive with `--pin-version`; mentioning neither keeps the existing pin. |
+| `--signal-event-type` / `--signal-correlation-path` | Switch the webhook to signal delivery (both required together). |
+| `--clear-signal` | Return to starting a run on each delivery. |
+| `--previous-secret-ttl` | With `--rotate-secret`: keep the replaced secret valid for any duration from `60s` to `7d` (e.g. `36h`). Mutually exclusive with `--grace`. Each use of the old secret is audited. |
+| `--revoke-previous-secret` | End an open overlap now; only the current secret verifies. Cannot be combined with `--rotate-secret`. |
+| `--rotate-secret` | Mint a new HMAC signing secret, shown once in the response — same show-once contract as `create`. **The URL/token is never rotated by this command, with or without this flag.** |
+
+At least one flag is required. `--format json` on an ordinary edit (no
+`--rotate-secret`) never includes a `signing_secret` — only a rotating call
+does, exactly once, in that response. There is no `--ingress-profile` here:
+the server answers `400` to a profile change, so switching a sender between
+the `crewship` and `github` formats means a new webhook.
+
+## `crewship routine webhooks url <webhook_id>`
+
+Print the public URL for an existing webhook without revealing its signing
+secret. The command lists webhooks in the active workspace and matches the
+exact ID.
+
+```bash
+crewship routine webhooks url wh_abc123
+crewship routine webhooks url wh_abc123 --base-url https://crewship.example.com
+```
+
+| Flag | Type | Description |
+|------|------|-------------|
+| `--base-url` | `string` | Override the public base URL. |
+
+The default base URL comes from the configured server (or
+`CREWSHIP_SERVER`); the printed value is `<base-url>/api/v1/webhooks/<escaped-token>`
+for a `crewship`-profile webhook and
+`<base-url>/api/v1/webhooks/<escaped-token>/github-pull-request` for a
+`github`-profile one — the suffix selects GitHub's signature scheme on the
+server, so it is part of the URL you paste into GitHub. If the ID is not
+found, the command exits with `webhook <id> not found`.
+
+<Warning>
+**Since tokens are hashed at rest (#1888), this command only works for webhooks
+whose token the server still returns.** The token is shown **once**, in the
+`create` response — the list endpoint this command reads returns an empty one.
+When that is the case the command **fails and exits non-zero**, naming the
+delete + create pair that mints a new token, rather than printing
+`…/api/v1/webhooks/` with nothing after the slash. Copy the URL at create time;
+a lost token cannot be recovered, only replaced.
+</Warning>
+
+### `webhooks delete <id>`
+
+```bash
+crewship routine webhooks delete wh_abc123 --yes
+```
+
+<Warning>
+Existing senders using the deleted token will start getting 404s. `--yes` skips the confirmation prompt.
+</Warning>
+
+### `webhooks test <id>`
+
+Check a webhook's mapping without running anything. Give a sample of the JSON a sender would POST; the server builds the routine's inputs exactly as a real delivery would (request data under `event`, `raw` and `headers`, your inputs template layered on top), checks them against the routine's declared inputs and answers with the inputs and whether the routine would accept them. No run starts, no signature is needed and the secret is never shown.
+
+```bash
+crewship routine webhooks test wh_abc123 --sample '{"action":"opened"}'
+crewship routine webhooks test wh_abc123 --sample @pull_request.json --header X-GitHub-Event=pull_request
+```
+
+| Flag | Required | Description |
+|------|:---:|-------------|
+| `--sample` | ✓ | The JSON a sender would POST: inline, `@file`, or `-` for stdin |
+| `--header` | | A request header the mapping reads, `NAME=value`; repeatable |
+
+Template keys that collide with `event`, `raw` or `headers` are dropped on a real call too, and are listed as ignored.
+
+### `webhooks fire`
+
+If the connection drops or the receipt is incomplete, the webhook may
+already have fired. Retry the same endpoint, profile and exact body with
+the `--delivery-id` printed in the error. For GitHub use the original ID
+without the `github:` prefix. A new ID may start a second run.
+
+```bash
+crewship routine webhooks fire <public-url|token> --secret <signing-secret> --body <text|@file|->
+```
+
+Send one signed delivery to a webhook's public URL, exactly as its configured
+sender would, and print the dispatch receipt. This is how you prove an
+endpoint is wired before pointing GitHub (or any sender) at it — the dispatch
+routes take no CLI token, so nothing but a correctly signed body can exercise
+them.
+
+```bash
+# crewship profile: body-only HMAC, your own delivery id
+crewship routine webhooks fire https://crewship.example.com/api/v1/webhooks/<token> \
+    --secret "$SECRET" --body '{"event":"deploy"}' --delivery-id deploy-2026-09-15
+
+# crewship profile: the replay-safe timestamped scheme
+crewship routine webhooks fire <token> --base-url https://crewship.example.com \
+    --secret "$SECRET" --body @event.json --timestamp
+
+# github profile: a pull_request payload, signed the way GitHub signs it
+crewship routine webhooks fire https://crewship.example.com/api/v1/webhooks/<token>/github-pull-request \
+    --secret "$SECRET" --body @pull_request.json --delivery-id 72d3162e-cc78-11e3-81ab-4c9367dc0958
+
+# then read the receipt by the identity the fire printed
+crewship routine webhooks receipts list --webhook <webhook_id> --source-id github:72d3162e-cc78-11e3-81ab-4c9367dc0958
+```
+
+The argument is the public URL from the `create` response, or the bare token
+(with `--base-url`, or the configured server URL). The profile is inferred
+from the `/github-pull-request` suffix and can be forced with `--profile`;
+firing as `github` adds the suffix to a bare token. The token and the secret
+are never printed back.
+
+| Flag | Required | Description |
+|------|:---:|-------------|
+| `--secret` | ✓ | The signing secret revealed by `create` or `update --rotate-secret` |
+| `--body` | ✓ | Request body: inline text, `@file`, or `-` for stdin |
+| `--profile` | | `crewship` or `github`; default follows the URL suffix |
+| `--delivery-id` | | The sender's delivery id — sent as `X-Crewship-Event-ID` (`crewship`) or `X-GitHub-Delivery` (`github`); default a fresh `cli-…` id |
+| `--event` | | `github` only: the `X-GitHub-Event` header (default `pull_request`; `ping` is acknowledged without a run) |
+| `--timestamp` | | `crewship` only: send `X-Crewship-Timestamp` and sign `<timestamp>.<body>` |
+| `--base-url` | | Base URL to prepend when the argument is a bare token |
+
+**Output:** `Accepted (202)`, `Already received (202)` or `Ignored (200)`,
+then the profile, the source id the receipt is filed under (`github:<id>` for
+the GitHub profile), the receipt id, and the run id with the
+`crewship routine logs <run-id>` line to follow it. Machine output is
+`{http_status, profile, source_delivery_id, status, run_id, delivery_id, duplicate, reason}`.
+
+Any non-2xx answer is the server's error and a non-zero exit: `401` wrong
+secret, `404` unknown or disabled token — or the wrong profile for the URL
+(a `crewship` webhook fired under `/github-pull-request`, or the reverse),
+`409` the same delivery id with a different body (the original is kept),
+`413` body over the limit, `429`/`503` retry after `Retry-After`. The full
+table is in [Webhooks → Pipeline dispatch](/api-reference/webhooks#pipeline-dispatch).
+
+---
+
+## `crewship routine waitpoints`
+
+Inspect + decide on pending HITL approval waitpoints.
+
+### `waitpoints list`
+
+```bash
+crewship routine waitpoints list
+crewship routine waitpoints list --json
+```
+
+**Output columns:** TOKEN, RUN ID, STEP, KIND, CREATED, TIMEOUT, PROMPT
+
+TOKEN is the waitpoint's public id (`wp_…`). It is not a credential — it is how
+`show`, `approve`, `reject` and `callback-url` name the waitpoint. Machine
+output carries `callback_available` instead of a callback URL. When you can
+neither read the run nor decide, PROMPT says so and machine output carries
+`prompt_withheld`.
+
+### `waitpoints show <token>`
+
+Full prompt + metadata for a single waitpoint. When a callback URL can be
+minted for it, `show` prints the `callback-url` command rather than a URL.
+
+### `waitpoints callback-url <token>`
+
+```bash
+crewship routine waitpoints callback-url wp_abc123
+# https://crewship.example.com/api/v1/waitpoint-tokens/wpt_5d0e…
+```
+
+Mints the URL an external system (CI job, approval service, vendor webhook)
+POSTs to complete the waitpoint without signing in:
+
+```bash
+curl -X POST <callback_url> -d '{"approved":true,"payload":{}}'
+```
+
+The URL is printed **once**: Crewship stores only a digest of its secret, so it
+cannot be listed or shown again. Running the command again mints a new URL and
+the previous one stops working — use that to replace a lost or leaked URL.
+Requires MANAGER or above; each mint is audited as
+`waitpoint.callback_token.minted`. A waitpoint with a `decision_form`, or a
+held routine action, has no callback URL (`422`). `-f json` returns
+`{"token","callback_url","rotated"}`.
+
+### `waitpoints approve <token>` / `waitpoints reject <token>`
+
+```bash
+crewship routine waitpoints approve wp_abc123 --comment "LGTM"
+crewship routine waitpoints reject wp_abc123 --comment "needs revision" --input @decision.json
+```
+
+An approved legacy wait returns the literal `waited:approval:approved`; its
+comment is stored with the decision and does not replace that output. An
+approved typed wait returns serialized `DecisionAnswer` JSON with `action_id`,
+`data`, and optional `comment`. Downstream steps can parse it from
+`{{ steps.<wait_step_id>.output }}`. Rejection follows the wait step's failure
+behavior.
+
+While the queue is paused, for example after a restore, the approval is saved and the run waits. The command then prints `Approved. Waiting for an administrator to resume the queue.`
+
+The decision is attributed to the person whose CLI token made it. An agent cannot decide a waitpoint — an attempt with an agent's internal token is refused (`401` before the route, `403` from the resolve door), the waitpoint stays pending, and the attempt is listed by `crewship audit --action waitpoint.decision_refused`.
+
+---
+
+### Typed decisions and named actions
+
+An approval wait can declare `decision_form`. Its fields use the same typed input
+contract as Run and Schedule. The schema is frozen when the waitpoint is created;
+editing or publishing the recipe does not change an outstanding question.
+
+```json
+{
+  "id": "review",
+  "type": "wait",
+  "wait": {
+    "kind": "approval",
+    "approval_prompt": "Review the proposed delivery.",
+    "decision_form": {
+      "fields": [{"name": "copies", "type": "integer", "required": true, "default": 0}],
+      "actions": [
+        {"id": "ship", "label": "Ship", "approved": true},
+        {"id": "revise", "label": "Request revision", "approved": true},
+        {"id": "stop", "label": "Stop", "approved": false}
+      ]
+    }
+  }
+}
+```
+
+Inspect the pending schema with `routine waitpoints show <token> -f json`, then
+submit the chosen action and typed values:
+
+```bash
+crewship routine waitpoints approve <token> --action ship --input '{"copies":0}'
+crewship routine waitpoints approve <token> --action revise --input @decision.json
+crewship routine waitpoints reject <token> --action stop --comment "Cancelled"
+```
+
+`--action` must match a declared ID, and approve/reject must match that action's
+`approved` flag. Continuing actions require all required fields; rejection may
+omit them. Provided values still undergo type and choice validation. Unknown
+fields are rejected. Defaults preserve `false` and `0`.
+
+The successful wait step returns JSON containing `action_id`, `data`, and an
+optional `comment`. Downstream transforms or conditions can route on these
+values using the existing workflow engine. An action with `approved: false`
+uses the existing denial/OnFail path; use `approved: true` for an alternate
+continuing branch such as revision. Legacy waits keep `waited:approval:approved`.
+
+The same form is available in the run detail and Inbox. A rich decision never
+uses standing trust and cannot be completed by a legacy body-only approval.
+The public callback cannot answer it either: no callback URL can be minted for
+a waitpoint that carries a `decision_form` (`422`; typed decisions require an
+authenticated workspace member), and such rows list `callback_available:
+false`. Binary approvals can still be completed through a minted callback URL. Expiry and the first
+accepted verdict are enforced by the waitpoint store.
+
+## `crewship routine trust`
+
+Manage standing approval grants — the answer to "I have approved this same gate twenty times".
+
+A grant is scoped to **one gate of one routine** and pinned to that routine's current definition hash. Editing the routine moves the hash, so no grant matches and the gate asks again. A grant never becomes a silent path: when it fires it writes an ordinary approved waitpoint attributed to the operator who granted it.
+
+MANAGER+ is required to grant or revoke. Listing is readable by anyone who can see the routine.
+
+### `trust list <slug>`
+
+```bash
+crewship routine trust list triage-inbound-issue
+crewship routine trust list triage-inbound-issue --format json
+```
+
+**Output columns:** GRANT ID, STEP, STATE, USES, GRANTED, DEFINITION, REASON
+
+`STATE` is `live` (still firing), `revoked` (somebody withdrew it), or `spent` (expired or out of uses). A `DEFINITION` marked `(stale)` belongs to a routine body that has since changed — the grant is already inert.
+
+Revoked grants stay in the list on purpose: the audit question is *who trusted this gate and who took it back*, which a live-only list cannot answer.
+
+### `trust grant <slug> --step <step_id>`
+
+```bash
+crewship routine trust grant triage-inbound-issue \
+  --step review --reason "approved 12x, verdicts identical"
+
+# Bounded variants, when "forever" is too strong
+crewship routine trust grant triage-inbound-issue --step review --max-uses 20
+crewship routine trust grant triage-inbound-issue --step review --expires 2026-12-31T00:00:00Z
+```
+
+| Flag | Description |
+|------|-------------|
+| `--step` | Step id of the `wait:approval` gate (**required** — trust is per gate, not per routine) |
+| `--reason` | Why this gate no longer needs a human. Kept in the audit trail |
+| `--max-uses` | Auto-approve at most N times, then ask again (default: unlimited) |
+| `--expires` | RFC3339 instant after which the grant stops firing. An instant already in the past is rejected — that grant could never fire |
+| `--prior-approvals` | How many manual approvals earned this grant (audit) |
+
+A second grant for the same gate and definition returns `409` rather than resetting the existing grant's use counter.
+
+<Note>
+When the governing crew is at `autonomy_level: strict`, standing grants are ignored entirely — strict means every governable action reaches an operator, regardless of what has been granted. The governing crew is the routine's **author** crew (a routine runs in its author's context), or the invoking crew on a cross-crew invocation.
+</Note>
+
+### `trust revoke <slug> <grant-id>`
+
+```bash
+crewship routine trust revoke triage-inbound-issue wtg_ab12cd34 --reason "policy review"
+```
+
+The gate blocks again on the next run. The grant row is kept and marked, not deleted.
+
+### The audit trail
+
+Granting and revoking each write a journal entry, because disarming a human gate is the bluntest decision the approval system offers and it used to be the only one that left no trace:
+
+| Entry type | Refs | Payload |
+|---|---|---|
+| `approval.trust_granted` | `trust_grant_id`, `pipeline_id`, `pipeline_slug`, `step_id` | `definition_hash`, `reason`, `prior_approvals`, `max_uses`, `expires_at` |
+| `approval.trust_revoked` | same | `definition_hash`, `reason` |
+
+Both are attributed to the deciding user (`actor_type: user`). `definition_hash` is the load-bearing field — a grant only fires against that exact routine body, so an entry without it records that *something* was trusted but not *what*.
+
+```bash
+crewship journal --type approval.trust_granted,approval.trust_revoked
+```
+
+One-off decisions and standing ones share the `approval.` namespace because they are the same control at two levels, so listing both families together answers "who let this through, by any route":
+
+```bash
+crewship journal --type approval.requested,approval.granted,approval.denied,approval.timeout,approval.cancelled,approval.trust_granted,approval.trust_revoked
+```
+
+<Warning>
+Name every type. `--type` is matched **exactly** — there is no prefix or glob syntax — so `--type approval.*` is not a shorthand for the line above. The CLI rejects a wildcard rather than forwarding it, because a filter that matches nothing exits 0 with an empty page, and an empty page on this question reads as "nobody ever disarmed a gate".
+</Warning>
+
+A revoke that changed no row emits nothing — an entry for a withdrawal that did not happen would make the journal disagree with the table.
+
+Neither entry sets `crew_id`, `agent_id`, `mission_id` or `trace_id`, so `crewship journal --crew`/`--agent`/`--mission`/`--trace-id` cannot narrow to them. `--since` and `--actor-type user` can. The refs (`trust_grant_id` and friends) are **not** searchable: `-q` searches `summary` and `payload` only, and refs are in neither — but the routine slug and step id are repeated into the summary, so `-q <slug>` does find a gate's decisions. `crewship journal get <entry-id>` is what prints refs and payload; the list view shows neither.
+
+---
+
+## Global flags
+
+All routine subcommands accept these global flags:
+
+| Flag | Env | Description |
+|------|-----|-------------|
+| `-s`, `--server` | `CREWSHIP_SERVER` | Server URL (default `http://localhost:8080`) |
+| `-w`, `--workspace` | `CREWSHIP_WORKSPACE` | Workspace ID or slug |
+| `-f`, `--format` | | `table \| json \| yaml \| ndjson \| quiet` (default `table`) |
+| `--profile` | `CREWSHIP_PROFILE` | Server profile to target (manage with `crewship server`) |
+| `--server-allow-mismatch` | `CREWSHIP_ALLOW_SERVER_MISMATCH` | Send the stored auth token to a `--server` host that differs from the one it was issued for |
+| `--no-color` | | Disable ANSI colour output |
+| `-v`, `--verbose` | | Verbose request/response logging |
+
+## See also
+
+- [Routines guide](/guides/routines) — concepts, DSL spec, two-tier execution, troubleshooting
+- [CLI overview](/cli/overview) — global flags + auth
+- [Scheduling guide](/guides/scheduling) — recurring background work primitives
+
+### Answer a typed waitpoint
+
+`crewship routine waitpoints approve <token> --action <id> --input '{"count":0,"enabled":false}'`
+sends a named decision with typed fields through the authenticated workspace
+endpoint. Use `routine waitpoints reject <token>` for an action whose `approved` value is false. The server
+checks action consistency and the frozen form; malformed values fail without
+resolving the waitpoint. The authenticated user's identity is recorded separately
+from the answer. Legacy approvals still work without `--action` or `--input`.
+
+## `crewship routine origin-binding`
+
+OWNER/ADMIN operators can inspect a routine's chat authority binding and clear
+an explicitly reviewed stale binding. Scoped tokens and agent credentials are
+refused. Clearing restores the standing execution policy; immutable versions
+and already pending/running work retain their original authority.
+
+```bash
+crewship routine origin-binding get daily-report
+crewship routine origin-binding clear daily-report --expected-origin ORIGIN_ID --reason "Reviewed standing grant"
+crewship routine origin-binding clear daily-report --expected-origin null --schedule SCHEDULE_ID=ORIGIN_ID --reason "Reviewed schedule grant"
+```
+
+### `crewship routine origin-binding clear <slug>`
+
+`--expected-origin` is required for clear: pass the exact ID returned by get,
+or `null` for an unbound head. `--reason` is required. Repeat `--schedule` to
+clear selected independent schedule bindings, each with its exact expected ID
+or `null`. A bound draft requires `--draft DRAFT_ID=REVISION=ORIGIN_ID` (or `null`
+in the final field), using values from get. Clearing it increments its revision
+and invalidates previously prepared publications. Selecting a pinned schedule
+whose immutable version still has authority returns 409 and changes nothing.
+A stale binding returns 409 and changes nothing. Both get and clear support
+the global output format flags.
+
+```bash
+crewship routine origin-binding clear daily-report --expected-origin ORIGIN_ID --draft DRAFT_ID=REVISION=ORIGIN_ID --reason "Reviewed draft and standing grant"
+```
+
+
+## `crewship routine shared`
+
+```bash
+crewship routine shared
+crewship routine shared client-report --format json
+```
+
+Guests can list their live View/Run shares and inspect an explicitly shared
+routine definition by ID or slug. The table shows View, current Run eligibility
+and whether private execution is installed. JSON/YAML detail includes the stored
+definition, hash and version. View works without agent execution grants or a
+runtime. Definitions include prompts/defaults; existing Run shares retain their
+minimal invocation contract and do not acquire View automatically. Private run
+receipts remain actor-scoped. The command does not call the trusted routine or
+crew/agent directory endpoints.
+
+
+## shared-draft / shared-draft save
+
+Inspect or edit a shared collaborative draft with explicit routine View and
+Edit grants. The JSON projection is separate from the published definition.
+
+```bash
+crewship --format json routine shared-draft ROUTINE_ID > draft.json
+# Edit name, description and definition; retain draft_id/revision/base_revision.
+crewship --format json routine shared-draft save ROUTINE_ID --file draft.json
+crewship routine shared-draft save ROUTINE_ID --file - < draft.json
+```
+
+`shared-draft <routine-id-or-slug>` supports table, JSON and YAML output. Save
+requires `--file` containing one complete JSON snapshot; `-` reads stdin.
+`can_edit` and `can_publish` are read-only server hints and are removed before saving. Unknown
+fields and incomplete snapshots fail locally. PUT requires the existing
+`workspace:admin` token scope and rechecks current rights, issuers and account.
+A 409 preserves the conflict for review; the CLI performs no hidden GET or retry.
+Saving changes only the collaborative draft. Publication requires separate
+Publish authority and exact-revision review; this save command cannot publish or run it.
+
+
+### Validate and publish a reviewed shared draft
+
+```bash
+crewship routine draft validate ROUTINE_ID --draft-id ID --revision N --base-revision N
+crewship routine draft publish ROUTINE_ID --draft-id ID --revision N --base-revision N
+```
+
+Both commands send the exact reviewed reference without refreshing or retrying.
+The web editor provides the same flow through **Save shared draft → Check
+saved draft structure → Publish reviewed draft**. A further edit clears the
+check; conflicts require explicit reload. Publication displays its version
+without starting a run. A 422 refusal shows the server's reason and changes
+nothing, so the editor can fix the cause and check again.
+Validate checks structure only (`"scope": "structure_only"`); it is not a test
+run. Publish additionally requires current View, Edit, Publish and the
+referenced agent execution grants. A stale reference or busy writer returns 409.
+Existing triggers, and other saved routines whose `call_pipeline` steps target
+this routine, return 422 and must be removed explicitly before publishing.
+A null description is rejected with 400. Publication stores an immutable authority
+manifest and consumes the draft atomically with its audit event. It does not run
+agents: the generic runner, nested calls and automatic trigger writers refuse the
+published version. Existing `routine draft publish FILE` keeps its legacy
+validation flow.
+
+### Run a Guest-published routine
+
+```bash
+crewship routine run ROUTINE_SLUG --inputs '{"task":"..."}' --wait
+```
+
+A Guest with Run on the routine and on its recorded agents starts a bounded
+manual run of the published version; the publisher's frozen grants and the
+recorded provider credentials must still be current. Logging out does not stop
+an accepted run. Revoked grants, membership removal, suspension, an
+administrator revoking the user's sessions (even after the user logged out), a
+grant issuer losing authority, a rotated agent credential, or the routine being
+withdrawn stop it before its next step, and so does the workspace run limit
+(30 minutes unless an OWNER/ADMIN sets
+`crewship workspace update --guest-routine-max-run-minutes N`, 1-240).
+`--delay` is refused (422) for published routines. A stopped run's `--wait` exits
+nonzero without printing a result. Schedules, webhooks, nested calls and Page
+actions cannot start a published routine.
+
+### Withdraw a Guest publication
+
+```bash
+crewship routine unpublish ROUTINE_ID
+```
+
+Requires Publish on the routine, or workspace OWNER/ADMIN. The published version
+stays in history; new runs are refused and running ones stop before their next
+step. A routine without a current Guest publication, or one already withdrawn,
+returns 409. A shared draft saved before the withdrawal must be reloaded
+(`routine shared-draft`) before publishing; publishing again makes the routine
+runnable for new runs, while runs stopped by the withdrawal stay stopped.
+
+
+## `crewship routine shared-runs`
+
+```bash
+crewship routine shared-runs client-report --limit 25 --offset 0
+crewship routine shared-runs client-report RUN_ID --format json
+```
+
+List explicitly shared regular routine run history or inspect one selected
+result in table, JSON or YAML. Requires current View and Results shares;
+existing View/Run shares are unchanged. Lists return metadata only; detail
+includes final and step outputs. Inputs are not shown directly; outputs may
+contain them. Transcripts and requester identities are excluded. Private conversation origins remain additional read ceilings.
+Private restricted-runtime receipts keep their existing actor-scoped path.
+No runtime or agent execution rights are needed for this read.
+
+`--limit` accepts 1–500 (default100), `--offset` accepts0–1000000. Pagination
+flags are only valid on the collection; invalid values and dot identifiers
+are rejected locally, before HTTP. Denials are not retried.
+Administrators grant deliberately with
+`crewship share routine ROUTINE_ID --with MEMBER --operation view,results`.
+
+Shared-result table output quotes strings and escapes line breaks and control characters. JSON/YAML retain the structured values.

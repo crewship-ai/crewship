@@ -1,0 +1,307 @@
+---
+title: "Routines"
+description: "Scheduling and governance operations for saved pipelines."
+icon: "repeat"
+stability: stable
+tag: Stable
+---
+
+Routines are the product name for saved pipelines. The API paths intentionally
+use `pipelines`; this page documents routine-specific controls.
+
+All workspace routes require an authenticated session or CLI token and
+membership in `{workspaceId}`. Error responses use the API Problem Details
+shape with an `error` message. An unauthenticated request is `401`; a caller
+outside the workspace is `403`.
+
+## Governance
+
+Each governance operation is a `POST` with an empty request body. The response
+is the updated routine object (`200 OK`). A missing or soft-deleted routine is
+`404`; a routine in the wrong lifecycle state is `409`; malformed JSON is
+`400`; the role gate is `403`.
+
+| Method | Path | Auth | Request | Response | Status |
+|---|---|---|---|---|---|
+| POST | `/api/v1/workspaces/{workspaceId}/pipelines/{slug}/approve` | `create` (MANAGER+) | Empty JSON body | Updated routine, status `active` | `200`, `400`, `403`, `404`, `409`, `500` |
+| POST | `/api/v1/workspaces/{workspaceId}/pipelines/{slug}/reject` | `create` (MANAGER+) | Empty JSON body | Updated routine; proposal is soft-deleted | `200`, `400`, `403`, `404`, `409`, `500` |
+| POST | `/api/v1/workspaces/{workspaceId}/pipelines/{slug}/disable` | `manage` (OWNER/ADMIN) | Empty JSON body | Updated routine, status `disabled` | `200`, `400`, `403`, `404`, `409`, `500` |
+| POST | `/api/v1/workspaces/{workspaceId}/pipelines/{slug}/enable` | `manage` (OWNER/ADMIN) | Empty JSON body | Updated routine, status `active` | `200`, `400`, `403`, `404`, `409`, `500` |
+
+Approval/rejection are valid only for `proposed` routines. Disable cancels
+in-flight runs; only `active` routines can run.
+
+## Standing approval grants
+
+A `wait:approval` gate blocks every run until a human decides. A standing
+grant lets a gate the operator keeps waving through stop asking.
+
+A grant is scoped to **one gate of one routine** and pinned to the routine's
+`definition_hash`. Editing the routine moves that hash, so no grant matches
+and the gate asks again — trust never carries onto a body nobody reviewed. A
+grant is never an invisible path: when it fires, an ordinary `approved`
+waitpoint is still written, attributed to the granting operator, with the
+grant id in its `decision_payload`.
+
+| Method | Path | Auth | Request | Response | Status |
+|---|---|---|---|---|---|
+| GET | `/api/v1/workspaces/{workspaceId}/pipelines/{slug}/trust` | member | No body | `{ slug, definition_hash, grants[] }` — revoked grants included, each with a computed `live` flag | `200`, `403`, `404`, `500` |
+| POST | `/api/v1/workspaces/{workspaceId}/pipelines/{slug}/trust` | `create` (MANAGER+) | `step_id` required; optional `definition_hash`, `reason`, `prior_approvals`, `max_uses`, `expires_at` (RFC3339) | `{ id, slug, step_id, definition_hash }` | `201`, `400`, `403`, `404`, `409`, `500` |
+| DELETE | `/api/v1/workspaces/{workspaceId}/pipelines/{slug}/trust/{grantId}` | `create` (MANAGER+) | No body; optional `?reason=` query parameter | `{ id, status: "revoked" }` | `200`, `400`, `403`, `404`, `500` |
+
+Request notes for `POST`:
+
+- **`step_id` is required.** A grant with no step would be trust in the routine
+  as a whole, which this endpoint deliberately cannot express — `400`.
+- **`definition_hash` is the anti-TOCTOU token.** The inbox card that offered
+  the grant carries the hash it was rendered for. If the routine changed in
+  between, the supplied hash no longer matches and the request is `409` rather
+  than being silently retargeted at the new body. Omit it to accept whatever is
+  saved now.
+- A second grant for the same gate and definition is `409`, not a silent reset
+  of the existing grant's use counter.
+- `max_uses` and `expires_at` are both optional; absent means unbounded. An
+  `expires_at` already in the past is `400`: such a grant could never fire, and
+  a row that reads as trust granted while changing nothing is worse than a
+  refusal.
+
+The response to `GET` reports `definition_hash` at the top level — the value a
+client must echo back to grant new trust — alongside each grant's own pinned
+hash. A grant whose hash differs from the current one is already inert.
+
+`DELETE` is scoped to the routine in the path: grant ids are workspace-unique,
+so revoking through an unrelated routine's URL is `404` rather than a silent
+cross-routine write. Both granting and revoking require an authenticated user —
+the audit exists to answer *who* trusted this gate and *who* took it back, and
+neither half may be NULL.
+
+Grants are ignored entirely when the governing crew is at `autonomy_level: strict`.
+That is the routine's **author** crew — a routine executes in its author's
+context, reusing that crew's persona and credentials — or the invoking crew when
+one invokes across crews.
+
+## Schedules
+
+See the dedicated [Schedules API reference](/api-reference/schedules) for the
+complete request fields, response fields, merge semantics, and status branches.
+
+| Method | Path | Auth | Request | Response | Status |
+|---|---|---|---|---|---|
+| GET | `/api/v1/workspaces/{workspaceId}/pipeline-schedules` | member | No body | JSON array of schedule objects | `200`, `500`, `503` |
+| POST | `/api/v1/workspaces/{workspaceId}/pipeline-schedules` | `create` or `routine.create` capability | Schedule object; `cron_expr` and one target (`target_pipeline_slug` or `target_pipeline_id`) required | Created schedule object | `201`, `400`, `403`, `500`, `503` |
+| PATCH | `/api/v1/workspaces/{workspaceId}/pipeline-schedules/{scheduleId}` | `manage` (OWNER/ADMIN) | Schedule update; omitted fields are retained | Updated schedule object | `200`, `400`, `401`, `403`, `404`, `500`, `503` |
+| DELETE | `/api/v1/workspaces/{workspaceId}/pipeline-schedules/{scheduleId}` | `manage` (OWNER/ADMIN) | No body | Empty response | `204`, `400`, `403`, `404`, `500`, `503` |
+| POST | `/api/v1/workspaces/{workspaceId}/pipeline-schedules/{scheduleId}/run` | `create` (MANAGER+) | No body | Run result object | `200`, `400`, `403`, `404`, `409`, `429`, `500`, `503` |
+| POST | `/api/v1/workspaces/{workspaceId}/pipeline-schedules/{scheduleId}/activate` | `create` (MANAGER+) | `{"revision": "..."}`, see [activation](/api-reference/schedules#force-fire-activate-and-delete) | Activated schedule object | `200`, `400`, `403`, `404`, `409`, `500`, `503` |
+
+The create request accepts `target_pipeline_slug` or `target_pipeline_id` and
+requires `cron_expr`:
+
+```json
+{
+  "name": "Every night",
+  "target_pipeline_slug": "nightly-report",
+  "target_pipeline_version": 4,
+  "cron_expr": "0 2 * * *",
+  "timezone": "Europe/Prague",
+  "inputs": {},
+  "enabled": true,
+  "catchup_policy": "once",
+  "max_consecutive_failures": 5,
+  "wake_pipeline_slug": "is-ready",
+  "wake_inputs": {},
+  "wake_fail_closed": true
+}
+```
+
+`catchup_policy` is `once`, `all`, or `skip`. Optional `spread_seconds` (default
+`0`, off) offsets each fire by a stable per-schedule value in
+`[0, spread_seconds)`; spread plus the 30 second scheduler poll must not exceed the shortest cron interval, otherwise `400`.
+`next_run_at` in the response includes the offset and `next_occurrence_at` is
+the unshifted cron time (both only differ when a spread is set). A wake pipeline must be a
+different routine whose DSL declares `agentless: true`. Invalid cron, timezone,
+target, wake references, or JSON is `400`; so is a preset the target recipe
+rejects, or a pin to a version the routine never archived, on create, on a
+PATCH that changes inputs, target, pin or enables the plan, and on activate
+(see [Schedules](/api-reference/schedules)). The schedule representation
+includes `next_run_at`, `last_run_at`, `last_status`, `last_run_id`, failure
+breaker counters, wake telemetry, and the version a fire would use
+(`effective_version`, `null` when the target is gone) with `version_pinned`
+saying whether it comes from `target_pipeline_version`. A circuit-breaker
+disable sets `disabled_reason` to `circuit_breaker`.
+
+## Cost estimate
+
+### Routine cost estimate
+
+```
+GET /api/v1/workspaces/{workspaceId}/pipelines/{slug}/cost-estimate
+```
+
+Estimates one run of a routine from recorded runs; nothing is run. In order:
+the average of the routine's last 5 finished runs (`recent_runs`); otherwise
+the sum of each agent step's average over that agent's last 10 finished runs
+(`agent_history`); `no_model_steps` when no step calls a model; `unknown`, with
+`unknown_steps`, when a step has no recorded runs or fans out (`foreach`,
+`call_pipeline`).
+
+**Auth:** Authenticated workspace member with `create` (MANAGER+). Callers who
+cannot read costs get the response with the cost fields redacted.
+
+**Request:** No body. Path parameters `workspaceId`, `slug`.
+
+**Response:** `200` with `RoutineCostEstimate`: `{ estimate_usd (number or
+null), method, sample_runs, basis, unknown_steps[]? }`.
+
+**Status:** `401` unauthenticated, `403` below `create`, `500` on a read
+failure.
+
+CLI: `crewship routine cost-estimate <slug>`.
+
+## Run detail
+
+The routines workspace reads a run's step executions and its artifacts from
+two paginated endpoints, and the schedule board from a calendar endpoint.
+
+Executions and artifacts each answer in two shapes on the same path. Without a
+selector they return a page of rows — at most 100 executions, at most 50
+artifacts — with `next_cursor` set when more remain, which is passed back as
+`?after=`. The two caps differ, so a client that treats a short page as the last
+one has to know which endpoint it is reading. Name one row with
+`?execution_id=` or `?artifact_id=` and the response is that row's payload
+instead. `?download=` on artifacts is the exception: it streams the stored
+bytes with the artifact's own content type, `nosniff`, an `attachment`
+disposition and `Cache-Control: private, no-store`, so it is not a JSON body
+at all.
+
+A run an agent started while working from a chat carries what was said there, so
+its detail, tree, executions and artifacts are readable by the people who can
+read that chat, by the person who asked for it and by owners, admins and managers.
+Everyone else gets `403`. Replaying such a run, changing its
+metadata or sending it a signal needs more than reading: a manager who is not in
+the chat gets `403` there too.
+The same goes for the runs it calls and for
+its replays. Run lists of a routine and error groups leave such a run out for
+everyone else, the journal leaves out its text, and the workspace channel reports its progress without content.
+The active runs list and the calendar still show its routine, status and times,
+without its concurrency key, so that a manager can stop it. Runs started by hand, a schedule or a webhook stay visible to the
+workspace, even when the routine was written in a chat, and so do the runs their
+steps call. A run started by an automation follows the event that fired it, and
+one started from an issue follows the issue. When the start of a run was not
+recorded, only owners, admins and managers read it.
+
+Work a step hands to another agent, its questions to agents and people, and the
+journal of the agent that takes it over follow the same audience. A manager still
+sees a question to a person, because they may answer it, and an open approval.
+When a run needs a decision, the card names the routine and leaves out what the
+run said. After retention deletes such a run, owners, admins and managers read the
+work its steps handed on. Work of any other run stays with the workspace.
+
+The chat a step works in is a separate transcript. Owners and admins open it;
+the author of the original chat reads the run, not the transcript of its steps.
+This also holds when the original chat works on a private artifact.
+
+The calendar merges three kinds of event into one list: `planned` occurrences
+computed from schedules, `pending` runs already queued, and `run` rows that
+have executed. Both `planned` and `pending` events carry a read-only `inputs`
+preview (`{}` when empty); historical `run` events omit it. Planned presets
+are not run results or a guarantee of success. Preview maps retain safe primitives;
+credential, file and recognized secret values become `{type: "credential"}`,
+`{type: "file"}` or `{type: "redacted"}`. Other objects/arrays become empty
+containers, preserving field counts without exposing contents. Never replay a preview as inputs. Every event also carries `agents` (`[{id, slug, name}]`, omitted when empty): the live agents named by the `agent_run` steps of the routine's current definition, each once, in slug order; a slug that names no live agent is left out. The Calendar's Agents view and agent filter read it. `truncated` is true when the window held more than the endpoint
+will return, in which case narrow `from`/`to` rather than paging.
+
+| Method | Path | Auth | Request | Response | Status |
+|---|---|---|---|---|---|
+| GET | `/api/v1/workspaces/{workspaceId}/pipeline-runs/{runId}/executions` | member (`read`) | No body; optional `?execution_id=`, `?after=` | `{ rows[], next_cursor }`, or `{ id, output }` for one execution | `200`, `400`, `403`, `404`, `500` |
+| GET | `/api/v1/workspaces/{workspaceId}/pipeline-runs/{runId}/artifacts` | member (`read`) | No body; optional `?artifact_id=`, `?download=`, `?after=` | `{ artifacts[], truncated, next_cursor }`, `{ id, content }` for one artifact, or the raw bytes for a download | `200`, `400`, `403`, `404`, `500` |
+| GET | `/api/v1/workspaces/{workspaceId}/pipelines/calendar` | member (`read`) | No body; `?from=` and `?to=` are required RFC3339 instants spanning at most 32 days | `{ events[], truncated }` | `200`, `400`, `403`, `500` |
+| GET | `/api/v1/workspaces/{workspaceId}/pipelines/calendar.ics` | member (`read`) | Same `?from=` / `?to=` window as the calendar | The same events as an iCalendar file (`text/calendar`, one `VEVENT` per event, 15 minutes long, UID `<event id>@crewship`) | `200`, `400`, `403`, `500` |
+
+A run outside `{workspaceId}` is `404`, as is a named execution or artifact
+that does not belong to the run. A malformed cursor, a missing or unparseable
+`from`/`to`, and a calendar window outside zero to 32 days are all `400`.
+
+A file output is read from the storage of the crew the routine ran as. Opening
+it (`?download=`, or `?artifact_id=` on a file) needs OWNER, ADMIN, or
+membership of that crew; anyone else gets `403` with code `crew_members_only`.
+The list still names the file but leaves its `source` empty for them. When the
+crew of an older output is not known, only OWNER and ADMIN can open it. Text,
+JSON and record outputs are readable by every member.
+
+## Webhooks
+
+| Method | Path | Auth | Request | Response | Status |
+|---|---|---|---|---|---|
+| GET | `/api/v1/workspaces/{workspaceId}/pipeline-webhooks` | member | No body | JSON array of webhook objects | `200`, `500`, `503` |
+| POST | `/api/v1/workspaces/{workspaceId}/pipeline-webhooks` | `create` (MANAGER+) | JSON webhook configuration; target pipeline and event settings are required | Created webhook including its dispatch token | `201`, `400`, `403`, `500`, `503` |
+| PATCH | `/api/v1/workspaces/{workspaceId}/pipeline-webhooks/{webhookId}` | `manage` (OWNER/ADMIN) | Partial JSON update (see below) | Updated webhook object | `200`, `400`, `403`, `404`, `500`, `503` |
+| DELETE | `/api/v1/workspaces/{workspaceId}/pipeline-webhooks/{webhookId}` | `manage` (OWNER/ADMIN) | No body | Empty response | `204`, `400`, `403`, `404`, `500`, `503` |
+| POST | `/api/v1/webhooks/{token}` | Token in path; no session required | JSON payload (non-JSON is accepted as raw input); optional HMAC headers when configured | Accepted dispatch with `run_id`/status | `202`, `401`, `404`, `409`, `429`, `500`, `503` |
+
+The public dispatch token is the authentication mechanism. When a signing
+secret is configured, the request must also carry a valid HMAC signature.
+Dispatch is asynchronous and returns `202` only after the receipt and queued
+start are committed. The returned `run_id` is the planned durable identity, not
+confirmation that execution has started. A queued webhook start expires after
+24 hours if it cannot start; expiration remains visible in the pending-start
+record. Other capacity-queued sources retain their one-hour TTL. An inactive
+routine returns `409`.
+
+### Editing a webhook in place (F21)
+
+Before `PATCH` existed, changing anything about a webhook meant delete +
+recreate — which mints a new token and therefore a new public URL, breaking
+every sender already configured against the old one. `PATCH` edits in place
+instead; every field is optional and an absent field keeps its existing
+value, the same convention `PATCH .../pipeline-schedules/{scheduleId}` uses:
+
+```json
+{
+  "name": "renamed webhook",
+  "rate_limit_per_min": 120,
+  "inputs_template": {"source": "github"},
+  "enabled": true
+}
+```
+
+| Field | Type | Contract |
+|---|---|---|
+| `name` | string | Display name. |
+| `target_pipeline_slug` / `target_pipeline_id` | string | Retarget the webhook to a different routine. |
+| `target_pipeline_version` | integer or `null` | Version pin; omission keeps the existing pin, explicit `null` clears it. |
+| `inputs_template` | object | Merged with the request body to form routine inputs; omission keeps the existing template. |
+| `enabled` | boolean | Omission keeps the current value. |
+| `rate_limit_per_min` | integer | Max fires per minute; omission keeps the current limit. |
+| `rotate_secret` | boolean | **The one explicit, opt-in exception.** `true` mints a fresh HMAC signing secret and returns it once in the response body (`signing_secret`), exactly like the create response. Omitted or `false` preserves the existing secret. |
+
+The **token — and therefore the public URL — never changes through this
+endpoint, under any field combination**, `rotate_secret` included. Rotating
+the URL still requires delete + recreate; that is the one thing this
+endpoint deliberately does not do. `signing_secret` is present in the
+response only when `rotate_secret: true` was sent; an ordinary edit returns
+`signing_secret_set: true` with no secret value, matching the list/get
+show-once contract.
+
+CLI: `crewship routine webhooks update <webhook_id> [--name ...] [--rate-limit N] [--inputs-template '{"...":"..."}'] [--enabled[=false]] [--rotate-secret]`.
+
+## Chat authority binding recovery
+
+`GET /api/v1/workspaces/{workspaceId}/pipelines/{slug}/origin-binding` returns
+`{pipeline_id, origin_id, draft, schedules}`; origin IDs are nullable.
+`draft` is null or `{id, revision, origin_id}`. Schedule entries include
+`{id, origin_id, pinned_version, version_origin_id}`; both pin fields are nullable.
+This operator surface requires OWNER/ADMIN with a user session or unscoped user
+CLI token. Scoped tokens, restricted users and agent/internal callers are denied.
+
+`POST /api/v1/workspaces/{workspaceId}/pipelines/{slug}/origin-binding` accepts
+`{action: "clear", reason, expected_origin_id, schedules?: [{id, expected_origin_id}], draft?: {id, expected_revision, expected_origin_id}}`.
+Every expected binding is required and may be explicit null. It clears the
+head, an explicitly reviewed bound draft and selected schedules atomically with
+the audit record. A bound draft requires its exact draft CAS; omitting it returns
+409 `draft_binding_review_required`. Clearing a selected pinned schedule whose
+immutable version retains authority returns 409 `pinned_version_authority_immutable`.
+Cleared draft revisions increment, invalidating stale publication requests. Stale
+bindings return 409, missing resources 404, malformed input 400 and denied
+callers 403. Success returns the same shape as GET. Immutable versions and
+pending/running work remain bound. See [binding semantics](/specs/routine-origin-binding).

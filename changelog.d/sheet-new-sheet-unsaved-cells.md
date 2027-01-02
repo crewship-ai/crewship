@@ -1,0 +1,2 @@
+- **A new sheet from an agent no longer stops a person's unsaved cells in the chat.** The Sheet opens the new version and types the person's cells in again, a formula as a formula. A cell still being typed in is left alone; a short note says that a new sheet is ready. If an agent changed one of the same cells, or one of them cannot be typed in again exactly, nothing moves and the person decides as before.
+- **Compare can keep a cell the person emptied.** "Mine" now clears the cell in the open Sheet.

@@ -1,0 +1,1 @@
+- New issue links to the original task after a lost reply and lets you create another without starting the original. Schedules and starts now identify earlier requests.

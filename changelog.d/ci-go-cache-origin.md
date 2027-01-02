@@ -1,0 +1,1 @@
+- **Cold Go builds no longer trigger competing cache uploads in every job.** Jobs still restore the same module and build caches. On a miss, the Linux CLI smoke job and each native platform's CLI builder can populate their cache after a successful push build on main.

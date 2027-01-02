@@ -1,0 +1,1 @@
+- **Leaving a large document does not ask without a reason.** Crewship waits until a large Word or Sheet has been read, and shows that it is checking for unsaved changes. Going back with a change says at once that it is being saved. A Sheet that was saved on leaving is no longer asked about either.

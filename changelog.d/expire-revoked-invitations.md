@@ -1,0 +1,1 @@
+- **Cancelled invitations stay cancelled after a rollback.** Upgrading or restoring older data expires unused invitations so older servers reject them too. Sending an invitation again requires a fresh code or approval.

@@ -1,0 +1,242 @@
+---
+title: "Work Items"
+description: "Read the durable work ledger — what was accepted, which attempt is running, and why it ended — then cancel or replay one item."
+icon: "list-todo"
+stability: stable
+tag: Stable
+---
+
+Accepted agent webhook work is recorded as a **work item** before its runtime
+starts. Chat, routine webhooks and other producers are not yet covered by this
+queue. The item is the durable answer to "did you
+take this, and what happened to it" — it survives a restart, it keeps its
+identity across every retry, and it carries the authorization it was admitted
+under.
+
+<Note>
+  Cost fields on this page are `OWNER` / `ADMIN` only. Other roles receive the same response with them left out — see [Who sees cost figures](/api-reference/paymaster#who-sees-cost-figures).
+</Note>
+
+Three identifiers get conflated constantly, so they are worth separating once:
+
+| Identifier | What it names | When it changes |
+|---|---|---|
+| `work_id` | one accepted unit of work | never — a manual replay mints a **new** work item carrying `replay_of` |
+| `run_id` | one attempt at that work | every retry |
+| `session_id` | the conversation | when the conversation does |
+
+A fourth value, `generation`, is bumped on every claim. It is the fence: a
+worker whose lease was taken over cannot report a result for the attempt that
+replaced it.
+
+## States
+
+| State | Meaning |
+|---|---|
+| `queued` | accepted and durable, waiting for capacity |
+| `starting` | claimed — capacity reserved, runtime not yet confirmed |
+| `running` | a confirmed live runtime |
+| `waiting` | parked on a waitpoint or on a child; the execution slot is released once the process is confirmed parked, but the session stays occupied |
+| `retry_wait` | a safely repeatable failure; eligible again at `eligible_at` |
+| `succeeded` `failed` `expired` `cancelled` | terminal |
+| `needs_reconciliation` | an unclear external effect, or a live runtime whose ownership cannot be safely recovered |
+
+`needs_reconciliation` is **not** a failure and **not** an automatic retry. It
+means a process may still be alive under a locator nobody has verified, so it
+keeps holding its capacity until a person or a reconciler resolves it. A timer
+never clears it.
+
+There is one exception to the capacity rule, and only to it. When the protected
+run capture later confirms that the current attempt's runtime ended (its own
+exit, the runtime gone, or a whole-tree stop receipt), the attempt records
+`runtime_end_confirmed_at` and the item gives back its **execution slot**. It
+stays in `needs_reconciliation`, keeps its result and evidence, is not retried
+or replayed, and still needs a resolution, because its effects remain unknown.
+A park reason, an expired lease or an operator note never confirms an end, and
+a later attempt of the same item does not inherit an earlier confirmation.
+
+Work of an assignment does not wait for a person once the end of its run is
+proven, by that confirmation, by the end of its container, or by a container in
+which neither the run nor anything it started is left. It becomes `failed`, or
+`cancelled` if its stop had been requested, and is never repeated. Its issue
+gets a comment that asks to check what was already done. An issue that was still
+waiting for this work becomes Failed, so that a person can start it again.
+Without that proof the assignment stays in `needs_reconciliation`.
+
+`cancelled` means a **confirmed** stop. Work whose process could not be
+stopped, or whose outcome is unclear, goes to `needs_reconciliation` instead —
+never to `cancelled`.
+
+## What these responses never contain
+
+The ledger stores the accepted input (`input_json`), each transition's
+free-form detail, and — for a webhook — the raw payload. None of it is served
+here. A work item's input is, for a chat or assignment source, the
+conversation itself, so the API returns its fingerprint (`input_sha256`) and
+the revision it was accepted against instead. No response on this page carries
+conversation text, credentials or model output.
+
+`state_reason`, `start_reason`, `end_reason` and each event's `reason` are fixed
+sentences for every role. They say what kind of thing happened and how far the
+run got, for example `the run failed before the agent started: the crew did not
+start`. They never quote an error, a command or its output, and this also holds
+for work recorded by earlier versions. A reason that is not one of these
+sentences is served as `the cause is not shown because it may contain private
+data`. The text a person writes when they resolve work is kept in the audit log.
+
+A receipt is an identifier, not a capability. Holding a `work_id` or a
+`delivery_id` grants nothing: every route below requires an authenticated
+session or CLI token, membership of `{workspaceId}`, and — for the two `POST`
+routes — MANAGER or above. **A webhook token is permission to deliver, and
+never permission to read the work a delivery produced.**
+
+## Reading work items
+
+| Method | Path | Auth | Request | Response | Status |
+|---|---|---|---|---|---|
+| GET | `/api/v1/workspaces/{workspaceId}/work-items` | member (`read`) | No body; optional `?state=`, `?class=`, `?source=`, `?agent_id=`, `?since=`, `?open=true`, `?after=` | `{ items[], next_cursor }` | `200`, `400`, `401`, `403`, `500` |
+| GET | `/api/v1/workspaces/{workspaceId}/work-items/{workItemId}` | member (`read`) | No body | One work item plus its `attempts[]` and `events[]` | `200`, `400`, `401`, `403`, `404`, `500` |
+
+The list is keyset paginated: at most 100 rows, with `next_cursor` set when
+more remain, passed back as `?after=`. Filters are validated against the
+vocabularies above — `?state=runnign` is a `400`, not an empty page, because
+"nothing is running" is the wrong answer to a typo.
+
+Pages run oldest first. `?since=` (an RFC 3339 time) keeps to work created
+since then, so a time window reads from its start rather than from the
+ledger's oldest row; an unreadable time is a `400`. `?open=true` keeps to work
+not yet finished (not `succeeded`, `failed`, `expired` or `cancelled`), however
+old — what still holds an agent's queue.
+
+A work item belonging to another workspace answers `404`, not `403`: a `403`
+would confirm the id exists to someone who has no business knowing it.
+
+Every item, in the list and the detail, also names its context so a reader
+does not resolve ids by hand:
+
+| Field | Meaning |
+|---|---|
+| `agent` | `{ id, name, slug, avatar_seed, avatar_style, avatar_url, deleted }` of the agent that runs the work. `avatar_url` is the stored render, `null` when the agent has none. `deleted` is true for an agent removed from the workspace whose record remains; `null` when no record remains (`agent_id` stays) |
+| `crew` | `{ id, name, color, icon, deleted }` of the work's crew, or its agent's; `deleted` is true for a crew removed from the workspace whose record remains; `null` when unknown |
+| `event_type` | For webhook work, the event the delivery carried (`issues`, `invoice.overdue`) — for a replay, its original's; empty otherwise |
+| `duration_ms` | For finished work, from the first attempt's start to the last attempt's end (retry waits included); `null` while the work is unfinished |
+| `cost_usd` | The sum of the attempts' recorded cost; `null` when none recorded a cost |
+
+The detail adds two lists. `attempts[]` carries one entry per attempt —
+`run_id` (the same namespace as the journal's run id), the lease and its
+heartbeat, the `runtime_locator` recovery consults before deciding a process
+is gone, `runtime_end_confirmed_at` (when the protected capture confirmed the
+runtime ended, otherwise `null`), and `cost_usd`. `events[]` is the append-only history in sequence
+order.
+
+## Cancelling
+
+| Method | Path | Auth | Request | Response | Status |
+|---|---|---|---|---|---|
+| POST | `/api/v1/workspaces/{workspaceId}/work-items/{workItemId}/cancel` | `create` (MANAGER+) | No body | `{ id, state, outcome, detail }` | `200`, `400`, `401`, `403`, `404`, `409`, `500` |
+
+Cancel is an **idempotent request, not an immediate terminal value**. The
+`outcome` field says what actually happened, and a client must not treat the
+three cases as the same `200`:
+
+| `outcome` | What it means |
+|---|---|
+| `cancelled` | The work was `queued` or `retry_wait`. Nothing was executing, so the stop was taken atomically and is confirmed. |
+| `requested` | The work holds a runtime. The request is recorded durably; the process is signalled, with escalation after a grace period. It becomes `cancelled` only once the stop is confirmed — and `needs_reconciliation` if it cannot be. |
+| `already_terminal` | A completion won the race. `state` is the real finished state. |
+
+`state` is always the item's true state after the call. Cancelling does not
+undo external effects that already happened.
+
+Repeating the call is safe. A cancel request against a live attempt is
+recorded once per `generation`, so polling does not grow the history.
+
+## Replaying
+
+| Method | Path | Auth | Request | Response | Status |
+|---|---|---|---|---|---|
+| POST | `/api/v1/workspaces/{workspaceId}/work-items/{workItemId}/replay` | `create` (MANAGER+) | Optional JSON body: `reason`, `target_revision` | The **new** work item, carrying `replay_of` | `201`, `400`, `401`, `403`, `404`, `409`, `500` |
+
+A replay is not a retry. A retry keeps the work id and mints a new run id, and
+the queue does that on its own for a repeatable failure. A replay is a new
+authorization: it creates a new work item carrying `replay_of`, your reason,
+**your** identity rather than the original requester's, and the original
+input. Terminal history is never rewritten. Everyone who may read the work
+item, including a VIEWER, sees the reason you write, so do not put a secret in
+it.
+
+`target_revision` is inherited from the original unless you name one. Running
+against a different revision has to be explicit, and an unrecognised field in
+the body is a `400` rather than a silently ignored typo.
+
+Two refusals, both `409` with an explanation rather than an opaque failure:
+
+- **The original has not finished.** Replaying live work would start a second
+  run of the same input. Cancel it first.
+- **The payload is gone.** A webhook-sourced replay needs the raw body the
+  delivery ledger kept, and that body has its own retention. Once it expires
+  the delivery record remains — so "we received it, we can no longer replay
+  it" stays distinguishable from "we never saw it" — but the replay is
+  unavailable and the response says so, naming the expiry. Ask the sender to
+  deliver it again.
+
+Check `raw_body_available` on the delivery before offering a replay control.
+
+## Webhook deliveries
+
+| Method | Path | Auth | Request | Response | Status |
+|---|---|---|---|---|---|
+| GET | `/api/v1/workspaces/{workspaceId}/webhook-deliveries` | member (`read`) | No body; optional `?endpoint_id=`, `?source_delivery_id=`, `?decision=`, `?event_type=`, `?since=`, `?after=` | `{ items[], next_cursor }` | `200`, `400`, `401`, `403`, `500` |
+| GET | `/api/v1/workspaces/{workspaceId}/webhook-deliveries/summary` | member (`read`) | No body; optional `?since=` (RFC 3339) | `{ items[] }`, one per endpoint: `endpoint_id`, `endpoint_kind`, `calls`, `accepted`, `ignored`, `last_received_at` | `200`, `400`, `401`, `403`, `500` |
+| GET | `/api/v1/workspaces/{workspaceId}/webhook-deliveries/{deliveryId}` | member (`read`) | No body | One delivery record | `200`, `400`, `401`, `403`, `404`, `500` |
+
+Every inbound webhook is recorded before anything is dispatched, including the
+ones the filter rejected: an ignored delivery keeps its `filter_reason` and a
+null `work_id`, so a ping or a filtered event is auditable rather than
+invisible.
+
+Delivery identity is `(workspace, endpoint, source delivery id)` — never the
+signature, which changes with a fresh timestamp for the same logical delivery.
+Passing `?endpoint_id=` **and** `?source_delivery_id=` asks that identity
+question and answers with a page of zero or one. `?source_delivery_id=` on its
+own is a `400`: a sender's delivery id is only unique within an endpoint.
+
+Each delivery also carries `agent` (the endpoint's agent, as above, `null`
+once deleted) and `work_state`, the current state of the work item it became —
+`null` for an ignored delivery. A delivery that was accepted but whose work
+failed reads as such without a second request.
+
+The raw payload is never returned. `raw_body_available` says whether it is
+still held (and therefore whether a replay can work), `raw_body_expires_at`
+says until when, and `body_sha256` plus `body_bytes` identify it without
+publishing whatever the sender put inside.
+
+## CLI
+
+Everything above has a command: see [`crewship work`](/cli/work).
+
+## Resolve reconciliation
+
+| Method | Path | Auth | Request | Response | Status |
+|---|---|---|---|---|---|
+| POST | `/api/v1/workspaces/{workspaceId}/work-items/{workItemId}/resolve` | `create` (MANAGER+) | JSON: `generation`, `state`, `runtime_stopped`, `reason` (all required) | Updated work item | `200`, `400`, `401`, `403`, `404`, `409`, `500` |
+
+Example request body:
+
+```json
+{"generation":2,"state":"failed","runtime_stopped":true,"reason":"Runtime stopped and external effects inspected"}
+```
+
+Only `needs_reconciliation` at the supplied generation can resolve, to
+`succeeded`, `failed`, or `cancelled`. Missing evidence returns 400; a stale
+generation or incompatible state returns 409. Success returns the updated work
+item and releases its ledger slots. The authenticated operator and reason are
+recorded. `runtime_stopped` is an explicit operator attestation, not a probe or a
+request to kill the process. Resolve does not start another attempt.
+
+
+Routine webhook receipts have no work-item controls. On upgrade, old unclaimed
+routine work records are preserved in `needs_reconciliation` with their original
+pipeline run identity. Inspect that pipeline run, then resolve the historical
+work item. Cancel and replay for these records return 409; use the pipeline API
+for any execution action.

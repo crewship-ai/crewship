@@ -1,0 +1,1 @@
+- **A scoped API token can no longer start an agent chat.** `POST /api/v1/agents/{agentId}/chats/start` now answers 403 `scoped_token_chat_unavailable` for a token limited to some scopes, like the chat socket, Answer again and steering already do. Sessions and unrestricted tokens are unchanged.

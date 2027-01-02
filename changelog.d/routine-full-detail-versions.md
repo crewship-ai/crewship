@@ -1,0 +1,1 @@
+- **Full detail adds Versions to the routine's panel at once.** After choosing Full detail on a routine, Versions was missing from the list of its sections until the page was reloaded, and stayed there after going back to Simple. The list now follows the switch.

@@ -1,0 +1,2 @@
+- **Document tasks kept refreshing after completion** and now stop when finished, with a retry option after connection problems.
+- **PDF, CAD and Fig previews showed no live progress** and now show what the agent is doing without shifting the document.

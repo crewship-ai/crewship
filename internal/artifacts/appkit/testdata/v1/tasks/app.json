@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "title": "Lake garden",
+  "theme": { "style": "editorial" },
+  "logo": { "file": "brand/logo.png", "alt": "Lake Gardens" },
+  "screens": [{
+    "id": "work", "title": "Work",
+    "blocks": [
+      { "id": "to-do", "type": "tasks", "title": "To do", "source": { "collection": "tasks", "sort": "due", "limit": 50 },
+        "fields": { "title": "name", "note": "note", "due": "due" }, "done": "tasks-done" },
+      { "id": "later", "type": "tasks", "title": "Later", "source": { "collection": "later" }, "fields": { "title": "name" }, "done": "later-done" }
+    ]
+  }]
+}

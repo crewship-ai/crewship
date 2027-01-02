@@ -1,0 +1,2 @@
+- **Memory operations work again with a relative data directory such as `../data`.** This includes reading files, resetting personas, erasing user models and quarantining files. Removing staged skills still rejects parent directory components.
+- Approving or rejecting a proposed skill removes the staged file even when the data directory is relative.

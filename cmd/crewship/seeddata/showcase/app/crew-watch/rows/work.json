@@ -1,0 +1,71 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "field": "Jobs for clients",
+        "silent": "Offers without an answer, decisions the client owes you",
+        "does": "Reminds, updates the client page",
+        "open": "Harbour office"
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "field": "Accounting",
+        "silent": "Missing receipts, dates of returns",
+        "does": "Matches payments, asks for papers",
+        "open": "Month close"
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "field": "Manufacturing",
+        "silent": "Late material, old drawing versions",
+        "does": "Compares versions, prepares the quote",
+        "open": "Motor bracket"
+      }
+    },
+    {
+      "id": "r04",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "field": "Agencies",
+        "silent": "Campaigns over budget, late reports",
+        "does": "Collects numbers, writes the report",
+        "open": "Client report"
+      }
+    },
+    {
+      "id": "r05",
+      "ifVersion": 0,
+      "value": {
+        "order": 5,
+        "field": "IT",
+        "silent": "Backups, certificates, updates",
+        "does": "Checks every night, prepares the fix",
+        "open": "Service status"
+      }
+    },
+    {
+      "id": "r06",
+      "ifVersion": 0,
+      "value": {
+        "order": 6,
+        "field": "Online shops",
+        "silent": "Stock, returns, unanswered questions",
+        "does": "Watches stock, prepares orders",
+        "open": "Shop this morning"
+      }
+    }
+  ]
+}

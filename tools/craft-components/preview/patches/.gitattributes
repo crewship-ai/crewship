@@ -1,0 +1,2 @@
+# Preserve hashed diff context, including empty lines and CRLF in upstream files.
+*.patch -text whitespace=-blank-at-eol,cr-at-eol

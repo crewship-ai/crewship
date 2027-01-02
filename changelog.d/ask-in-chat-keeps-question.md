@@ -1,0 +1,1 @@
+- **Ask in chat carries your question into a new tab.** Each opening gives you an unsent draft with the artifact attached. The browser can pass the question to your chat for ten minutes. It removes the temporary copy on receipt or sign-out, or when cleanup runs after expiry. The draft stays in the chat until you send or clear it.

@@ -1,0 +1,1 @@
+- **A Sheet says before the first edit which cells hold array formulas.** A change that alters the result of an array formula cannot be saved yet, and people found out only after they had made it. **Before you edit this workbook** now names these cells. The rest of the workbook can be edited and saved as before.

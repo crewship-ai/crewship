@@ -1,0 +1,1 @@
+- **An approved step that a routine did not carry out is now reported in the Inbox.** The people who could decide and the person who did each get a message, and the approval card says beforehand when a step will not be carried out.
