@@ -71,3 +71,15 @@ func TestPartAccumulatorKeepsEveryByte(t *testing.T) {
 		require.Equal(t, old.parts, a.Parts(), "seed %d", seed)
 	}
 }
+
+// An accumulator made without its constructor has no open part either, so it
+// must not empty the first tool event.
+func TestPartAccumulatorZeroValueKeepsTheFirstToolEvent(t *testing.T) {
+	for _, kind := range []string{"tool_call", "tool_result", "image", "text"} {
+		var a PartAccumulator
+		a.Add(kind, "first", nil)
+		if got := a.Parts(); len(got) != 1 || got[0].Content != "first" {
+			t.Errorf("%s: %+v", kind, got)
+		}
+	}
+}
