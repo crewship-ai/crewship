@@ -523,6 +523,10 @@ crewship chat state c_abc123
 # The last run is not finished: the server lost track of it (run msg_…) and work item w_… waits for reconciliation, holding this chat and its agent. Check it with `crewship work get w_…`. The person who sent its message or a workspace admin can stop it with `crewship chat stop c_abc123`.
 ```
 
+When the server finds the agent at work after its restart, `run_state` carries
+`survived_restart` (`reply_kept` or `reply_lost`), and the command says that the
+agent is still working and whether its reply will be lost.
+
 A message sent to an agent or chat held this way is refused with that work
 item, not with "send it again once the agent is free". The refusal names only
 commands its sender can run: `crewship chat stop` for the person who sent the

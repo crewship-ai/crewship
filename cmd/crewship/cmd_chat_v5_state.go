@@ -58,6 +58,7 @@ type chatRunState struct {
 	HeldReason     string `json:"held_reason,omitempty" yaml:"held_reason,omitempty"`
 	WorkID         string `json:"work_id,omitempty" yaml:"work_id,omitempty"`
 	StopState      string `json:"stop_state,omitempty" yaml:"stop_state,omitempty"`
+	Survived       string `json:"survived_restart,omitempty" yaml:"survived_restart,omitempty"`
 }
 
 // chatStateView is what `chat state --format json` prints.
@@ -102,6 +103,18 @@ type failedRun struct {
 func describeChatRunState(chatID string, st *chatRunState) string {
 	if st == nil {
 		return "The server did not report a run state for this chat."
+	}
+	if st.Status == "running" && st.Survived != "" && st.StopState == "" {
+		reply := "Its reply will be lost, and it may not be able to save changes to documents."
+		if st.Survived == "reply_kept" {
+			reply = "Its output is still being collected."
+		}
+		run := ""
+		if st.RunID != "" {
+			run = " (run " + st.RunID + ")"
+		}
+		return fmt.Sprintf("The server restarted and the agent is still working%s. %s The chat takes new messages again once it has ended. "+
+			"The person who sent its message or a workspace admin can stop it with `crewship chat stop %s`.", run, reply, chatID)
 	}
 	if st.HeldReason == "needs_reconciliation" && st.WorkID != "" {
 		// The server lost track of the run (a restart while its runtime may

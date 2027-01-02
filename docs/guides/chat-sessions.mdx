@@ -51,6 +51,7 @@ the chat says what is known, also after a reload:
 | The stop did not reach the agent. | The agent, and commands it started, may still be working. Press Stop to try again. |
 | Stopping this agent is not verified on this server. | The same, and trying again does not help: see [Stop on rootful Podman](/configuration/providers#stop-on-rootful-podman-with-apparmor). |
 | The stop could not be confirmed. | The agent and a command it started may still be running. Press Stop to try again. |
+| Crewship restarted. The agent is still working. | The server found the agent at work after an unexpected restart. The chat also says whether its output is still collected or its reply will be lost. In the second case the agent may also be unable to save changes to documents. Wait until it ends, or stop it, and check what it did. |
 | Crewship lost track of this run. | The server restarted during the run and cannot tell yet whether it is over. |
 | The agent has stopped. A command or routine step it had started … may still finish | The agent is gone. The command, or a script step of a routine it had started, could not be stopped and its effects stay. You also see this when Crewship finds a process that may belong to this reply but cannot prove it, or cannot check. Check what was done before you send the message again. |
 | The agent has ended, but its result is not known. | It ended by itself after a stop that had failed. Check what it did before you send the message again. |

@@ -75,7 +75,18 @@ type State struct {
 	// StopCommandMayFinish once the run is stopped. Empty for a held turn
 	// means that this server knows of no stop.
 	StopState string `json:"stop_state,omitempty"`
+	// SurvivedRestart is set while the agent of a run that an earlier server
+	// started is found at work, and says what becomes of its reply:
+	// SurvivedReplyKept or SurvivedReplyLost. Empty means that nobody knows
+	// whether it works, or that StopState says more.
+	SurvivedRestart string `json:"survived_restart,omitempty"`
 }
+
+// SurvivedRestart values.
+const (
+	SurvivedReplyKept = "reply_kept" // its output is still collected
+	SurvivedReplyLost = "reply_lost" // only the earlier server could read it
+)
 
 // StopState values.
 const (

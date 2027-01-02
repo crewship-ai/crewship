@@ -27,7 +27,11 @@ func (s *Server) reconcileRecoveredRuntimeAtBoot(ctx context.Context, key string
 		s.logger.Warn("recovered runtime has no recorded container identity; absence requires operator verification", "run_id", run.ID)
 		return run
 	}
-	if !s.recoveredRuntimeAbsent(ctx, run) {
+	absent := s.recoveredRuntimeAbsent(ctx, run)
+	// An agent that ends with its server may still be there at this moment. Only
+	// a later look says that it works on.
+	s.forgetSurvivor(run.ID)
+	if !absent {
 		return run
 	}
 	changed, err := s.orchestrator.RecordRecoveredAbsence(ctx, key, run)
@@ -223,6 +227,8 @@ func (s *Server) recoveredRuntimeAbsent(ctx context.Context, run orchestrator.Ru
 	if run.Status != "running" || run.ID == "" || run.ID == run.AgentID || run.ContainerID == "" || run.AgentSlug == "" || s.container == nil || s.orchestrator == nil || ctx.Err() != nil {
 		return false
 	}
+	working := false
+	defer func() { s.noteSurvivor(run, working) }()
 	// Durable background work owns its own reconciliation. A host chat turn
 	// is the exception: only the server process that started it can deliver
 	// its answer, so once that process is gone the turn can only be closed.
@@ -255,6 +261,7 @@ func (s *Server) recoveredRuntimeAbsent(ctx context.Context, run orchestrator.Ru
 		// No process can survive inside a positively inspected stopped container.
 	case "running", "idle":
 		alive, err := s.orchestrator.RunIsAliveAt(probeCtx, orchestrator.RunLocation{ContainerID: run.ContainerID, AgentSlug: run.AgentSlug, RunID: run.ID, Managed: run.ManagedLaunch != nil})
+		working = alive && err == nil
 		// A run with a proven end need not be found again. A new start of its
 		// container takes away what names it, and then only the look decides. A
 		// start that may still come holds on, and a chat has its own settlement.
@@ -377,10 +384,13 @@ func (s *Server) reconcileRecoveredRuntimes(ctx context.Context) {
 		}
 		if !orchestrator.SameRecoveryCandidate(current, expected) {
 			delete(s.recoveredRuntimes, key)
+			s.noteSurvivor(expected, false)
 			continue
 		}
 		if current.Output != nil {
-			s.extendUnlimitedSurvivor(ctx, s.captureRecoveredRunResult(ctx, key, current))
+			current = s.captureRecoveredRunResult(ctx, key, current)
+			s.lookForProtectedSurvivor(ctx, current)
+			s.extendUnlimitedSurvivor(ctx, current)
 			continue
 		}
 		if !s.recoveredRuntimeAbsent(ctx, current) {

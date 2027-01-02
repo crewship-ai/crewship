@@ -6,12 +6,12 @@
  * the v5 chat chooses where each line appears.
  */
 import { useMemo } from "react"
-import type { ChatRunState, ChatStopState } from "@/lib/chat-run-state"
+import type { ChatRunState, ChatStopState, ChatSurvivedRestart } from "@/lib/chat-run-state"
 
 export type RunStateView =
   | { kind: "none" }
   | { kind: "working"; label: string }
-  | { kind: "held"; label: string; stopState?: ChatStopState }
+  | { kind: "held"; label: string; stopState?: ChatStopState; survivedRestart?: ChatSurvivedRestart }
   | { kind: "stopped"; label: string; stopState?: ChatStopState }
   | { kind: "interrupted"; label: string; savedNote?: string; canContinue: boolean; cause?: string; at?: string }
 
@@ -27,8 +27,11 @@ export interface RunStateViewInput {
 
 export function runStateView({ runState, isStreaming = false, agentName, canSend = true }: RunStateViewInput): RunStateView {
   // A run the server holds without a stream: working is not certain, so it is not claimed.
-  if (runState?.status === "running" && (runState.stopState || (runState.held && !isStreaming))) {
+  if (runState?.status === "running" && (runState.stopState || (runState.held && !runState.survivedRestart && !isStreaming))) {
     return { kind: "held", label: "The agent may still be working", ...(runState.stopState ? { stopState: runState.stopState } : {}) }
+  }
+  if (runState?.status === "running" && runState.survivedRestart && !isStreaming) {
+    return { kind: "held", label: "The agent is still working", survivedRestart: runState.survivedRestart }
   }
   if (isStreaming || runState?.status === "running") return { kind: "working", label: "Agent is working" }
   switch (runState?.status) {

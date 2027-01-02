@@ -196,3 +196,18 @@ func TestAwaitQueueFrame_MatchesTheRightAnswer(t *testing.T) {
 		t.Fatalf("timeout = %v", err)
 	}
 }
+
+func TestDescribeChatRunStateOfAnAgentThatOutlivedTheServer(t *testing.T) {
+	st := chatRunState{Status: "running", RunID: "r_1", WorkID: "w_1", HeldReason: "needs_reconciliation", Survived: "reply_lost"}
+	if got := describeChatRunState("c_1", &st); !strings.Contains(got, "still working (run r_1)") || !strings.Contains(got, "reply will be lost") || !strings.Contains(got, "crewship chat stop c_1") {
+		t.Fatalf("lost: %s", got)
+	}
+	st.Survived = "reply_kept"
+	if got := describeChatRunState("c_1", &st); strings.Contains(got, "lost") || !strings.Contains(got, "still being collected") {
+		t.Fatalf("kept: %s", got)
+	}
+	st.StopState = "refused"
+	if got := describeChatRunState("c_1", &st); strings.Contains(got, "still being collected") {
+		t.Fatalf("the stop says more: %s", got)
+	}
+}

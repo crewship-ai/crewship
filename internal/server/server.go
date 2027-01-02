@@ -79,6 +79,8 @@ type Server struct {
 	// deletedOrphanCursor resumes the deleted-agent orphan scan after the
 	// last trace it visited, so blocked candidates cannot starve the rest.
 	deletedOrphanCursor     string
+	survivorsMu             sync.Mutex
+	survivors               map[string]survivor // by run id, see noteSurvivor
 	recoveredRuntimesMu     sync.Mutex
 	recoveredRuntimes       map[string]orchestrator.RunState
 	inheritedChats          sync.Map             // run ids of the turns an earlier process left open
