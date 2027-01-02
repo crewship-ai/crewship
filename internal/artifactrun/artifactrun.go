@@ -60,9 +60,13 @@ func On(ctx context.Context, db featureflags.RowQuerier, workspaceID string) (bo
 const SourceAgentSchedule = "schedule"
 
 // noEnd is the recorded expiry of a run without a time limit. Its access ends
-// with the run: when its end is reported, or journaled by recovery after a
-// crash.
+// with the run: when its end is reported, or, after a crash, when the lease of
+// its work attempt expires. A run without an attempt has no such end, so the
+// API refuses it (see NoEnd).
 var noEnd = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
+
+// NoEnd reports whether expires is the recorded expiry of a run without a limit.
+func NoEnd(expires time.Time) bool { return !expires.Before(noEnd) }
 
 // ttlSlack covers the time between recording a run and its agent starting,
 // and the run's own teardown, on top of the run's timeout.

@@ -1280,6 +1280,9 @@ func (s *Server) recoverOrphanedRuns(ctx context.Context) {
 	probeCtx, probeCancel := context.WithTimeout(ctx, 5*time.Second)
 	defer probeCancel()
 	if s.db != nil {
+		if err := s.boundUnlimitedSurvivors(ctx); err != nil {
+			s.logger.Error("bound runs without a time limit of an earlier server", "error", err)
+		}
 		if err := s.inheritOpenChats(ctx); err != nil {
 			s.logger.Error("find chat turns left open", "error", err)
 		}

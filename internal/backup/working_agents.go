@@ -33,7 +33,8 @@ func WorkingAgents(ctx context.Context, db *sql.DB) (working, stale string, err 
 	if hasLimit {
 		limit = `CASE WHEN a.timeout_seconds > 0 THEN a.timeout_seconds ELSE 1800 END`
 	}
-	// A run without a time limit has a recorded end that never passes.
+	// A run without a time limit has a recorded end that never passes while its
+	// server runs; the next server bounds it, see boundUnlimitedSurvivors.
 	recorded := ``
 	hasEnds, err := columnExists(ctx, db, "agent_run_ends", "ends_at")
 	if err != nil {

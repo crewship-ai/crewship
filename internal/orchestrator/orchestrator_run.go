@@ -637,6 +637,8 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		StartedAt:      time.Now(),
 		ContainerID:    req.ContainerID,
 	}
+	_, limited := ctx.Deadline()
+	runState.NoTimeLimit = !limited && RunLimit(req.TimeoutSecs) == 0
 	if req.DurableOutputDir != "" {
 		directory, err := durableRunDirectory(req)
 		if err != nil {

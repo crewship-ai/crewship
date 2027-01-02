@@ -592,6 +592,9 @@ type RunState struct {
 	// StartReleased: that start is over for good, so a restart does not hold the
 	// agent for it again. How the run ended, and its stop, are told elsewhere.
 	StartReleased bool `json:"start_released,omitempty"`
+	// NoTimeLimit: the run was started without a time limit, so only evidence
+	// that it still works can tell a later server how long it counts.
+	NoTimeLimit bool `json:"no_time_limit,omitempty"`
 }
 
 type RunOutputState struct {

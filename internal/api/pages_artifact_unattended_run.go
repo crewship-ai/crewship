@@ -146,7 +146,7 @@ func (h *PageHandler) lookupUnattendedRun(ctx context.Context, ws, crew, agent, 
 // reader so a check inside the access's transaction sees its snapshot: the
 // flag, the recorded run still open and unexpired, its agent and crew live,
 // the run live in the journal (started, no terminal entry), its work attempt
-// (if any) current, and the workspace policy.
+// current (there must be one if the run has no expiry), and the workspace policy.
 func (h *PageHandler) checkUnattendedArtifactRun(ctx context.Context, a *artifactRunAuthority) error {
 	if a == nil || !a.Unattended || a.HumanUserID != "" || !h.unattendedModesOn(ctx, a.WorkspaceID) || !h.artifactRunFamilyEnabled(ctx, a.WorkspaceID, "") {
 		return errUnattendedRun
@@ -175,6 +175,10 @@ WHERE u.run_id=? AND u.workspace_id=? AND u.crew_id=? AND u.agent_id=? AND u.end
 	err = q.QueryRowContext(ctx, `SELECT w.state,w.generation,at.generation,at.ended_at,w.workspace_id,coalesce(w.agent_id,''),coalesce(w.crew_id,''),w.source,w.deadline_at FROM work_attempts at JOIN work_items w ON w.id=at.work_id WHERE at.run_id=?`, a.RunID).Scan(&state, &generation, &attemptGeneration, &endedAt, &itemWS, &itemAgent, &itemCrew, &source, &deadline)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
+	}
+	if err != nil && artifactrun.NoEnd(limit) {
+		// Nothing would end this access after a crash: no time and no lease.
+		return errUnattendedRun
 	}
 	if err == nil {
 		if (source != "webhook" && source != "schedule" && source != "pipeline_step") || itemWS != a.WorkspaceID || itemAgent != a.AgentID || itemCrew != a.CrewID || !memoryRunStateIsLive(state) || generation != attemptGeneration || endedAt.Valid {
