@@ -525,22 +525,24 @@ def first_message(n, slow=0):
     if wait(lambda: alive(mark + 20), 90) is None: return result(tag + ': the second message works', False)
     time.sleep(2); rc, out = stop(c); result(tag + ': the second message, stop confirmed and its command ended', rc == 0 and wait(lambda: not alive(mark + 20), 20) is not None, 'rc=%s %r' % (rc, out[-200:])); t.join(60)
 def full_crew(n):
-    """A new crew with one place, two agents asked at once. The refused message must not start by itself once the place is free."""
+    """A new crew with one place; both messages wait for its environment. One is refused, the other's agent is stopped at once. The refused message must not start by itself."""
     slug = 'full%d' % n; tag = 'full new crew %d' % n; must('crew', 'create', '--name', slug, '--slug', slug, '--allow-private-endpoints', '--memory-mb', '3072')
+    json.dump({'image': 'mcr.microsoft.com/devcontainers/javascript-node:26-trixie', 'postCreateCommand': 'sleep 20; echo full%d' % n}, open('/tmp/full.json', 'w')); cli('crew', 'config', slug, '--devcontainer', '/tmp/full.json', js=False)
     who = [slug + 'a', slug + 'b']; marks = [660 + 2 * n, 661 + 2 * n]; box = {}
     for a in who: must('agent', 'create', '--crew', slug, '--name', a, '--slug', a, '--cli-adapter', 'OPENCODE', '--llm-model', 'ollama/scripted', '--tool-profile', 'FULL', '--memory')
-    chats = [new_chat(a) for a in who]; z = time.time()
+    chats = [new_chat(a) for a in who]; z = time.time(); refusal = lambda i: i in box and 'as many agents' in box[i][1]
     def ask(i): r = send(who[i], chats[i], 'RUN<<sleep %d; echo NEVER>>' % marks[i]); box[i] = r; log(tag, who[i], 'client ended after %.1fs rc' % (time.time() - z), r[0], repr(r[1][-330:]))
-    ts = [bg(ask, i) for i in (0, 1)]
-    if wait(lambda: alive(marks[0]) or alive(marks[1]), 400) is None: log(box); return result(tag + ': one agent works', False)
-    w = 0 if alive(marks[0]) else 1; r = 1 - w; refused = wait(lambda: r in box, 90); said = str(box.get(r)); both = alive(marks[r])
-    result(tag + ': the other was refused, the crew is full', refused is not None and 'as many agents' in said and not both, '%s after the first worked' % refused)
-    c = cli('chat', 'stop', chats[w], '--wait', '--timeout', '60s', js=False); free = wait(lambda: not alive(marks[w]), 20); log(tag, 'stop of the worker rc', c[0], repr(c[1][-160:]), 'its command ended', free)
-    if free is None: sh("sudo pkill -f '^sleep %d$'" % marks[w])
-    at = wait(lambda: alive(marks[r]), 80); result(tag + ': the refused message does not start by itself within 80s of a free place', at is None, 'started after %s' % at if at is not None else ''); log('runs of the refused chat', last_run(chats[r]).get('status'), 'the chat says', repr(spoken(chats[r])[-300:]))
+    ts = [bg(ask, i) for i in (0, 1)]; time.sleep(8); j = cli('journal', '--crew', slug, js=False)[1]
+    result(tag + ': both messages wait for the environment', 'provisioning.queued' in j and 'provisioning.complete' not in j and not box)
+    if wait(lambda: refusal(0) or refusal(1), 400, .1) is None: log(box); return result(tag + ': the other was refused, the crew is full', False)
+    q = time.time(); r = 0 if refusal(0) else 1; w = 1 - r; result(tag + ': the other was refused, the crew is full', True)
+    for _ in range(8):
+        a = cli('agent', 'stop', who[w], js=False); st = last_run(chats[w]).get('status'); log(tag, 'agent stop %.1fs after the refusal rc' % (time.time() - q), a[0], repr(a[1][-120:]), 'its run', st, 'its command', alive(marks[w]))
+        if st not in ('RUNNING', 'PENDING', None) and not alive(marks[w]): break
+    log(tag, 'the place is free %.1fs after the refusal' % (time.time() - q))
+    at = wait(lambda: alive(marks[r]), 80); log('after the refusal: started' if at is not None else 'never started', '%.1fs' % (time.time() - q)); result(tag + ': the refused message does not start by itself within 80s of a free place', at is None, 'its run %s' % last_run(chats[r]).get('status')); log('the chat says', repr(spoken(chats[r])[-300:]))
     for m in marks: sh("sudo pkill -f '^sleep %d$'" % m)
-    for t in ts: t.join(60)
-    rc, out = send(who[r], chats[r], 'SAY<<NEXT>>', t=90); result(tag + ': sent again, the refused agent answers', 'NEXT' in out, repr(out[-160:]))
+    time.sleep(3); rc, out = send(who[r], chats[r], 'SAY<<NEXT>>', t=90); result(tag + ': sent again, the refused agent answers', 'NEXT' in out, repr(out[-160:]))
 def first_messages():
     for n in (1, 2, 3): first_message(n)
     first_message(4, 8); first_message(5, 30)
