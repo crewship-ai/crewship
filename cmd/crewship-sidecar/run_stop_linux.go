@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -184,9 +185,9 @@ type treeMember struct {
 // among the leader's ancestors in this PID namespace or by its init, started
 // no earlier than the leader, and sits in a session created inside the run,
 // which no older adopter can belong to. Any such live process blocks
-// confirmation. That includes an unrelated process with the same shape (for
-// example another execution's daemon started meanwhile): the helper cannot
-// tell them apart, so the stop stays unconfirmed rather than risk a survivor.
+// confirmation, unless its environment carries the mark of another run (see
+// runMarkOf): that run's daemon has the same shape. One that says nothing leaves
+// the stop unconfirmed rather than risk a survivor.
 func stopExactTree(pid int, start uint64, diagnostics io.Writer) (confirmed bool, err error) {
 	if pid < 2 || start == 0 {
 		return false, errors.New("invalid process identity")
@@ -228,6 +229,8 @@ func stopExactTree(pid int, start uint64, diagnostics io.Writer) (confirmed bool
 		fmt.Fprintf(diagnostics, format+"\n", args...)
 		return false, nil
 	}
+	// Read while the leader lives: afterwards it has no environment.
+	ownHome, ownRun, _ := runMarkOf(pid, start)
 	if err := unix.PidfdSendSignal(leader, unix.SIGSTOP, nil, 0); err != nil {
 		return false, err
 	}
@@ -351,7 +354,7 @@ func stopExactTree(pid int, start uint64, diagnostics io.Writer) (confirmed bool
 			fmt.Fprintln(diagnostics, "process survived the tree stop:", p.pid)
 			return false, nil
 		}
-		if p.pid != pid && mayBeOrphanOfTree(p, byPID, adopters, start) {
+		if p.pid != pid && mayBeOrphanOfTree(p, byPID, adopters, start) && !ofAnotherRun(p, ownHome, ownRun) {
 			fmt.Fprintln(diagnostics, "process possibly orphaned from the tree survived the stop:", p.pid)
 			return false, nil
 		}
@@ -408,6 +411,55 @@ func mayBeOrphanOfTree(p processStat, byPID map[int]processStat, adopters map[in
 	}
 	adopter, ok := byPID[p.ppid]
 	return !ok || adopter.session != p.session
+}
+
+// runHome is the exact HOME the server gives each run: /crew/runs/<agent>/<run>.
+// Every run is an exec of its own, so no run inherits that of another.
+var runHome = regexp.MustCompile(`^HOME=(/crew/runs/[A-Za-z0-9_-]+/([A-Za-z0-9_-]+))$`)
+
+// runMarkOf returns the HOME and the ID of the run a process is marked with, and
+// its whole environment. They are empty when the mark is not beyond doubt: the
+// environment cannot be read to its end, names no run or has two HOMEs, or is that
+// of a terminal session, as the shared terminal server gives every session the
+// environment of the run that started it.
+func runMarkOf(pid int, start uint64) (home, run, environment string) {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
+	if err != nil || len(raw) == 0 || raw[len(raw)-1] != 0 {
+		return "", "", ""
+	}
+	if again, err := readProcessStat(pid); err != nil || again.start != start {
+		return "", "", "" // the number was reused
+	}
+	homes := 0
+	for _, v := range strings.Split(string(raw), "\x00") {
+		if strings.HasPrefix(v, "TMUX=") {
+			return "", "", ""
+		}
+		if strings.HasPrefix(v, "HOME=") {
+			homes++
+			if m := runHome.FindStringSubmatch(v); m != nil {
+				home, run = m[1], m[2]
+			}
+		}
+	}
+	if homes != 1 || home == "" {
+		return "", "", ""
+	}
+	return home, run, string(raw)
+}
+
+// ofAnotherRun reports whether p is marked as a process of another run than the
+// stopped one, and nothing in its environment mentions that one. Whether the
+// other agent still works does not matter: what it left is its own. An agent that
+// gives a command the HOME of another run on purpose misleads this, as it does the
+// other looks that go by this mark. It is no security boundary between agents,
+// which share a user.
+func ofAnotherRun(p processStat, stoppedHome, stoppedRun string) bool {
+	if stoppedHome == "" {
+		return false
+	}
+	home, _, environment := runMarkOf(p.pid, p.start)
+	return home != "" && home != stoppedHome && !strings.Contains(environment, stoppedRun)
 }
 
 // singleThreaded reports whether pid has at most one task left (a zombie main
