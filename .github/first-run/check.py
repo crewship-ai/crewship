@@ -27,6 +27,7 @@ def send(agent, chat, text, t=600): return cli('run', agent, '--chat', chat, '--
 def turns(chat):
     """The raw response, because `crewship chat` reads 10 MB at most."""
     d = js('api', 'request', 'GET', '/api/v1/chats/%s/messages' % chat, '--query', 'limit=500', '--max-response-bytes', '300000000', '--timeout', '120s')
+    if not isinstance(d.get('messages'), list): d = js('api', 'request', 'GET', '/api/v1/chats/%s/messages?limit=500' % chat)
     return d['messages'] if isinstance(d.get('messages'), list) else []
 def alive(mark): return sh("pgrep -fc '^sleep %s$'" % mark) not in ('0', '')
 def wait(f, t, step=.5):
@@ -250,7 +251,8 @@ def helpers(when):
     log('RESULT', os.environ.get('LABEL') or os.environ['RUNTIME_KIND'], 'helper process', when + ':', 'ALIVE' if rest else 'none', rest[:4], 'server', main)
 def upgrade():
     before = sh('systemctl show -p MainPID --value crewship'); log('before the upgrade', sh('crewship version | head -1'), 'pid', before); s = time.time()
-    out = sh('sudo apt-get install -y --allow-downgrades --reinstall --no-install-recommends ./pkg/crewship_*_linux_amd64.deb 2>&1 | tail -4', 300); pid = sh('systemctl show -p MainPID --value crewship')
+    swap = 'sudo dnf -y install --allow-downgrade ./pkg/crewship_*_linux_amd64.rpm 2>&1 | tail -6' if KIND.startswith('rpm') else 'sudo apt-get install -y --allow-downgrades --reinstall --no-install-recommends ./pkg/crewship_*_linux_amd64.deb 2>&1 | tail -4'
+    out = sh(swap, 400); pid = sh('systemctl show -p MainPID --value crewship')
     if pid == before: sh('sudo systemctl restart crewship', 200)
     log('after the upgrade', sh('crewship version | head -1'), 'pid', sh('systemctl show -p MainPID --value crewship'), 'restarted by the package', pid != before, 'took %.0fs' % (time.time() - s), out[-300:])
 def restart_live(orphan=False, act=None, mark=150):
@@ -274,6 +276,20 @@ def restart_live(orphan=False, act=None, mark=150):
     t.join()
     rc, out = send('one', c, 'SAY<<AFTER-LIVE>>'); result(name + ': next message works', 'AFTER-LIVE' in out, repr(out[-260:]))
 def upgrade_live(): restart_live(False, upgrade, 260)
+def kept(c):
+    """What a person would miss after the upgrade."""
+    agents_ = js('agent', 'list'); issues = json.dumps(js('issue', 'list')); chats = json.dumps(js('chat', 'list'))
+    return {'agents': sorted(a for a in ('one', 'two', 'brief') if a in json.dumps(agents_)), 'issue': 'Made before the upgrade' in issues, 'chat listed': c in chats, 'messages': [m['content'][:60] for m in turns(c)]}
+def from_release():
+    """Use the published release, upgrade it while its agent works, and look for everything again."""
+    was = sh('crewship version | head -1'); c = new_chat('one'); rc, out = send('one', c, 'SAY<<KEPT-BEFORE>>'); result('release: first reply', 'KEPT-BEFORE' in out, '%s %r' % (was, out[-200:]))
+    must('issue', 'create', '--crew', 'first', '--title', 'Made before the upgrade'); a = kept(c); log('before', a)
+    restart_live(False, upgrade, 260)
+    now = sh('crewship version | head -1'); b = kept(c); result('release: the new version runs', now != was and ready(), '%s -> %s' % (was, now))
+    result('release: everything is still there', a == b and a['issue'] and a['chat listed'] and len(a['messages']) > 1, 'before %r after %r' % (a, b))
+    rc, out = send('one', c, 'SAY<<KEPT-AFTER>>'); result('release: the old chat goes on', 'KEPT-AFTER' in out and any('KEPT-BEFORE' in m['content'] for m in turns(c)), repr(out[-200:]))
+    rc, out = send('two', new_chat('two'), 'RUN<<echo two-$((40+2))>>'); result('release: another agent works', 'two-42' in out, repr(out[-200:]))
+    log('errors after the upgrade', sh("sudo journalctl -u crewship --no-pager -o cat | grep '\"level\":\"ERROR\"' | grep -oE '\"msg\":\"[^\"]*\"' | sort | uniq -c | sort -rn | head -12"))
 def gone_at_start():
     """End the agent between the stop and the start of the server; its command goes on."""
     log('stopped', sh('sudo systemctl stop crewship; systemctl is-active crewship', 120)); log('agent killed', sh("sudo pkill -KILL -f '[o]pencode.exe'"), 'left', agents() or 'none', 'command', alive(150)); log('started', sh('sudo systemctl start crewship', 120))
@@ -375,5 +391,5 @@ def big_stop():
     sh("sudo pkill -f '^sleep 301$'")
 def lines_few(): lines(100); lines(20000)
 def lines_many(): lines(80000)
-GROUPS = {'lines20': (first_reply, lines_few), 'lines80': (first_reply, lines_many), 'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output), 'biglong': (first_reply, big_long), 'bigrestart': (first_reply, big_restart), 'bigshort': (first_reply, big_short), 'bigstop': (first_reply, big_stop), 'live': (first_reply, restart_live), 'orphan': (first_reply, restart_orphan), 'goneboot': (first_reply, lambda: restart_live(False, gone_at_start)), 'liveold': (other_helper, first_reply, restart_live), 'upgrade': (first_reply, upgrade_live), 'issue': (first_reply, restart_issue), 'issue2': (first_reply, restart_issue), 'issue3': (first_reply, restart_issue), 'issue4': (first_reply, restart_issue), 'issue5': (first_reply, restart_issue), 'held': (first_reply, restart_in_work, stop_lost_run)}
+GROUPS = {'lines20': (first_reply, lines_few), 'lines80': (first_reply, lines_many), 'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output), 'biglong': (first_reply, big_long), 'bigrestart': (first_reply, big_restart), 'bigshort': (first_reply, big_short), 'bigstop': (first_reply, big_stop), 'live': (first_reply, restart_live), 'orphan': (first_reply, restart_orphan), 'rc6': (from_release,), 'goneboot': (first_reply, lambda: restart_live(False, gone_at_start)), 'liveold': (other_helper, first_reply, restart_live), 'upgrade': (first_reply, upgrade_live), 'issue': (first_reply, restart_issue), 'issue2': (first_reply, restart_issue), 'issue3': (first_reply, restart_issue), 'issue4': (first_reply, restart_issue), 'issue5': (first_reply, restart_issue), 'held': (first_reply, restart_in_work, stop_lost_run)}
 for f in GROUPS[os.environ['TRIALS']]: safe(f)
