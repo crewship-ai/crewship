@@ -3,7 +3,6 @@ package pipeline
 import (
 	"context"
 	"errors"
-	"time"
 )
 
 // checkAuthorCrew refuses to start a routine whose author crew belongs to
@@ -14,7 +13,7 @@ func (e *Executor) checkAuthorCrew(ctx context.Context, in RunInput) error {
 	if e.store == nil || e.store.db == nil {
 		return nil // no database, so no crew to read either
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, authorityCheckTimeout)
 	defer cancel()
 	return authorCrewInWorkspace(ctx, e.store.db, in.WorkspaceID, in.AuthorCrewID)
 }
