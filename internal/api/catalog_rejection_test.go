@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/crewship-ai/crewship/internal/devcontainer"
+	"github.com/crewship-ai/crewship/internal/setupfail"
 )
 
 // After a rejected catalog update the crew keeps its selected image and is
@@ -42,7 +43,14 @@ func TestCatalogRejectionKeepsSelectedRevisionForSameInputs(t *testing.T) {
 		r.Requirements.Toolchain.Tools[0].Version = version
 		return r
 	}
-	_, err := h.saveProvisionResult(t.Context(), crew, ws, definition, candidate("0.178.0"))
+	unread := candidate("")
+	unread.Requirements.Toolchain.Status, unread.Requirements.Toolchain.Unread = "unavailable", true
+	_, err := h.saveProvisionResult(t.Context(), crew, ws, definition, unread)
+	require.ErrorIs(t, err, devcontainer.ErrCLIVersionUnread)
+	require.False(t, ready(), "a version that could not be read is no rejection")
+	require.Equal(t, "environment setup failed at step save_environment: "+setupfail.KindText(setupfail.Unread), safeSetupError(setupfail.AtStep("save_environment", err)).Error())
+
+	_, err = h.saveProvisionResult(t.Context(), crew, ws, definition, candidate("0.178.0"))
 	require.ErrorContains(t, err, "expected "+cli.Version+", observed 0.178.0")
 	var rejected *devcontainer.CatalogVersionError
 	require.ErrorAs(t, err, &rejected)
