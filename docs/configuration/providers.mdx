@@ -89,10 +89,11 @@ If it contains `//&crun` and the profile lacks a rule for it:
   either. The chat or the routine says that it may still finish.
 - The helper on the host that keeps an agent's output through a restart of the
   server is not used, because it could not stop the agent. When the Crewship
-  service restarts while an agent is at work, the reply is lost, the run can stay
-  listed as running, and the agent can stay busy for all its chats. In a test on
-  Ubuntu 24.04 with Podman 4.9.3 it was still busy six minutes later. Let agents
-  finish, or stop them, before you restart or upgrade Crewship.
+  service restarts while an agent is at work, the reply is lost, and the agent
+  stays busy until its process has ended. If it stays busy longer, run
+  `crewship chat stop` with the ID of that chat; the agent is then free, also when
+  the command reports that the run had already ended. Let agents finish, or stop
+  them, before you restart or upgrade Crewship.
 
 Use Docker on these systems when you can. It is not affected.
 
