@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/chatqueue"
 	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/logcollector"
@@ -26,6 +27,16 @@ func (d *crewDoor) HostChatAdmission(context.Context, string, string, []string) 
 	return work.ChatAdmission{Open: open, CrewFull: !open}, nil
 }
 
+// authorityOf is what the message was accepted with.
+func authorityOf(t *testing.T, b *Bridge, chatID string) *chataudience.Receipt {
+	t.Helper()
+	info, err := b.resolver.(HumanChatResolver).ResolveHumanChat(t.Context(), "user-1", chatID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.HumanAuthority
+}
+
 // resumeSaved is a message that was saved while its crew's environment was
 // being built, started by the end of the build.
 func resumeSaved(t *testing.T, b *Bridge, conv *conversation.Store, chatID, messageID, text string, opt ws.ChatMessageOption, stream func(ws.ChatEvent)) error {
@@ -34,6 +45,7 @@ func resumeSaved(t *testing.T, b *Bridge, conv *conversation.Store, chatID, mess
 		t.Fatal(err)
 	}
 	opt.HumanResume, opt.UserMessagePersisted, opt.OriginalTriggerMessageID = true, true, messageID
+	opt.HumanAuthority = authorityOf(t, b, chatID)
 	return b.HandleChatMessage(context.Background(), "user-1", chatID, text, stream, opt)
 }
 
@@ -199,11 +211,17 @@ func TestPlaceWait_AStopWithdrawsIt(t *testing.T) {
 	defer stop.End()
 	opt := optIn
 	opt.HumanResume, opt.UserMessagePersisted, opt.OriginalTriggerMessageID = true, true, "b1"
+	opt.HumanAuthority = authorityOf(t, b, "chat-b")
+	told := false
 	err := b.HandleChatMessage(ctx, "user-1", "chat-b", "B1", func(e ws.ChatEvent) {
 		if e.Content == waitsForCrewPlaceText {
+			told = true
 			_ = stop.Request()
 		}
 	}, opt)
+	if !told {
+		t.Fatalf("the message never waited: %v", err)
+	}
 	if errors.Is(err, ws.ErrWaitsForPlace) {
 		t.Errorf("a stopped message still waits: %v", err)
 	}
@@ -258,8 +276,8 @@ func TestPlaceWait_OthersKeepTheRefusal(t *testing.T) {
 			b, _, conv := twoAgentFixture(t, queueChatInfo(), successContainer())
 			b.SetChatLedger(&crewDoor{})
 			err := resumeSaved(t, b, conv, "chat-b", "b1", "B1", opt, func(ws.ChatEvent) {})
-			if err == nil || errors.Is(err, ws.ErrWaitsForPlace) {
-				t.Errorf("err = %v, want a refusal", err)
+			if !errors.Is(err, ws.ErrCrewCapacity) || errors.Is(err, ws.ErrWaitsForPlace) {
+				t.Errorf("err = %v, want the full crew's refusal", err)
 			}
 			if waits := placeWaits(t, b, "chat-b"); len(waits) != 0 {
 				t.Errorf("waits = %+v", waits)
