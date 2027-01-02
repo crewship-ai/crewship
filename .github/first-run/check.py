@@ -290,6 +290,31 @@ def from_release():
     rc, out = send('one', c, 'SAY<<KEPT-AFTER>>'); result('release: the old chat goes on', 'KEPT-AFTER' in out and any('KEPT-BEFORE' in m['content'] for m in turns(c)), repr(out[-200:]))
     rc, out = send('two', new_chat('two'), 'RUN<<echo two-$((40+2))>>'); result('release: another agent works', 'two-42' in out, repr(out[-200:]))
     log('errors after the upgrade', sh("sudo journalctl -u crewship --no-pager -o cat | grep '\"level\":\"ERROR\"' | grep -oE '\"msg\":\"[^\"]*\"' | sort | uniq -c | sort -rn | head -12"))
+def records():
+    out = sh('sudo cp /var/lib/crewship/state.db /tmp/state-copy.db && sudo chmod 644 /tmp/state-copy.db && python3 .github/first-run/runs.py /tmp/state-copy.db'); rows = [json.loads(x) for x in out.splitlines() if x.startswith('{')]
+    return rows, out if 'records' not in out else ''
+def hosts(name, host):
+    """Allow one more host for the crew and see whether the change comes into effect."""
+    rows, err = records(); left = [x for x in rows if x.get('status') == 'running']; log(name + ': run records', len(rows), 'still running', left, err[-300:])
+    result(name + ': the record reader works', bool(rows), 'sees %s, e.g. %r' % (sorted({x.get('status') for x in rows}), rows[:1]))
+    rc, out = cli('crew', 'network', 'allow', 'first', host, js=False); s = time.time(); net = lambda: js('crew', 'network', 'show', 'first'); state = lambda: net().get('network_apply_state')
+    at = wait(lambda: state() in ('active', 'applied_on_next_start'), 60, 1); n = net()
+    result(name + ': a new host comes into effect', at is not None, 'after %ss rc=%s state=%s mode=%s allowed=%s' % (at, rc, n.get('network_apply_state'), n.get('network_mode'), n.get('allowed_domains')))
+    rows, _ = records(); result(name + ': no run record is left running', not [x for x in rows if x.get('status') == 'running'], repr([x for x in rows if x.get('status') == 'running'])[:600])
+    if at is None: log(name + ': processes in the container', inside('for p in /proc/[0-9]*; do read -r l < $p/stat 2>/dev/null && echo "$l" | cut -c1-60; done')[:900]); log(name + ': idle log', sh("sudo journalctl -u crewship --no-pager -o cat | grep -iE 'network policy|occupied|idle' | tail -5 | cut -c1-300"))
+def crash():
+    log('crash', sh('sudo systemctl kill -s KILL crewship; sleep 1; sudo systemctl reset-failed crewship; sudo systemctl start crewship; systemctl is-active crewship', 200))
+def settle(what, act, mark=97):
+    c = new_chat('one'); rc, out = send('one', c, 'SAY<<HELLO>>'); result(what + ': first reply', 'HELLO' in out, repr(out[-160:])); hosts(what + ' before', 'before.example.com')
+    if what.startswith('issue'):
+        o = must('issue', 'create', '--crew', 'first', '--title', 'Cut off', '--description', 'RUN<<sleep %d; echo DONE>>' % mark, '--assignee', 'one'); n = re.search(r'[A-Z][A-Z0-9]*-+\d+', o).group(0); must('issue', 'start', n); t = None
+    else: n = None; t = bg(lambda: send('one', c, 'RUN<<sleep %d; echo DONE>>' % mark))
+    if wait(lambda: alive(mark), 90) is None: result(what + ': work started', False); return
+    time.sleep(3); act() if act else sh('sudo systemctl restart crewship', 200); log('ready', ready(300), 'work alive', alive(mark), 'version', sh('crewship version | head -1'))
+    gone = wait(lambda: not alive(mark), mark + 60, 1); busy = lambda: [x.get('id') for x in (js('run', 'list') if isinstance(js('run', 'list'), list) else []) if x.get('status') in ('RUNNING', 'PENDING')]
+    free = wait(lambda: not busy(), 240, 2); result(what + ': the agent is free', free is not None, 'work ended after %ss, free %ss later, issue %s' % (gone, free, js('issue', 'get', n).get('status') if n else '-'))
+    hosts(what + ' after', 'after.example.com'); rc, out = send('one', new_chat('one'), 'SAY<<AGAIN>>'); result(what + ': the agent works again', 'AGAIN' in out, repr(out[-160:])); hosts(what + ' after the next reply', 'later.example.com')
+    if t: t.join()
 def gone_at_start():
     """End the agent between the stop and the start of the server; its command goes on."""
     log('stopped', sh('sudo systemctl stop crewship; systemctl is-active crewship', 120)); log('agent killed', sh("sudo pkill -KILL -f '[o]pencode.exe'"), 'left', agents() or 'none', 'command', alive(150)); log('started', sh('sudo systemctl start crewship', 120))
@@ -391,5 +416,5 @@ def big_stop():
     sh("sudo pkill -f '^sleep 301$'")
 def lines_few(): lines(100); lines(20000)
 def lines_many(): lines(80000)
-GROUPS = {'lines20': (first_reply, lines_few), 'lines80': (first_reply, lines_many), 'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output), 'biglong': (first_reply, big_long), 'bigrestart': (first_reply, big_restart), 'bigshort': (first_reply, big_short), 'bigstop': (first_reply, big_stop), 'live': (first_reply, restart_live), 'orphan': (first_reply, restart_orphan), 'rc6': (from_release,), 'goneboot': (first_reply, lambda: restart_live(False, gone_at_start)), 'liveold': (other_helper, first_reply, restart_live), 'upgrade': (first_reply, upgrade_live), 'issue': (first_reply, restart_issue), 'issue2': (first_reply, restart_issue), 'issue3': (first_reply, restart_issue), 'issue4': (first_reply, restart_issue), 'issue5': (first_reply, restart_issue), 'held': (first_reply, restart_in_work, stop_lost_run)}
+GROUPS = {'lines20': (first_reply, lines_few), 'lines80': (first_reply, lines_many), 'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output), 'biglong': (first_reply, big_long), 'bigrestart': (first_reply, big_restart), 'bigshort': (first_reply, big_short), 'bigstop': (first_reply, big_stop), 'live': (first_reply, restart_live), 'orphan': (first_reply, restart_orphan), 'rc6': (from_release,), 'netissue': (lambda: settle('issue, restart', None),), 'netchat': (lambda: settle('chat, restart', None),), 'netcrash': (lambda: settle('issue, crash', crash),), 'netupissue': (lambda: settle('issue, upgrade', upgrade, 260),), 'netupchat': (lambda: settle('chat, upgrade', upgrade, 260),), 'goneboot': (first_reply, lambda: restart_live(False, gone_at_start)), 'liveold': (other_helper, first_reply, restart_live), 'upgrade': (first_reply, upgrade_live), 'issue': (first_reply, restart_issue), 'issue2': (first_reply, restart_issue), 'issue3': (first_reply, restart_issue), 'issue4': (first_reply, restart_issue), 'issue5': (first_reply, restart_issue), 'held': (first_reply, restart_in_work, stop_lost_run)}
 for f in GROUPS[os.environ['TRIALS']]: safe(f)
