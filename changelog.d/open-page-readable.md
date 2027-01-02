@@ -1,0 +1,1 @@
+- **The agent can read the Craft document open beside the chat.** A personal document you open beside your chat is now readable by the agent for that message even when it was not uploaded there. Changing it still needs **Allow agent edits**.

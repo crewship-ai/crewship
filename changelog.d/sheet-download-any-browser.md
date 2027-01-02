@@ -1,0 +1,1 @@
+- **Download a Sheet in any browser.** Where the Sheet editor cannot open, such as in Firefox, the page now offers **Download as Excel file** next to the note about supported browsers.

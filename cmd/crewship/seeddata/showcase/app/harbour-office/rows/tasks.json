@@ -1,0 +1,59 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "walls",
+      "ifVersion": 0,
+      "value": {
+        "task": "Build the inner walls",
+        "note": "Three walls, 15 cm thick",
+        "due": "2027-03-26"
+      }
+    },
+    {
+      "id": "floors",
+      "ifVersion": 0,
+      "value": {
+        "task": "Lay the floors",
+        "note": "Oak in the crew room and the meeting room, tiles in the kitchen",
+        "due": "2027-04-09"
+      }
+    },
+    {
+      "id": "doors",
+      "ifVersion": 0,
+      "value": {
+        "task": "Hang the doors",
+        "note": "Three inside, one at the entrance",
+        "due": "2027-04-16"
+      }
+    },
+    {
+      "id": "racks",
+      "ifVersion": 0,
+      "value": {
+        "task": "Set up the server room",
+        "note": "Two racks, cooling and a separate circuit",
+        "due": "2027-04-30"
+      }
+    },
+    {
+      "id": "furniture",
+      "ifVersion": 0,
+      "value": {
+        "task": "Bring the furniture",
+        "note": "Six desks, the meeting table and the sofa",
+        "due": "2027-05-14"
+      }
+    },
+    {
+      "id": "keys",
+      "ifVersion": 0,
+      "value": {
+        "task": "Hand over the keys",
+        "note": "Walk through the office together",
+        "due": "2027-05-21"
+      }
+    }
+  ]
+}

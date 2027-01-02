@@ -1,0 +1,1 @@
+- **Administrators can copy older chat attachments out of the agents' shared folders.** `crewship admin attachments migrate-chat` (dry run by default, `--apply` to copy) moves a workspace's chat attachments uploaded before the attachment store into it, after checking each file against the size and SHA-256 recorded at upload. The original files are left in place.

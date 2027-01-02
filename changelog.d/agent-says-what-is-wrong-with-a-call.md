@@ -1,0 +1,2 @@
+- **An agent that makes a wrong call in a document is told how to correct it.** A tool the document does not have is refused with the names of those it has, and the list of tools no longer shows a second name that could not be called. Parameters that do not fit are refused with what is missing or does not belong.
+- **A text replaced in a PDF keeps its accents.** When the PDF's font lacks a character of the new text, such as č, the replacement is refused and the agent is told which one, so that it can write the paragraph in another font or tell you.

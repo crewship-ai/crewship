@@ -1,0 +1,45 @@
+# CodeQL analysis configuration (referenced by .github/workflows/codeql.yml).
+#
+# `queries` lives here (not as a workflow input) so the query suite and the
+# filters below are versioned in one place.
+name: crewship CodeQL config
+
+queries:
+  # security-extended pulls in taint paths the default suite misses
+  # (e.g. cleartext-logging, insecure-randomness).
+  - uses: security-extended
+
+# Design-review prototypes are not product code. public/design holds static
+# wireframes from a design round: hard-coded fixtures, no network, no product
+# import, kept under public/ on purpose so a reviewer can open them on a dev
+# instance (docs/prd/ROUTINES-UX-DECISION-2026-09-08.md links them by URL).
+#
+# Their render functions assemble markup by template interpolation and hand it
+# to innerHTML, which js/xss-through-dom reports. Every value a person can type
+# into these mockups already goes through the file's own `esc()`; the rest are
+# literals in the file. CodeQL cannot see that the sink's inputs are fixtures,
+# so the alerts are structural, not findings.
+#
+# Scoped to this directory alone. Everything the product actually serves stays
+# analysed — this is not a query exclusion, and app code under app/, components/
+# and lib/ is unaffected. If a prototype ever imports product code or reads a
+# URL parameter, it belongs outside this directory and back under analysis.
+paths-ignore:
+  - public/design
+
+query-filters:
+  # go/log-injection is excluded by policy (#954). Every logger in this
+  # codebase roots in internal/logging.New, whose ReplaceAttr hook
+  # (redactAttr -> neutralizeControl, internal/logging/logger.go) escapes
+  # CR/LF and all C0 control characters in both the message and every
+  # attribute before a line is emitted — the exact CWE-117 neutralization
+  # this query wants, applied once at the handler so no call site can forget
+  # it. CodeQL models the logger.Info/Warn/Error call as the sink and cannot
+  # see handler-level sanitization, so every new log statement touching
+  # request data re-opened a false positive: 440 alerts dismissed 2026-07-12,
+  # 32 more 2026-07-13, 47 more 2026-07-16 — zero true positives across three
+  # sweeps. The guarantee is pinned by TestLogInjection_* in internal/logging;
+  # if the sanitizer is ever removed those tests fail, and this exclusion
+  # must be revisited before they are deleted.
+  - exclude:
+      id: go/log-injection

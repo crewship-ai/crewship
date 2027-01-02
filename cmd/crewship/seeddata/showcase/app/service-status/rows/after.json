@@ -1,0 +1,32 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "approve",
+      "ifVersion": 0,
+      "value": {
+        "task": "Decide about the old copies",
+        "note": "The list is in the Inbox",
+        "due": "2027-04-14"
+      }
+    },
+    {
+      "id": "limit",
+      "ifVersion": 0,
+      "value": {
+        "task": "Warn at 80 % of the disk",
+        "note": "One more line in the nightly check",
+        "due": "2027-04-19"
+      }
+    },
+    {
+      "id": "disk",
+      "ifVersion": 0,
+      "value": {
+        "task": "Order a larger disk",
+        "note": "The offer is in the sheet Cloud costs",
+        "due": "2027-04-30"
+      }
+    }
+  ]
+}

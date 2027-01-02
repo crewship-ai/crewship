@@ -1,0 +1,1 @@
+- **After a server restart, the chat no longer asks to send the message again right away.** The agent runs in the crew's container and can go on working while the server restarts, so repeating the message could do the work twice. The chat now says so and asks to check first what the agent did.

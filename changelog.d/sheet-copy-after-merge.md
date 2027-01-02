@@ -1,0 +1,1 @@
+- **The copy of your unsaved work in this browser includes the agent's change it was merged with.** When you kept writing while an agent's version was merged in, the copy could stay on the version before. It is now made again on the merged version.

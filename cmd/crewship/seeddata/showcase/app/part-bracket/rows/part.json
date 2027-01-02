@@ -1,0 +1,14 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "br-120",
+      "ifVersion": 0,
+      "value": {
+        "weight": 0.92,
+        "batch": 200,
+        "weeks": 4
+      }
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+- **The confirmation now explains what happens when you delete a schedule.** Deleting this schedule stops future scheduling. Runs already queued may still start. Runs in progress will continue.

@@ -1,0 +1,1 @@
+- ⚠️ **Behaviour change:** **Text pinned from a person's chat stays with that chat.** It keeps its marker but is not copied to `pins.md` or learned rules, which the whole crew reads. Review `pins.md` and learned rules after the update: text already there stays until you remove it.

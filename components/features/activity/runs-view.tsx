@@ -1,0 +1,500 @@
+"use client"
+
+import { RunsWithheldNote } from "@/components/features/activity/runs-withheld-note"
+import { useEffect, useMemo, useState } from "react"
+import { useSearchParams } from "next/navigation"
+import {
+  AlertCircle,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Globe,
+  PauseCircle,
+  ScrollText,
+  Sparkles,
+} from "lucide-react"
+import { Spinner } from "@/components/ui/spinner"
+import { motion, AnimatePresence } from "motion/react"
+import Link from "next/link"
+import { cn } from "@/lib/utils"
+import { Button } from "@/components/ui/button"
+import { Skeleton } from "@/components/ui/skeleton"
+import { usePipelineRuns, type PipelineRun } from "@/hooks/use-pipeline-runs"
+import { SourcePill } from "@/components/features/activity/source-pill"
+import { StatusPill } from "@/components/ui/status-pill"
+import { useTrace } from "@/hooks/use-trace"
+import { statusIcon, statusTint } from "@/lib/activity/run-status"
+import { relTime, formatDurationDecimal } from "@/lib/time"
+import { isCostShown } from "@/lib/cost-visibility"
+
+// RunsView — the /activity "what's happening right now" surface.
+// Each row is one pipeline_run. Collapsed shows source pill + routine
+// name + status; expanded shows the step tree with agent attribution
+// and per-step output.
+//
+// Why this is the default sub-tab on /activity: Graph + Timeline +
+// Feed answer "where do agents live" / "when did things happen" /
+// "what events fired", but none of them answer the user's actual
+// question — "what is happening right now and what did it produce."
+// RunsView IS that answer.
+
+type StatusFilter = "all" | "active" | "completed" | "failed"
+
+interface RunsViewProps {
+  workspaceId: string
+}
+
+// useEffect imported here so RunStepTree's lazy DSL fetch compiles
+// without dragging the import into every helper. (Already imported
+// above for focusRunId scroll-into-view, just confirming the symbol
+// stays resolvable for the tree.)
+
+export function RunsView({ workspaceId }: RunsViewProps) {
+  const searchParams = useSearchParams()
+  const focusRunId = searchParams.get("run")
+  const [filter, setFilter] = useState<StatusFilter>("active")
+  // Force "all" on mount when ?run= is present so the deep-link works
+  // even if the focused run is already completed (and would otherwise
+  // be filtered out of the active view).
+  useEffect(() => {
+    if (focusRunId) setFilter("all")
+  }, [focusRunId])
+
+  const { runs, withheld, loading, error } = usePipelineRuns(workspaceId, filter)
+  const [expanded, setExpanded] = useState<Set<string>>(new Set())
+
+  // Auto-expand the focused run on mount + scroll it into view.
+  useEffect(() => {
+    if (!focusRunId) return
+    setExpanded((prev) => new Set([...prev, focusRunId]))
+    const el = document.getElementById(`run-card-${focusRunId}`)
+    if (el) {
+      const timer = setTimeout(() => el.scrollIntoView({ behavior: "smooth", block: "center" }), 100)
+      return () => clearTimeout(timer)
+    }
+  }, [focusRunId, runs.length])
+
+  const counts = useMemo(() => {
+    const active = runs.filter((r) =>
+      r.status === "running" || r.status === "queued" || r.status === "paused" || r.status === "waiting"
+    ).length
+    const completed = runs.filter((r) => r.status === "completed").length
+    const failed = runs.filter((r) => r.status === "failed" || r.status === "cancelled").length
+    return { active, completed, failed, total: runs.length }
+  }, [runs])
+
+  const toggleExpand = (id: string) => {
+    setExpanded((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  return (
+    <div className="flex h-full flex-col bg-background">
+      {/* Filter strip */}
+      <div className="flex shrink-0 items-center gap-1 border-b border-foreground/[0.06] px-3 py-2">
+        <FilterBtn label="Active" count={counts.active} active={filter === "active"} onClick={() => setFilter("active")} />
+        <FilterBtn label="All" count={runs.length} active={filter === "all"} onClick={() => setFilter("all")} />
+        <FilterBtn label="Completed" count={counts.completed} active={filter === "completed"} onClick={() => setFilter("completed")} />
+        <FilterBtn label="Failed" count={counts.failed} active={filter === "failed"} onClick={() => setFilter("failed")} />
+        <div className="flex-1" />
+        {loading && <Spinner className="h-3 w-3 text-muted-foreground/50" />}
+      </div>
+
+      {/* Run list */}
+      <div className="flex-1 overflow-y-auto">
+        {withheld && runs.length > 0 && <RunsWithheldNote />}
+        {loading && runs.length === 0 ? (
+          <div className="space-y-2 p-4">
+            {[0, 1, 2].map((i) => (
+              <Skeleton key={i} className="h-16 w-full rounded-md" />
+            ))}
+          </div>
+        ) : error ? (
+          <div className="p-6 text-center text-xs text-destructive">Runs unavailable: {error}</div>
+        ) : runs.length === 0 ? (
+          withheld ? <RunsWithheldNote /> : <EmptyState filter={filter} />
+        ) : (
+          <ul className="divide-y divide-foreground/[0.04]">
+            {runs.map((run) => (
+              <RunCard
+                key={run.id}
+                run={run}
+                workspaceId={workspaceId}
+                expanded={expanded.has(run.id)}
+                focused={focusRunId === run.id}
+                onToggle={() => toggleExpand(run.id)}
+              />
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function FilterBtn({
+  label,
+  count,
+  active,
+  onClick,
+}: {
+  label: string
+  count: number
+  active: boolean
+  onClick: () => void
+}) {
+  return (
+    <button
+      onClick={onClick}
+      className={cn(
+        "flex items-center gap-1.5 rounded px-2 py-1 text-xs transition-colors",
+        active ? "bg-primary/15 text-primary" : "text-muted-foreground hover:text-foreground/80",
+      )}
+    >
+      <span>{label}</span>
+      <span className={cn(
+        "rounded px-1 py-0.5 text-[10px] tabular-nums",
+        active ? "bg-primary/20 text-primary/90" : "bg-foreground/[0.06] text-foreground/40",
+      )}>
+        {count}
+      </span>
+    </button>
+  )
+}
+
+function RunCard({
+  run,
+  workspaceId,
+  expanded,
+  focused,
+  onToggle,
+}: {
+  run: PipelineRun
+  workspaceId: string
+  expanded: boolean
+  focused: boolean
+  onToggle: () => void
+}) {
+  const StatusIcon = statusIcon(run.status)
+  const statusColor = statusTint(run.status)
+
+  return (
+    <li
+      id={`run-card-${run.id}`}
+      className={cn(
+        "transition-colors",
+        focused && "ring-1 ring-primary/40",
+        expanded && "bg-card/40",
+      )}
+    >
+      {/* Header row — always visible, click toggles expansion */}
+      <button
+        onClick={onToggle}
+        aria-expanded={expanded}
+        aria-controls={`run-card-content-${run.id}`}
+        className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-foreground/[0.02]"
+      >
+        <span
+          className={cn(
+            "flex h-6 w-6 shrink-0 items-center justify-center rounded-full",
+            statusColor.bg,
+          )}
+        >
+          <StatusIcon className={cn("h-3 w-3", statusColor.icon)} />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <span className="truncate text-sm font-medium">{run.pipeline_name || run.pipeline_slug}</span>
+            <SourcePill run={run} linked={false} />
+            <StatusPill status={run.status} />
+          </div>
+          <div className="mt-0.5 flex items-center gap-2 text-[10px] text-muted-foreground/70">
+            <span className="font-mono">{run.id}</span>
+            <span>·</span>
+            <span>{relTime(run.started_at)}</span>
+            {run.duration_ms > 0 && (
+              <>
+                <span>·</span>
+                <span>{formatDurationDecimal(run.duration_ms)}</span>
+              </>
+            )}
+            {isCostShown(run.cost_usd) && run.cost_usd > 0 && (
+              <>
+                <span>·</span>
+                <span>${run.cost_usd.toFixed(4)}</span>
+              </>
+            )}
+          </div>
+        </div>
+        <span className="text-muted-foreground/40">
+          {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+        </span>
+      </button>
+
+      {/* Expanded body — step tree + outputs */}
+      <AnimatePresence initial={false}>
+        {expanded && (
+          <motion.div
+            id={`run-card-content-${run.id}`}
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.15 }}
+            className="overflow-hidden"
+          >
+            <RunStepTree workspaceId={workspaceId} run={run} />
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </li>
+  )
+}
+
+// RunStepTree fetches the run DETAIL (step_outputs) + the pipeline
+// DEFINITION lazily, via the same useTrace hook the trace canvas uses, so
+// we can render every step (done / current / future) instead of just the
+// ones with outputs. step_outputs is intentionally absent from the list
+// endpoint (ListWorkspaceRuns) — it can carry many KB of agent transcript
+// per row, data only the expanded view renders — so this component is the
+// one place that needs it, fetched from GetRun on expansion (#1255 item 1).
+// One fetch per expansion, kept fresh by useTrace's own 3s poll/realtime
+// refresh while the run is still active.
+function RunStepTree({ workspaceId, run }: { workspaceId: string; run: PipelineRun }) {
+  const trace = useTrace(workspaceId, run.id)
+
+  const stepOutputs = trace.run?.step_outputs ?? {}
+  const completedSet = new Set(Object.keys(stepOutputs))
+
+  // Step status:
+  //   - in step_outputs            → done
+  //   - id === current_step_id     → paused/running (the wait or in-flight one)
+  //   - else                       → pending (only when DSL is loaded)
+  function statusOf(stepID: string): "done" | "current" | "pending" {
+    if (completedSet.has(stepID)) return "done"
+    if (run.current_step_id && stepID === run.current_step_id) return "current"
+    return "pending"
+  }
+
+  // Two render paths:
+  //   1) DSL loaded → full step list (done + current + pending) gives
+  //      the user the whole "here's where we are out of N total" view.
+  //   2) DSL not loaded yet (or pipeline gone) → outputs-only fallback
+  //      so the user still sees what the run produced.
+  const dslSteps = trace.dsl?.steps ?? []
+  const hasDSL = dslSteps.length > 0
+
+  return (
+    <div className="border-t border-foreground/[0.06] bg-card/20 px-4 py-3 text-xs">
+      {/* Triggered-by row */}
+      <div className="mb-2 flex items-center gap-2 text-[10px] text-muted-foreground/60">
+        <Globe className="h-3 w-3" />
+        <span>triggered_by:</span>
+        <span className="font-mono">{run.triggered_via}</span>
+        {run.triggered_by_id && (
+          <>
+            <span>·</span>
+            <span className="font-mono">{run.triggered_by_id}</span>
+          </>
+        )}
+      </div>
+
+      {trace.error ? (
+        <div role="alert" className="px-2 py-1 text-destructive">
+          Run details unavailable: {trace.error}
+        </div>
+      ) : hasDSL ? (
+        <ol className="space-y-1">
+          {dslSteps.map((step, idx) => {
+            const s = statusOf(step.id)
+            return (
+              <StepRow
+                key={step.id}
+                index={idx + 1}
+                stepID={step.id}
+                output={s === "done" ? stepOutputs[step.id] : undefined}
+                stepStatus={s}
+                stepType={step.type}
+                agentSlug={step.agent_slug}
+                waitPrompt={step.wait?.approval_prompt}
+              />
+            )
+          })}
+        </ol>
+      ) : completedSet.size > 0 ? (
+        <ol className="space-y-1">
+          {Object.keys(stepOutputs).map((stepID, idx) => (
+            <StepRow
+              key={stepID}
+              index={idx + 1}
+              stepID={stepID}
+              output={stepOutputs[stepID]}
+              stepStatus="done"
+            />
+          ))}
+          {run.current_step_id && !completedSet.has(run.current_step_id) && (
+            <li className="flex items-center gap-2 px-2 py-1 text-warn">
+              <PauseCircle className="h-3 w-3 animate-pulse" />
+              <span className="font-mono text-[10px]">{run.current_step_id}</span>
+              <span className="text-[10px] text-warn/70">— in flight</span>
+            </li>
+          )}
+        </ol>
+      ) : run.current_step_id ? (
+        <div className="flex items-center gap-2 px-2 py-1 text-warn">
+          <PauseCircle className="h-3 w-3 animate-pulse" />
+          <span className="font-mono text-[10px]">{run.current_step_id}</span>
+          <span className="text-[10px] text-warn/70">— in flight, no outputs yet</span>
+        </div>
+      ) : (
+        <div className="px-2 py-1 text-[10px] text-muted-foreground/60">
+          No step outputs recorded.
+        </div>
+      )}
+
+      {/* Error trailer */}
+      {run.error_message && (
+        <div className="mt-2 rounded border border-destructive/30 bg-destructive/10 px-2 py-1.5 text-[11px] text-destructive">
+          <div className="flex items-center gap-1.5">
+            <AlertCircle className="h-3 w-3 shrink-0" />
+            <span className="font-medium">
+              {run.failed_at_step ? `Failed at ${run.failed_at_step}` : "Failed"}
+            </span>
+          </div>
+          <div className="mt-0.5 font-mono text-[10px] text-destructive/70">{run.error_message}</div>
+        </div>
+      )}
+
+      {/* Footer actions */}
+      <div className="mt-3 flex items-center justify-between border-t border-foreground/[0.04] pt-2">
+        <span className="font-mono text-[10px] text-muted-foreground/40">{run.pipeline_slug}</span>
+        <div className="flex items-center gap-2">
+          {/* Show "Resolve in Inbox" whenever the current step is a
+            * wait — this catches both the official paused status AND
+            * the more common case where the run sits at status=running
+            * with current_step_id pointing at a wait step. The original
+            * status==="paused" gate never matched in practice. */}
+          {(() => {
+            const currentStep = dslSteps.find((s) => s.id === run.current_step_id)
+            const isWaitingForApproval =
+              run.status === "paused" || run.status === "waiting" ||
+              (run.current_step_id !== "" && currentStep?.type === "wait")
+            if (!isWaitingForApproval) return null
+            return (
+              <Link href="/inbox">
+                <Button size="sm" variant="ghost" className="h-6 gap-1.5 text-[10px]">
+                  <Sparkles className="h-3 w-3" />
+                  Resolve in Inbox
+                </Button>
+              </Link>
+            )
+          })()}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function StepRow({
+  index,
+  stepID,
+  output,
+  stepStatus = "done",
+  stepType,
+  agentSlug,
+  waitPrompt,
+}: {
+  index: number
+  stepID: string
+  output?: unknown
+  stepStatus?: "done" | "current" | "pending"
+  stepType?: string
+  agentSlug?: string
+  waitPrompt?: string
+}) {
+  const [open, setOpen] = useState(false)
+  const hasOutput = stepStatus === "done" && output != null && output !== ""
+  const isCurrent = stepStatus === "current"
+  const isPending = stepStatus === "pending"
+
+  return (
+    <li>
+      <button
+        type="button"
+        onClick={() => {
+          // aria-disabled vs disabled — same reason as the inbox
+          // step row: keyboard tab order should still include
+          // pending / no-output steps so a screen-reader user can
+          // discover them. The early-return guards the click
+          // semantically without removing focusability.
+          if (!hasOutput) return
+          setOpen((v) => !v)
+        }}
+        aria-disabled={!hasOutput}
+        aria-expanded={hasOutput ? open : undefined}
+        className={cn(
+          "flex w-full items-center gap-2 rounded px-2 py-1 text-left transition-colors",
+          hasOutput ? "hover:bg-foreground/[0.04]" : "cursor-default",
+          isCurrent && "bg-warn/5",
+          isPending && "opacity-50",
+        )}
+      >
+        {stepStatus === "done" && (
+          <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-success/20 text-success">
+            <Check className="h-2.5 w-2.5" />
+          </span>
+        )}
+        {isCurrent && (
+          <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-warn/30 text-warn">
+            <PauseCircle className="h-2.5 w-2.5 animate-pulse" />
+          </span>
+        )}
+        {isPending && (
+          <span className="h-4 w-4 shrink-0 rounded-full border border-muted-foreground/30" />
+        )}
+        <span className="font-mono text-[10px] text-muted-foreground/60">{index}.</span>
+        <span className="font-mono text-xs">{stepID}</span>
+        {stepType && (
+          <span className="rounded bg-foreground/[0.06] px-1 py-0 font-mono text-[9px] text-muted-foreground">
+            {stepType}
+          </span>
+        )}
+        {agentSlug && (
+          <span className="text-[10px] text-muted-foreground">— {agentSlug}</span>
+        )}
+        {waitPrompt && (
+          <span className="truncate text-[10px] text-warn/80">— {waitPrompt}</span>
+        )}
+        {hasOutput && (
+          <span className="ml-auto text-muted-foreground/40">
+            {open ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+          </span>
+        )}
+      </button>
+      {open && hasOutput && (
+        <pre className="ml-6 mt-1 overflow-auto rounded bg-card/40 p-2 font-mono text-[10px] text-foreground/80">
+          {typeof output === "string" ? output : JSON.stringify(output, null, 2)}
+        </pre>
+      )}
+    </li>
+  )
+}
+
+function EmptyState({ filter }: { filter: StatusFilter }) {
+  const messages: Record<StatusFilter, string> = {
+    active: "No routines running. Trigger one from /routines or run an issue with a bound routine.",
+    all: "No runs in the workspace yet.",
+    completed: "No completed runs yet.",
+    failed: "No failed runs — workspace is clean.",
+  }
+  return (
+    <div className="flex flex-col items-center justify-center gap-3 p-12 text-center">
+      <ScrollText className="h-8 w-8 text-muted-foreground/30" />
+      <div className="text-sm">{filter === "failed" ? "All green" : "Nothing here"}</div>
+      <p className="max-w-md text-xs text-muted-foreground">{messages[filter]}</p>
+    </div>
+  )
+}

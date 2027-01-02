@@ -1,0 +1,2 @@
+- **A Sheet you could only view can be edited as soon as you get access.** The open Sheet notices the change, or asks when you come back to the window. Before, it stayed view-only until you opened it again.
+- **An unconfirmed save is checked as soon as the connection is back.** Before, that could take up to a minute.

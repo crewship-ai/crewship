@@ -1,0 +1,1 @@
+- **A CLI download could overwrite a good file after a late disk write failure.** The CLI now reports a failed sync and discards the temporary file before replacing the destination.

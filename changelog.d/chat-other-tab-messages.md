@@ -1,0 +1,1 @@
+- **A message sent from one tab shows in the other.** With the same chat open in two tabs, only the tab that sent a message showed it until the other was reloaded. Now both show it, once. This includes messages that waited in the queue, and a message sent from one tab no longer counts as the same words still waiting in the other.

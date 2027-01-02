@@ -1,0 +1,1 @@
+- **An editor asks the server again when your access changes while it opens.** If your edit access changes while a document is opening, or while you read it on a phone, or the connection drops and comes back, the editor waits for the new answer.

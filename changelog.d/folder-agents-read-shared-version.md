@@ -1,0 +1,1 @@
+- **An agent let in by a folder reads the shared version of an artifact.** The folder's rule no longer opens unshared versions or the live canvas of a Design, also when the agent works for the artifact's owner. To let an agent work with a newer version, attach the artifact to the message or give the agent access to it.

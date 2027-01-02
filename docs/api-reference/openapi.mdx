@@ -1,0 +1,111 @@
+---
+title: "OpenAPI Spec"
+description: "Machine-readable route catalog served at GET /openapi.json for API discovery and tooling."
+icon: "file-code"
+stability: stable
+tag: Stable
+---
+
+## `GET /openapi.json`
+
+Returns a generated [OpenAPI 3.0](https://spec.openapis.org/oas/v3.0.3) document describing every registered **public** route — no authentication required, since it carries no data, only shape.
+
+```
+GET /openapi.json
+```
+
+This is a **route catalog**, not a hand-authored contract: paths, HTTP methods, and path parameters (`{id}`-style) are exact, generated straight from the route registrations in `internal/api` by `cmd/gen-openapi` — from every file in that package that registers a route, whatever it is called. Bodies are *derived* from the handlers, not authored: most operations now carry a named schema, and where the generator could not derive a shape it emits an unconstrained `object` rather than guessing. For prose, examples and the reasoning behind a field, use the per-resource pages in this section.
+
+`/api/v1/internal/*` routes are deliberately excluded — that surface is sidecar-only, `X-Internal-Token` authenticated (see [Internal IPC](/api-reference/internal)), and this endpoint itself carries no auth. Publishing a route map of the one part of the API kept non-public would be counterproductive.
+
+## Browse it from your instance
+
+The same document is rendered as browsable HTML by the instance itself:
+
+```
+GET /openapi        →  https://your-instance/openapi
+```
+
+The point is narrower than "nicer docs". The spec is the discovery surface an agent drives the API from, so a rendering is how a human checks what the agent is seeing — against **their** instance and **their** build, not against whatever this docs site last published.
+
+Three pages:
+
+- **`/openapi`** — every operation, grouped by tag, with a filter box. Operations that answer without credentials are marked `public`.
+- **`/openapi/op/{operationId}`** — one operation: which credentials it accepts, its parameters split by location (path, query, header) with `required` shown as *binding* or *not proven required*, and its request and response schemas with `$ref`s resolved and linked.
+- **`/openapi/schemas`** and **`/openapi/schema/{name}`** — the component schemas, each with the operations that name it. Schemas no operation reaches are flagged `unreferenced`.
+
+It is **self-contained**: no CDN, no remote font, no third-party JavaScript. The binary embeds the whole rendering, so it works on an offline or air-gapped install, and the server serves it under a `default-src 'none'; script-src 'self'; style-src 'self'` Content-Security-Policy — a remote asset added there by accident would not load.
+
+<Note>
+  Like `/openapi.json`, this surface is **unauthenticated**: it renders the same public route catalog and carries no data. If you would not want the route map of your instance readable, that was already true of the JSON.
+</Note>
+
+### Use an operation from the terminal
+
+The index searches summaries and descriptions as well as paths, tags, methods
+and operation IDs. Each operation page includes two offline commands for a
+matching version of [the Crewship CLI](/cli/api). The first prints the schema.
+The second previews the request with placeholders for required parameters.
+
+```bash
+crewship api schema get_api_v1_agents_agentId
+crewship api request get_api_v1_agents_agentId --dry-run --path agentId=VALUE
+```
+
+Replace `VALUE` and any example filenames. Check `requires_yes` and the
+operation's permissions before sending. The preview reads no input and contacts
+no server. The page itself never runs a command. For WebSocket upgrades and live
+streams, use the appropriate client for the connection.
+
+The generated descriptions cover the operation's purpose. The resource pages
+explain the meaning of individual fields and show workflow examples.
+
+## Query parameters
+
+Query parameters are **inferred from the handler body** — the generator resolves each registration to the concrete handler it runs and lists the names that handler reads off the request. A parameter it cannot attribute to a handler is left out rather than guessed in, so the list is a subset of what an operation accepts, never a superset.
+
+That subset has one blind spot worth knowing about: a handler that parses nothing itself and calls a shared helper to do it. `GET /api/v1/paymaster/spend/by-crew` reads its window through `parseWindow`, `GET /api/v1/journal` its whole filter grammar through `parseJournalQuery`. The scan reads one function body and stops, so those routes carry an explicit `// openapi:` annotation naming what the helper accepts. If an operation lists no query parameters at all, it may genuinely take none — or its annotation may still be missing.
+
+`required` is inferred the same way, and asymmetrically:
+
+- **`required: true`** means the handler was seen to answer `4xx` when the parameter is absent — for example `DELETE /api/v1/crews/{crewId}/files/delete?path=`, which answers `400 path parameter required`. Send it.
+- **`required: false`** means *not proven required*, not *proven optional*. Most parameters are genuinely optional; a few are required in ways the inference does not recognise (an obligation that depends on another parameter, or a value validated by a helper the generator will not follow into).
+
+Over-claiming would tell a client a request will fail when it will succeed, so the generator under-claims by design. Treat `required: true` as binding and `required: false` as unknown.
+
+A parameter can also be declared required by hand, with a `!` in the route's annotation (`// openapi: query metric:string!`). That is reserved for handlers whose check is delegated — `GET /api/v1/metrics/timeseries` rejects an absent `?metric` inside `parseTimeseriesParams`, `GET /api/v1/auth/pair/poll` an absent `?code` inside `normalizePairingCode`. Declared and inferred entries are held to the same standard: each is pinned by name in `cmd/gen-openapi`'s tests and each has a test showing the `4xx` when the parameter is omitted, so `required: true` means the same thing however it got there.
+
+## Supported HTTP methods
+
+A `GET` route also accepts `HEAD`. Other unsupported methods answer `405 Method Not Allowed` with an [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110#field.allow) `Allow` header naming the methods that do work:
+
+```
+$ curl -i -X DELETE https://your-instance/api/v1/inbox/count
+HTTP/1.1 405 Method Not Allowed
+Allow: GET, HEAD
+Content-Type: application/json
+
+{"error":"method_not_allowed"}
+```
+
+This used not to hold. Go's router matches method and path together, so an unlisted method on a literal path could fall through to a sibling parameterised route — `DELETE /api/v1/notifications/count` reached the delete-notification handler with `id="count"` and answered `401`/`404` instead of `405`. Twenty-nine paths behaved that way. (That particular pair of routes has since been removed — see [#1751](https://github.com/crewship-ai/crewship/issues/1751) — but the failure mode it illustrates is why the guards exist.) {/* docs-inventory: ignore */} Check the methods on the exact path and account for implicit `HEAD` support.
+
+<Note>
+  This used to say that bodies were a generic placeholder and that every operation documented only `200`. Neither is true any more: the document enumerates the error statuses each operation can answer (`400`, `401`, `403`, `404`, `409`, `429`, `500`, …) alongside its success status.
+
+  {/* These eight numbers are derived from internal/api/openapi.gen.json, not typed. TestOpenAPIReferenceQuotesTheCurrentSpec in scripts/docs-inventory re-derives them on every run and prints the replacement sentence when they drift — they had gone 52 operations stale before that test existed. */}
+
+  1113 of 1167 operations return a named 2xx schema, 0 fall back to an unconstrained `object`, and 54 have no success body at all. 510 operations carry a request body: 502 with a named JSON schema, 12 with a non-JSON media type, and 0 with a generic JSON fallback.
+
+  The spec is authoritative for **paths, methods and path parameters**; treat a derived body as a strong hint and this reference section as authoritative for meaning.
+</Note>
+
+<Note>
+  Before this endpoint existed, `GET /openapi.json` returned `200 text/html` — the embedded Next.js SPA answers every unmatched path with its index page. A status-code check alone can't tell that apart from a real spec; check the `Content-Type` is `application/json`.
+</Note>
+
+Regenerate after adding or renaming a route:
+
+```
+go generate ./internal/api/
+```

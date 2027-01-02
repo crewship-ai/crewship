@@ -1,0 +1,1 @@
+- **An approval that runs out is recorded without the reason it was asked for.** The journal entry names the kind of approval, and earlier entries are shown the same way. The reason stays in the approvals list, for the people who decide. So does the note written with a decision: the journal says who approved, denied or cancelled, not what they wrote.

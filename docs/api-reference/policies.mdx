@@ -1,0 +1,157 @@
+---
+title: "Policies"
+description: "Per-crew autonomy posture and behavior mode that gate every HITL-relevant decision the orchestrator makes."
+icon: "shield-half"
+stability: stable
+tag: Stable
+---
+
+Each crew carries an autonomy posture that gates every HITL-relevant decision
+the orchestrator makes -- memory writes, skill creation, behavior-monitor
+escalations, persona suggestions, ephemeral spawns. The dial is read by every
+subsystem via the shared policy resolver, so a `PUT` takes effect immediately
+(the resolver cache is invalidated on write). The CLI counterpart is
+[`crewship policy get/list/set`](/cli/policy).
+
+All endpoints require authentication and workspace context. Reads require
+workspace membership; setting a policy requires `MANAGER`, `ADMIN`, or
+`OWNER`. Workspace context is supplied as `workspace_id` query, path context,
+or `X-Workspace-ID` and is always checked for membership.
+
+| Field | Values | Meaning |
+|---|---|---|
+| `autonomy_level` | `strict` / `guided` / `trusted` / `full` | How much an agent can do without operator approval. `strict` queues everything; `full` auto-applies most decisions. |
+| `behavior_mode` | `warn` / `block` | What the behavior monitor does on a flagged action -- For a denied tool call, `warn` adds a non-blocking inbox item (at `full` only a record) and `block` a blocking one at `strict` and `guided` (at `trusted` only a record). Neither stops the agent. |
+
+**Validation rules:**
+
+- `full` + `block` is forbidden.
+- `reason` is required when setting `autonomy_level=full`.
+
+---
+
+## List Policies
+
+```
+GET /api/v1/policies?workspace_id={workspaceId}
+```
+
+Returns the policy for every (non-deleted) crew in the workspace, ordered by
+crew name. Used by `crewship policy list` to render the overview table.
+
+**Response:** `200 OK`
+
+```json
+[
+  {
+    "crew_id": "crew_abc",
+    "autonomy_level": "guided",
+    "behavior_mode": "warn",
+    "set_by_user_id": "user_123",
+    "set_at": "2026-05-26T14:22:10Z",
+    "reason": "Default for newly-onboarded crews"
+  }
+]
+```
+
+### Response Fields
+
+| Field | Type | Description |
+|---|---|---|
+| `crew_id` | string | Crew ID |
+| `autonomy_level` | string | `strict` / `guided` / `trusted` / `full` |
+| `behavior_mode` | string | `warn` / `block` |
+| `set_by_user_id` | string? | User who last set the policy |
+| `set_at` | string? | ISO 8601 timestamp of the last change |
+| `reason` | string? | Audit reason recorded with the last change |
+
+**Request:** no body. **Statuses:** `200 OK`; `400 Bad Request` when workspace
+context is missing; `401 Unauthorized` without authentication; `403 Forbidden`
+when the caller is not a workspace member; `500 Internal Server Error` for a
+database failure. The response is always a JSON array, including when empty.
+
+---
+
+## Get Crew Policy
+
+```
+GET /api/v1/crews/{crewId}/policy?workspace_id={workspaceId}
+```
+
+Returns the current policy for one crew. Defaults (`guided` / `warn`) are
+baked into the database, so this is always a single read.
+
+| Path Parameter | Description |
+|---|---|
+| `crewId` | Crew ID |
+
+**Response:** `200 OK`
+
+```json
+{
+  "crew_id": "crew_abc",
+  "autonomy_level": "guided",
+  "behavior_mode": "warn",
+  "set_by_user_id": "user_123",
+  "set_at": "2026-05-26T14:22:10Z",
+  "reason": "Default for newly-onboarded crews"
+}
+```
+
+`set_by_user_id` / `set_at` / `reason` are omitted on crews whose policy still
+matches the seed defaults (no operator has ever flipped it).
+
+| Status | Condition |
+|---|---|
+| `400` | Missing crew ID |
+| `404` | Crew not found in this workspace |
+
+**Request:** no body. In addition to the statuses above, the route returns
+`400` when workspace context or the crew path value is missing, `401` without
+authentication, `403` for a non-member, and `500` for a lookup or resolver
+failure.
+
+---
+
+## Set Crew Policy
+
+```
+PUT /api/v1/crews/{crewId}/policy?workspace_id={workspaceId}
+Content-Type: application/json
+```
+
+Changes the policy. Send one of the two values to change it alone: the other keeps
+what is stored, read and written in one transaction. The validation rules apply to
+the resulting pair. Records the audit triple (`set_by_user_id`, `set_at`,
+`reason`) atomically with the value change and invalidates the resolver cache
+so the next decision sees the new state.
+
+**Request Body:**
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `autonomy_level` | string | One of the two | One of `strict`, `guided`, `trusted`, `full`. Other values, also an empty one, return `400`. Left out or `null` keeps the stored level. |
+| `behavior_mode` | string | One of the two | `warn` or `block`. Left out or `null` keeps the stored mode. A body with neither value returns `400`. |
+| `reason` | string | Conditional | Required (non-empty after trim) when the resulting `autonomy_level` is `full`; optional otherwise. Persisted on the audit triple. |
+
+```json
+{
+  "autonomy_level": "trusted",
+  "behavior_mode": "block",
+  "reason": "Crew has cleared 30 days of approvals without an override"
+}
+```
+
+**Response:** `200 OK` -- the same shape as `GET`, reflecting the new state and the freshly-recorded audit triple.
+
+| Status | Condition |
+|---|---|
+| `400` | Invalid JSON, neither value sent, invalid enum value, the forbidden `full` + `block` combination, or missing `reason` when `autonomy_level=full` |
+| `404` | Crew not found in this workspace |
+
+The route-level role check returns `403` before the handler for a workspace
+member below `MANAGER`; `400` means missing workspace context, `401` means no
+authenticated user, and `500` means the update failed. The success response is
+the policy object above, including the newly recorded audit fields.
+
+**Journal event:** `policy.changed` (workspace audit feed)

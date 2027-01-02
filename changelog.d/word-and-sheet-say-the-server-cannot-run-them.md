@@ -1,0 +1,1 @@
+- **Word and Sheet say plainly when the server's operating system cannot run them.** The administration spoke of a missing "suspend-aware clock for edit locks", and an open document said only that editing was not available right now. Both now say that Word and Sheet do not run on this server's operating system yet and that the document is kept.

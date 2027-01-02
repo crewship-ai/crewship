@@ -1,0 +1,1 @@
+- **Drawings are shown as PDF without a compile cache too.** On a server where the engine compile cache is off or cannot be written, the PDF of an attached DXF drawing was never made. It is made there now, only more slowly.

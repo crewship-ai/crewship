@@ -1,0 +1,107 @@
+---
+title: "Saved View"
+description: "Manage saved views — query bookmarks across issues / runs / activity."
+icon: "bookmark"
+stability: stable
+tag: Stable
+---
+
+# Saved View
+
+Manage saved views — named, server-stored query bookmarks. A saved view captures the filters and sort you set in the web UI (across issues / runs / activity), persisted and addressable from the CLI.
+
+```bash
+crewship saved-view <subcommand> [flags]
+```
+
+**Aliases:** `saved-views`, `view`.
+
+<Note>
+  Defined in `cmd/crewship/cmd_admin_extras.go`.
+</Note>
+
+## Subcommands
+
+| Command | Description |
+|---|---|
+| `list` | List saved views. |
+| `create` | Persist a new query bookmark. |
+| `update <view-id>` | Patch a view (owner-only; only set flags are sent). |
+| `delete <view-id>` | Remove a view. |
+
+---
+
+## `crewship saved-view list`
+
+`GET /api/v1/saved-views`. JSON-shaped output by default.
+
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--filter <expr>` | string | (unset) | jq filter applied before output. |
+
+```bash
+crewship saved-view list
+crewship saved-view list --filter '.[] | {id, name, owner}'
+crewship view list                              # alias
+```
+
+---
+
+## `crewship saved-view create`
+
+Use `--filter '.id'` to print only the new ID through `jq` after creation.
+
+`POST /api/v1/saved-views`. Persists a query bookmark for the current user. `--filters` is the filter JSON the web UI stores; `--sort` is optional sort JSON. Both are validated as JSON client-side before the request is sent.
+
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--name <name>` | string | (required) | View name. |
+| `--filters <json>` | string | (required) | Filter JSON. |
+| `--sort <json>` | string | (unset) | Sort JSON. |
+| `--view-type <t>` | string | `list` | View type (server default `list`). |
+| `--shared` | bool | `false` | Share the view with the whole workspace. |
+
+```bash
+crewship saved-view create --name "My open issues" --filters '{"status":"open","assignee":"me"}'
+crewship saved-view create --name "Team backlog" --filters '{"status":"backlog"}' --shared
+```
+
+The web surfaces tell their views apart by a `surface` key **inside** `filters_json`, not by `--view-type` (that column is constrained to `board` or `list`). A view for the [Crew Journal](/guides/crew-journal#saved-views) wraps the journal's URL parameters:
+
+```bash
+crewship saved-view create --name "Failed CRON runs" --shared \
+  --filters '{"surface":"journal","params":{"tab":"runs","run_status":"FAILED","run_trigger":"CRON","run_window":"7d"}}'
+```
+
+A view without `surface` belongs to the issue tracker, whose filter keys are the flat shape in the first example.
+
+---
+
+## `crewship saved-view update <view-id>`
+
+`PATCH /api/v1/saved-views/{id}`. Only supplied fields change. Set `--view-type` to `board` or `list`. Use `--shared` to share or `--shared=false` to stop sharing. A `--filter` expression runs `jq` on the response and leaves stored filters unchanged. Accepts the same fields as `create` plus `--default` to mark the view as the default. `--filters`/`--sort` are JSON-validated client-side.
+
+<Note>
+  Owner-only — the server returns `403` for non-owners.
+</Note>
+
+```bash
+crewship saved-view update sv_abc123 --name "Renamed view"
+crewship saved-view update sv_abc123 --default
+```
+
+---
+
+## `crewship saved-view delete <view-id>`
+
+`DELETE /api/v1/saved-views/{id}`. Prints `[deleted view <id>]` on success.
+
+```bash
+crewship saved-view delete sv_abc123
+crewship saved-views delete sv_abc123           # alias
+```
+
+## See also
+
+- [`crewship issue`](/cli/issue) — most saved views target the issue tracker.
+- [`crewship activity`](/cli/activity) — adjacent feed surface.

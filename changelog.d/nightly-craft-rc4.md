@@ -1,0 +1,1 @@
+- **Nightly builds that moved to GridCraft 0.20.0 used the signed packages from rc.4.** This fixed a mismatch with the rc.3 packages.

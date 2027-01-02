@@ -1,0 +1,1 @@
+- **The card for a missing crew environment keeps up with rebuilds.** It offers the rebuild again when one failed before the page saw it or never appeared, and when the environment goes missing a second time. When a later build fails while the crew still has its environment, it only asks to send the message again.
