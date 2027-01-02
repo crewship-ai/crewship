@@ -188,6 +188,12 @@ type treeMember struct {
 // confirmation, unless its environment carries the mark of another run (see
 // runMarkOf): that run's daemon has the same shape. One that says nothing leaves
 // the stop unconfirmed rather than risk a survivor.
+//
+// One with the mark of the stopped run is a member of its tree like any other,
+// with all that descends from it: also a server that was meant to outlive the
+// turn. The stop of a run on the older transport does the same (runTreeProbe in
+// internal/orchestrator), when a person asked for it. This helper does not know
+// who asked, so a time limit and a cancelled routine end such a process too.
 func stopExactTree(pid int, start uint64, diagnostics io.Writer) (confirmed bool, err error) {
 	if pid < 2 || start == 0 {
 		return false, errors.New("invalid process identity")
@@ -253,7 +259,7 @@ func stopExactTree(pid int, start uint64, diagnostics io.Writer) (confirmed bool
 		if scanErr != nil {
 			return unconfirmed("process scan failed: %v", scanErr)
 		}
-		tree := treeOf(pid, procs)
+		tree := withDetached(treeOf(pid, procs), procs, adopters, start, ownHome)
 		settled := true
 		for _, member := range tree {
 			held, ok := members[member.pid]
@@ -463,6 +469,43 @@ func ofAnotherRun(p processStat, stoppedHome, stoppedRun string) bool {
 	}
 	home, _, environment := runMarkOf(p.pid, p.start)
 	return home != "" && home != stoppedHome && !strings.Contains(environment, stoppedRun)
+}
+
+// withDetached adds to the tree of the stopped run what detached from it, with
+// all that descends from it. Only the exact HOME of the run tells it. The shared
+// terminal server keeps the environment of the run that started it and serves the
+// others too, so it is never ended.
+func withDetached(tree, procs []processStat, adopters map[int]bool, leaderStart uint64, home string) []processStat {
+	if home == "" {
+		return tree
+	}
+	in := make(map[int]bool, len(tree))
+	for _, p := range tree {
+		in[p.pid] = true
+	}
+	byPID := make(map[int]processStat, len(procs))
+	for _, p := range procs {
+		byPID[p.pid] = p
+	}
+	for _, p := range procs {
+		if in[p.pid] || processDead(p) || !mayBeOrphanOfTree(p, byPID, adopters, leaderStart) {
+			continue
+		}
+		name, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", p.pid))
+		if err != nil || strings.TrimSpace(string(name)) == "tmux: server" {
+			continue
+		}
+		if mark, _, _ := runMarkOf(p.pid, p.start); mark != home {
+			continue
+		}
+		for _, member := range append([]processStat{p}, treeOf(p.pid, procs)...) {
+			if !in[member.pid] {
+				in[member.pid] = true
+				tree = append(tree, member)
+			}
+		}
+	}
+	return tree
 }
 
 // singleThreaded reports whether pid has at most one task left (a zombie main

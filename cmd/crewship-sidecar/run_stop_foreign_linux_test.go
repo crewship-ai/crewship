@@ -81,13 +81,13 @@ func TestTreeStopBesideADetachedProcessOfAnotherRun(t *testing.T) {
 	}{
 		{"the other agent works", []string{own}, []string{other}, false, false, true},
 		{"the other agent has ended", []string{own}, []string{other}, true, false, true},
-		{"the stopped agent left one too", []string{own}, []string{other}, true, true, false},
-		{"and the other agent works", []string{own}, []string{other}, false, true, false},
+		{"the stopped agent left one too", []string{own}, []string{other}, true, true, true},
+		{"and the other agent works", []string{own}, []string{other}, false, true, true},
 		{"a HOME outside the runs", []string{own}, []string{"HOME=bob/run_b2"}, true, false, false},
 		{"a HOME that only begins like one", []string{own}, []string{"HOME=/crew/runs/bob/run_b2/../../eva"}, true, false, false},
 		{"a HOME that only ends like one", []string{own}, []string{"HOME=/workspace/crew/runs/bob/run_b2"}, true, false, false},
 		{"another run of the same agent", []string{own}, []string{"HOME=/crew/runs/eva/run_a2"}, true, false, true},
-		{"it is of the stopped agent", []string{own}, []string{own}, true, false, false},
+		{"it is of the stopped agent", []string{own}, []string{own}, true, false, true},
 		{"of the stopped agent, with a folder of its own", []string{own}, []string{own + "/app"}, true, false, false},
 		{"it says nothing", []string{own}, []string{"A=1"}, true, false, false},
 		{"it has a HOME of its own", []string{own}, []string{"HOME=/workspace/db"}, true, false, false},
@@ -131,8 +131,8 @@ func TestTreeStopBesideADetachedProcessOfAnotherRun(t *testing.T) {
 			if err != nil || confirmed != tc.confirmed {
 				t.Fatalf("confirmed=%v %v: %s", confirmed, err, diagnostics.String())
 			}
-			if pidfdExited(fd) {
-				t.Fatal("the stop ended a process that is not the run's")
+			if ended := pidfdExited(fd); ended != (tc.left[0] == own && len(tc.left) == 1) {
+				t.Fatalf("the detached process ended: %v", ended)
 			}
 		})
 	}
