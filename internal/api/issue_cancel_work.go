@@ -73,16 +73,18 @@ func stopDeletedIssueWorkTx(ctx context.Context, tx *sql.Tx, missionID, now stri
 // assignmentStopped reports whether an assignment may no longer start. Its own
 // stop is the usual answer. The issue is asked too, for work that no stop
 // reached: it waited when the issue was cancelled, or a run that is being
-// stopped with its issue handed it over. Work a person asks for on an issue
+// stopped with its issue handed it over, unless that work belongs to another
+// issue, which nobody cancelled. Work a person asks for on an issue
 // that is already cancelled is newer than the cancellation and may run.
 func assignmentStopped(ctx context.Context, db *sql.DB, assignmentID string) (bool, error) {
 	var stopped bool
 	err := db.QueryRowContext(ctx, `
 		SELECT a.cancel_requested_at IS NOT NULL
 			OR EXISTS(SELECT 1 FROM assignments p WHERE p.id = a.parent_assignment_id AND p.workspace_id = a.workspace_id
-				AND p.cancel_requested_at IS NOT NULL AND p.cancel_reason = ?)
+				AND p.cancel_requested_at IS NOT NULL AND p.cancel_reason = ?
+				AND (a.mission_id IS NULL OR p.mission_id IS NULL OR a.mission_id IN (p.mission_id, p.chat_id, p.group_id)))
 			OR EXISTS(SELECT 1 FROM missions m WHERE m.id IN (a.mission_id, a.chat_id, a.group_id) AND m.workspace_id = a.workspace_id
-				AND m.status IN ('CANCELLED', 'DUPLICATE') AND julianday(a.created_at) < julianday(COALESCE(m.completed_at, m.updated_at)))
+				AND m.status IN ('CANCELLED', 'DUPLICATE') AND julianday(a.created_at) < julianday(m.completed_at))
 		FROM assignments a WHERE a.id = ?`, issueStopReason, assignmentID).Scan(&stopped)
 	return stopped, err
 }

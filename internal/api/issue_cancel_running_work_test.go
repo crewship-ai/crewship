@@ -191,6 +191,8 @@ func endedStatus(status string) bool { return status == "CANCELLED" || status ==
 func TestIssue_OtherChangesLeaveItsWorkAlone(t *testing.T) {
 	for _, body := range []string{`{"priority":"high"}`, `{"status":"REVIEW"}`} {
 		f := newIssueAtWork(t, true)
+		// An open task would keep the issue from going to review.
+		execOrFatal(t, f.h.db, `UPDATE mission_tasks SET status='COMPLETED' WHERE id='t-next'`)
 		if rr := f.call(t, f.h.Update, http.MethodPatch, body); rr.Code != http.StatusOK {
 			t.Fatalf("%s = %d %s", body, rr.Code, rr.Body)
 		}
@@ -206,6 +208,7 @@ func TestIssue_OtherChangesLeaveItsWorkAlone(t *testing.T) {
 // what it did. Everybody else on the issue stops.
 func TestAgentCancelsIssue_StopsTheOthers(t *testing.T) {
 	f := newIssueAtWork(t, true)
+	f.recordStart(t, f.runID, f.agent)
 	rr := f.agentSets(t, "CANCELLED", f.agent, f.runID)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("cancel = %d %s", rr.Code, rr.Body)
@@ -219,10 +222,33 @@ func TestAgentCancelsIssue_StopsTheOthers(t *testing.T) {
 // An agent that names somebody else's run does not save that run.
 func TestAgentCancelsIssue_CannotSpareAnotherAgent(t *testing.T) {
 	f := newIssueAtWork(t, true)
-	if rr := f.agentSets(t, "CANCELLED", f.lead, f.runID); rr.Code != http.StatusOK {
-		t.Fatalf("cancel = %d %s", rr.Code, rr.Body)
+	f.recordStart(t, f.runID, f.agent)
+	if rr := f.agentSets(t, "CANCELLED", f.lead, f.runID); rr.Code != http.StatusForbidden {
+		t.Fatalf("cancel in the name of another run = %d %s, want 403", rr.Code, rr.Body)
+	}
+	if status := f.text(t, `SELECT status FROM missions WHERE id=?`, f.id); status != "IN_PROGRESS" {
+		t.Errorf("a refused call left the issue %s", status)
+	}
+	// Should that check ever let it through, the stop itself does not spare it.
+	tx, err := f.h.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if _, err = stopIssueWorkTx(t.Context(), tx, f.id, issueWorkCaller{agentID: f.lead, runID: f.runID}, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
 	}
 	f.expectStopped(t, "a-running", "a-queued")
+}
+
+// recordStart writes the start of a run as the host does; without it the
+// server does not accept the run's id.
+func (f issueAtWork) recordStart(t *testing.T, run, agent string) {
+	t.Helper()
+	execOrFatal(t, f.h.db, `INSERT INTO journal_entries(id,workspace_id,agent_id,trace_id,entry_type,actor_type,summary,payload) VALUES('start-'||?,?,?,?,'run.started','orchestrator','started','{"trigger_type":"ASSIGNMENT","host_admitted":true}')`, run, f.ws, agent, run)
 }
 
 // The mission route knows no duplicates, so it needs no time for them.
@@ -248,6 +274,10 @@ func TestIssue_DeleteStopsItsWork(t *testing.T) {
 			}
 			if left := f.text(t, `SELECT COUNT(*) FROM missions WHERE id=?`, f.id); left != "0" {
 				t.Fatal("the issue is still there")
+			}
+			// The mention was still waiting to be delivered.
+			if left := f.text(t, `SELECT COUNT(*) FROM mission_comment_mentions WHERE id='m-call'`); left != "0" {
+				t.Error("the waiting mention is still there")
 			}
 			f.expectStopped(t, "a-running", "a-queued")
 		})
@@ -309,6 +339,15 @@ func TestAssignmentStart_RefusesWorkOfACancelledIssue(t *testing.T) {
 			execOrFatal(t, db, `UPDATE assignments SET cancel_requested_at=datetime('now'), cancel_reason='stopped by a person' WHERE id='parent'`)
 			execOrFatal(t, db, parent)
 		}, false},
+		"handed over for the same issue": {func(t *testing.T, db *sql.DB) {
+			execOrFatal(t, db, `UPDATE assignments SET mission_id=(SELECT mission_id FROM assignments WHERE id='next'), cancel_requested_at=datetime('now'), cancel_reason='issue stopped' WHERE id='parent'`)
+			execOrFatal(t, db, parent)
+		}, true},
+		"handed over for another issue": {func(t *testing.T, db *sql.DB) {
+			execOrFatal(t, db, `INSERT INTO missions(id,workspace_id,crew_id,lead_agent_id,trace_id,title,status,mission_type,identifier,completed_at) SELECT 'cancelled-issue',workspace_id,crew_id,lead_agent_id,'trace-cancelled','Cancelled','CANCELLED','issue','ENG-9',datetime('now') FROM missions WHERE identifier='ENG-1'`)
+			execOrFatal(t, db, `UPDATE assignments SET mission_id='cancelled-issue', cancel_requested_at=datetime('now'), cancel_reason='issue stopped' WHERE id='parent'`)
+			execOrFatal(t, db, parent)
+		}, false},
 		"issue in progress": {func(*testing.T, *sql.DB) {}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -354,7 +393,7 @@ func TestIssue_CancelEndsOnlyItsWaitingRoutine(t *testing.T) {
 			"x-"+status, f.id, map[string]string{"waiting": "accepted", "running": "working"}[status], f.lead, status)
 		execOrFatal(t, f.h.db, `INSERT INTO pipeline_waitpoints(token,workspace_id,pipeline_run_id,step_id,kind,timeout_at) VALUES(?,?,?,'ask','approval',datetime('now','+1 day'))`, "w-"+status, f.ws, status)
 	}
-	if rr := f.agentSets(t, "CANCELLED", f.lead, "running"); rr.Code != http.StatusOK {
+	if rr := f.agentSets(t, "CANCELLED", f.lead, ""); rr.Code != http.StatusOK {
 		t.Fatalf("cancel = %d %s", rr.Code, rr.Body)
 	}
 	for run, want := range map[string]string{"waiting": "cancelled cancelled", "running": "running pending"} {
