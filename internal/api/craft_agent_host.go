@@ -76,7 +76,10 @@ func (m *craftNativeAgentManager) bindCraftAgentGeneric(ctx context.Context, e *
 	if !ok {
 		return nil, none, nil, craftagent.Refuse(craftagent.ReasonFeatureOff, nil)
 	}
-	if m.toolAuthority(ctx, e) != nil || !m.human.apps.agentsAllow(ctx, app, craftapps.OpAlways) {
+	if err := m.toolAuthority(ctx, e); err != nil {
+		return nil, none, nil, m.craftBindingRefusal(ctx, a, e.grant.Scope.ArtifactID, err)
+	}
+	if !m.human.apps.agentsAllow(ctx, app, craftapps.OpAlways) {
 		return nil, none, nil, craftagent.Refuse(craftagent.ReasonNotBound, nil)
 	}
 	qualified, ok := m.documents.resolveDocument(app, e.grant.Proof.pin)

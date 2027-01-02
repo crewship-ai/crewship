@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"time"
 
@@ -108,6 +109,9 @@ type craftNativeAgentGrant struct {
 	Epochs      [6]string
 	Boot        string
 	Deadline    time.Duration
+	// Task marks a task started from the document itself, not a chat run: it
+	// lasts as long as its person's session instead of one access token.
+	Task        bool
 	Instruction string
 	// Mode and ModeExplicit come from craftNativeAgentMode at admission.
 	Mode         string
@@ -180,47 +184,58 @@ func newCraftNativeAgentManager(h *craftNativeHTTP, d *craftNativeDocumentsHTTP,
 	return m
 }
 
+// craftNativeAgentNoEnd is the deadline of a task without one.
+const craftNativeAgentNoEnd = time.Duration(math.MaxInt64)
+
 // This is deliberately a separate trusted path. craftNativeHuman and bound()
 // remain human-only; an agent never receives or borrows a human admission.
 type craftNativeAgentContextKey struct{}
 
 func (m *craftNativeAgentManager) checkGrant(ctx context.Context, tx *sql.Tx, e *craftNativeAgentEntry) error {
 	if m == nil || !m.enabled || m.ctx.Err() != nil || m.human == nil || tx == nil || e == nil || e.seal != m.seal {
-		return errCraftNativeAgentDenied
+		return chatRunDenied(20)
 	}
 	m.mu.Lock()
 	live := m.entries[e.workID] == e && !e.closed
+	run := e.attempt.runID
 	m.mu.Unlock()
 	if !live {
-		return errCraftNativeAgentDenied
+		return chatRunDenied(21)
+	}
+	if e.grant.Task && run != "" {
+		ctx = withArtifactRunSignIn(ctx, &artifactRunAuthority{RunID: run, HumanUserID: e.grant.Source.UserID})
 	}
 	return m.checkOriginalGrant(ctx, tx, e.grant)
 }
 
 func (m *craftNativeAgentManager) checkOriginalGrant(ctx context.Context, tx *sql.Tx, g craftNativeAgentGrant) error {
 	if m == nil || m.human == nil || m.human.clock == nil || tx == nil {
-		return errCraftNativeAgentDenied
+		return chatRunDenied(30)
 	}
 	boot, now, err := m.human.clock.Now()
 	if err != nil || boot != g.Boot || now < 0 || now >= g.Deadline || g.Source != g.Original.OriginalCredential() {
-		return errCraftNativeAgentDenied
+		return chatRunDenied(31)
 	}
 	current, err := chataudience.RevalidateOriginalUserQuery(ctx, tx, &g.Original)
 	if err != nil || current == nil || *current != g.Original {
-		return errCraftNativeAgentDenied
+		return chatRunDenied(32)
 	}
 	// The workspace's own authority revision is deliberately not compared: it
 	// moves with every page anybody creates. The rights are derived again here,
 	// and g.Epochs below keeps a right that was taken away and given back from
 	// reviving this grant, as for a person's session.
-	proof, err := m.human.pageAuthority(ctx, tx, g.Source, g.Scope, true)
+	signIn := ctx
+	if g.Task {
+		signIn = withSessionSignIn(ctx, g.Source)
+	}
+	proof, err := m.human.pageAuthority(signIn, tx, g.Source, g.Scope, true)
 	if err != nil || proof.application != g.Application || (g.Application == "wordcraft" && proof.pin != g.Proof.pin) || proof.memberID != g.Proof.memberID || proof.memberRevision != g.Proof.memberRevision {
-		return errCraftNativeAgentDenied
+		return chatRunDenied(33)
 	}
 	// R71 §0.14/1 (#5235), rechecked on every agent write: ownership moving
 	// away, or the owner's agent grant ending, stops a running task.
 	if !m.human.pages.humanAgentMayWrite(context.WithValue(ctx, pageAuthReaderKey{}, tx), g.Scope.WorkspaceID, g.Scope.ArtifactID, g.Source.UserID, g.AgentID) {
-		return errCraftNativeAgentDenied
+		return chatRunDenied(34)
 	}
 	var instruction string
 	err = tx.QueryRowContext(ctx, `SELECT m.content FROM conversation_messages m
@@ -229,7 +244,7 @@ func (m *craftNativeAgentManager) checkOriginalGrant(ctx context.Context, tx *sq
  WHERE m.id=? AND m.session_id=? AND m.agent_id=? AND m.author_user_id=? AND m.role='user'
  AND length(CAST(m.content AS BLOB))<=?`, g.Scope.WorkspaceID, g.CrewID, g.MessageID, g.Original.ChatID, g.AgentID, g.Source.UserID, mooring.MaxRPCFrame).Scan(&instruction)
 	if err != nil || instruction != g.Instruction {
-		return errCraftNativeAgentDenied
+		return chatRunDenied(35)
 	}
 	// Rechecked on every agent write: excluding the crew or disabling the
 	// policy stops a task already running (#4681).
@@ -238,11 +253,11 @@ func (m *craftNativeAgentManager) checkOriginalGrant(ctx context.Context, tx *sq
 		policyAllows = m.human.pages.artifactChatSheetPolicyAllows
 	}
 	if !policyAllows(context.WithValue(ctx, pageAuthReaderKey{}, tx), g.Scope.WorkspaceID, g.CrewID) {
-		return errCraftNativeAgentDenied
+		return chatRunDenied(36)
 	}
 	epochs, err := craftNativeAgentEpochs(ctx, tx, g, false)
 	if err != nil || epochs != g.Epochs {
-		return errCraftNativeAgentDenied
+		return chatRunDenied(37)
 	}
 	return nil
 }

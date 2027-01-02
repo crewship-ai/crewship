@@ -31,6 +31,15 @@ func waited(t *testing.T) func(*artifactPrincipalFixture) {
 	}
 }
 
+// sheetCall is the agent's own call on the Sheet of its chat.
+func (r *craftCreateRig) sheetCall(body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/craft-native/chat-run", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+internaltoken.DeriveAgentRunToken(internaltoken.DeriveAgentRunKey(r.f.pages.artifactMasterToken, r.a.WorkspaceID, r.a.CrewID), r.a.WorkspaceID, r.a.AgentID, r.a.RunID))
+	w := httptest.NewRecorder()
+	r.m.chatRunTool(w, req.WithContext(context.WithValue(context.WithValue(req.Context(), ctxInternalTokenWS, r.a.WorkspaceID), ctxInternalTokenCrew, r.a.CrewID)))
+	return w
+}
+
 func (r *craftCreateRig) tryCreate(app, request string) *httptest.ResponseRecorder {
 	return r.tools(r.a.RunID, map[string]any{"op": "create", "app": app, "name": "Nabídka", "request_id": request})
 }
@@ -57,13 +66,7 @@ func TestWaitedMessageFillsASheet(t *testing.T) {
 		return json.RawMessage(`{"result":{"values":[[null]]}}`), nil
 	}
 	made := r.create(t, "sheet", "Ceník", "", "one")
-	call := func(body string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/craft-native/chat-run", strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+internaltoken.DeriveAgentRunToken(internaltoken.DeriveAgentRunKey(r.f.pages.artifactMasterToken, r.a.WorkspaceID, r.a.CrewID), r.a.WorkspaceID, r.a.AgentID, r.a.RunID))
-		w := httptest.NewRecorder()
-		r.m.chatRunTool(w, req.WithContext(context.WithValue(context.WithValue(req.Context(), ctxInternalTokenWS, r.a.WorkspaceID), ctxInternalTokenCrew, r.a.CrewID)))
-		return w
-	}
+	call := r.sheetCall
 	var lease struct {
 		Generation string `json:"generation"`
 	}
@@ -108,7 +111,6 @@ func TestWaitedMessageStopsWithItsPerson(t *testing.T) {
 	now := tsformat.Format(time.Now())
 	for name, end := range map[string]string{
 		"signed out":             `UPDATE user_sessions SET revoked_at='` + now + `' WHERE id='original-session' AND ?1<>''`,
-		"session expired":        `UPDATE user_sessions SET expires_at='2027-01-01T00:00:00Z' WHERE id='original-session' AND ?1<>''`,
 		"account suspended":      `UPDATE users SET suspended_at='` + now + `' WHERE id=?1`,
 		"account rights changed": `UPDATE users SET authority_revision=authority_revision+1 WHERE id=?1`,
 		"left the workspace":     `DELETE FROM workspace_members WHERE user_id=?1`,

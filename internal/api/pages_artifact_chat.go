@@ -39,7 +39,7 @@ func artifactProjectFeedbackIdentity(ctx context.Context, tx *sql.Tx, workspace 
 // environment, so its person's session counts there and not the access token it
 // was sent with. Only the host calls those two, with the receipt it recorded.
 func withWaitedMessageSignIn(ctx context.Context, receipt *chataudience.Receipt) context.Context {
-	return withSessionSignIn(ctx, receipt.OriginalCredential(), time.Now().Add(time.Hour))
+	return withSessionSignIn(ctx, receipt.OriginalCredential())
 }
 
 // The host calls this only after persisting the original human message and

@@ -24,7 +24,7 @@ import (
 // the run that asked has usually ended by then. An agent still running may
 // repeat the call with confirmation_id and gets the same answer.
 const (
-	craftAgentConfirmTTL       = 10 * time.Minute
+	craftAgentConfirmTTL       = 24 * time.Hour
 	craftAgentConfirmRetention = 24 * time.Hour
 )
 

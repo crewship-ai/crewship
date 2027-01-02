@@ -71,7 +71,11 @@ func (m *craftNativeAgentManager) checkAssignment(ctx context.Context, tx *sql.T
 	if err != nil || workspace != i.WorkspaceID || agent != i.AgentID || crew != i.CrewID || human != i.AuthorizedByUserID || chat != i.SessionID || source != string(i.Source) || message != i.SourceRef || domain != i.DomainKind || page != i.DomainID || scope != i.AuthorizedScope || target != i.TargetRevision || digest != e.inputSHA256 || input != i.InputJSON || hex.EncodeToString(hash[:]) != digest || state != "starting" || class != "chat" || generation != a.Generation || attempt != int64(a.Attempt) || terminal.Valid || ended.Valid || cancel.Valid {
 		return errCraftNativeAgentDenied
 	}
-	for _, s := range []string{lease, deadline.String} {
+	ends := []string{lease}
+	if deadline.Valid { // a task without an end has none
+		ends = append(ends, deadline.String)
+	}
+	for _, s := range ends {
 		expiry, err := time.Parse(time.RFC3339Nano, s)
 		if err != nil || !time.Now().Before(expiry) {
 			return errCraftNativeAgentDenied
