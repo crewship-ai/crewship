@@ -233,8 +233,9 @@ export function CrewsLayout({
         // The open page's save guard: switching a section from the panel asks
         // before dropping unsaved edits, like the page's own tabs (KIT-04).
         onTabChange={(t) => (saveGuardRef.current ?? ((go: () => void) => go()))(() => setTab(tabParam(t)))}
-        // ‹ leaves the page too: the same Stay / Discard / Save question first.
-        onBack={() => (saveGuardRef.current ?? ((go: () => void) => go()))(() => {
+        // ‹ leaves the page too, and the dock with it: whoever holds unsaved
+        // work, a form or an open file, asks first.
+        onBack={() => guardNavigation(() => {
           // From an agent up to its crew; from a crew up to the list.
           if (selectedAgentSlug) {
             const crewSlug = selectedAgent?.crew_id ? crews.find((c) => c.id === selectedAgent.crew_id)?.slug ?? null : null

@@ -141,11 +141,17 @@ export function BottomPanel({
 
   useEffect(() => { onOpenChange?.(open) }, [open, onOpenChange])
 
+  // Another tab and collapsing both take the Files editor away.
+  const leaveFiles = (go: () => void) => leaveFileEdits(fileDirty && open && tab === "files", () => { setFileDirty(false); go() })
+  const showTab = (next: BottomTab) => {
+    if (next === tab && open) return
+    leaveFiles(() => { setTab(next); setOpen(true) })
+  }
+
   // "Terminal" in the top bar: open on that tab; a new `at` opens it again.
   useEffect(() => {
     if (!request || !tabIds.includes(request.tab)) return
-    setTab(request.tab)
-    setOpen(true)
+    showTab(request.tab)
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the request
   }, [request?.at])
 
@@ -193,13 +199,6 @@ export function BottomPanel({
     setDragging(true)
     document.body.style.userSelect = "none"
     document.body.style.cursor = "ns-resize"
-  }
-
-  // Another tab and collapsing both take the Files editor away.
-  const leaveFiles = (go: () => void) => leaveFileEdits(fileDirty && open && tab === "files", () => { setFileDirty(false); go() })
-  const handleTab = (next: BottomTab) => {
-    if (next === tab && open) return
-    leaveFiles(() => { setTab(next); setOpen(true) })
   }
 
   return (
@@ -275,7 +274,7 @@ export function BottomPanel({
               type="button"
               role="tab"
               aria-selected={active}
-              onClick={() => handleTab(id)}
+              onClick={() => showTab(id)}
               className={cn(
                 "px-2.5 py-1 rounded flex items-center gap-1.5 transition-colors whitespace-nowrap",
                 active && "bg-foreground/[0.06] text-foreground",
