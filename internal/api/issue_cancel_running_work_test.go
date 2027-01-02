@@ -29,13 +29,15 @@ func newIssueAtWork(t *testing.T, owned bool) issueAtWork {
 	f := issueAtWork{h: h, user: user, ws: ws, crew: crew, agent: worker, lead: lead}
 	f.id = seedIssue(t, h.db, ws, crew, lead, "ENG-1", "IN_PROGRESS")
 	f.neighbour = seedIssue(t, h.db, ws, crew, lead, "ENG-2", "IN_PROGRESS")
+	// An agent runs one thing at a time, so the neighbour has its own.
+	other := seedAgentRow(t, h.db, "a-other", ws, crew, "Other", "other", "AGENT")
 	now := time.Now().UTC().Format(time.RFC3339)
 	for _, issue := range []string{f.id, f.neighbour} {
 		execOrFatal(t, h.db, `INSERT INTO chats (id,agent_id,workspace_id,title,mode,status,started_at,created_at,updated_at)
 			VALUES (?,?,?,'Mission','MISSION','ACTIVE',?,?,?)`, issue, lead, ws, now, now, now)
 	}
 	for _, a := range []struct{ id, issue, agent, status string }{
-		{"a-running", f.id, worker, "RUNNING"}, {"a-queued", f.id, lead, "QUEUED"}, {"a-neighbour", f.neighbour, worker, "RUNNING"},
+		{"a-running", f.id, worker, "RUNNING"}, {"a-queued", f.id, lead, "QUEUED"}, {"a-neighbour", f.neighbour, other, "RUNNING"},
 	} {
 		execOrFatal(t, h.db, `INSERT INTO assignments (id,workspace_id,chat_id,mission_id,assigned_by_id,assigned_to_id,task,status,group_id,created_at)
 			VALUES (?,?,?,?,?,?,'do work','PENDING',?,?)`, a.id, ws, a.issue, a.issue, lead, a.agent, a.issue, now)
@@ -49,7 +51,17 @@ func newIssueAtWork(t *testing.T, owned bool) issueAtWork {
 	}
 	execOrFatal(t, h.db, `INSERT INTO mission_tasks (id,mission_id,assigned_agent_id,title,status,task_order,created_at,updated_at)
 		VALUES ('t-next',?,?,'next','PENDING',1,?,?)`, f.id, worker, now, now)
+	// The running agent was called by a mention.
+	seedMention(t, h.db, ws, f.id, worker, user)
 	return f
+}
+
+// seedMention records that a person called an agent in a comment of the issue.
+func seedMention(t *testing.T, db *sql.DB, ws, issue, agent, user string) {
+	t.Helper()
+	execOrFatal(t, db, `INSERT INTO mission_comments (id,mission_id,author_type,author_id,body) VALUES ('c-call',?,'user',?,'please look')`, issue, user)
+	execOrFatal(t, db, `INSERT INTO mission_activity (id,mission_id,actor_type,actor_id,action,details) VALUES ('e-call',?,'user',?,'mentioned',?)`, issue, user, agent)
+	execOrFatal(t, db, `INSERT INTO mission_comment_mentions (id,workspace_id,mission_id,comment_id,agent_id,event_id,dispatch_state) VALUES ('m-call',?,?,'c-call',?,'e-call','dispatched')`, ws, issue, agent)
 }
 
 // ownAssignment gives an assignment its work record and, if asked, a live run.
@@ -239,6 +251,19 @@ func TestIssue_DeleteStopsItsWork(t *testing.T) {
 			}
 			f.expectStopped(t, "a-running", "a-queued")
 		})
+	}
+}
+
+// Deleting a crew removes its issues, also one that called an agent.
+func TestCrewDelete_WithMentionedAgent(t *testing.T) {
+	f := newIssueAtWork(t, true)
+	rr := httptest.NewRecorder()
+	NewCrewHandler(f.h.db, f.h.logger).Delete(rr, crewDeleteReq(f.user, f.ws, f.crew))
+	if rr.Code >= 300 {
+		t.Fatalf("delete = %d %s", rr.Code, rr.Body)
+	}
+	if left := f.text(t, `SELECT COUNT(*) FROM missions WHERE id=?`, f.id); left != "0" {
+		t.Error("the issue is still there")
 	}
 }
 

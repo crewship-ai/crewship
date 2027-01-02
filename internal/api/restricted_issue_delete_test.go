@@ -18,6 +18,11 @@ func TestGuestIssueDeletionIsVersionedScopedAndAtomic(t *testing.T) {
 		execOrFatal(t, db, `INSERT INTO projects(id,workspace_id,name,slug) VALUES(?,?,?,?)`, project, f.workspace, project, project)
 	}
 	execOrFatal(t, db, `UPDATE missions SET project_id='delete-project-a' WHERE id=?`, f.issue)
+	var called string
+	if err := db.QueryRow(`SELECT lead_agent_id FROM missions WHERE id=?`, f.issue).Scan(&called); err != nil {
+		t.Fatal(err)
+	}
+	seedMention(t, db, f.workspace, f.issue, called, f.user)
 	tokens := map[string]string{}
 	for _, user := range []string{"delete-guest-a", "delete-guest-b"} {
 		execOrFatal(t, db, `INSERT INTO users(id,email) VALUES(?,?)`, user, user+"@example.test")
