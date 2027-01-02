@@ -168,6 +168,51 @@ func TestAssignmentResultWaitsForTheWork(t *testing.T) {
 			t.Errorf("%+v, %v", a, err)
 		}
 	})
+	// aw-lead runs work that others gave it and asks for the work it gave
+	// aw-worker, which is busy. It is told at once only when aw-worker waits for it.
+	t.Run("agents wait for each other", func(t *testing.T) {
+		execOrFatal(t, db, `UPDATE crews SET max_concurrent_agents=3 WHERE id='aw-crew'`)
+		execOrFatal(t, db, `DELETE FROM work_items`)
+		execOrFatal(t, db, `UPDATE assignments SET status='COMPLETED'`)
+		execOrFatal(t, db, `INSERT INTO agents(id,workspace_id,crew_id,name,slug) VALUES('aw-third',?,'aw-crew','Third','aw-third')`, ws)
+		execOrFatal(t, db, `INSERT INTO journal_entries(id,workspace_id,agent_id,trace_id,entry_type,actor_type,summary,payload) VALUES('start-aw-ring',?,'aw-lead','run-aw-ring','run.started','orchestrator','started',?)`, ws, string(start))
+		give := func(id, from, to, status string) {
+			execOrFatal(t, db, `INSERT INTO assignments(id,workspace_id,chat_id,assigned_by_id,assigned_to_id,task,status) VALUES(?,?,'aw-chat',?,?,'task',?)`, id, ws, from, to, status)
+		}
+		item := func(id, assignment, agent, state string) {
+			execOrFatal(t, db, `INSERT INTO work_items(id,workspace_id,source,domain_kind,domain_id,agent_id,crew_id,class,input_json,state,generation,eligible_at,created_at,updated_at)
+ VALUES(?,?,'assignment','assignment',?,?,'aw-crew','background','{}',?,1,datetime('now'),datetime('now'),datetime('now'))`, id, ws, assignment, agent, state)
+		}
+		give("aw-ring", "aw-lead", "aw-worker", "PENDING")
+		item("aw-ring-work", "aw-ring", "aw-worker", "queued")
+		give("aw-busy", "aw-third", "aw-worker", "RUNNING")
+		item("aw-busy-work", "aw-busy", "aw-worker", "running")
+		waits := func(name string) {
+			t.Helper()
+			if a, err := ask(t.Context(), "aw-ring", "&wait_seconds=1"); err != nil || a.Next != assignmentStillRuns || a.took < 900*time.Millisecond {
+				t.Errorf("%s: %+v, %v", name, a, err)
+			}
+		}
+		circle := func(name string) {
+			t.Helper()
+			if a, err := ask(t.Context(), "aw-ring", "&wait_seconds=20"); err != nil || a.code != 200 || a.Next != assignmentInCircle || a.took > 3*time.Second {
+				t.Errorf("%s: %+v, %v", name, a, err)
+			}
+		}
+		waits("the other agent is only busy")
+		give("aw-back", "aw-worker", "aw-lead", "RUNNING")
+		circle("the work went back to the agent that gave it")
+		execOrFatal(t, db, `UPDATE assignments SET status='QUEUED', queued_reason='agent_busy' WHERE id='aw-ring'`)
+		execOrFatal(t, db, `DELETE FROM work_items WHERE id='aw-ring-work'`)
+		circle("work from before the ledger")
+		item("aw-ring-work", "aw-ring", "aw-worker", "queued")
+		execOrFatal(t, db, `UPDATE assignments SET status='COMPLETED' WHERE id='aw-back'`)
+		waits("the work given back has ended")
+		give("aw-over", "aw-worker", "aw-third", "RUNNING")
+		waits("the third agent waits for nobody")
+		give("aw-round", "aw-third", "aw-lead", "PENDING")
+		circle("the circle goes over a third agent")
+	})
 	t.Run("the caller goes away", func(t *testing.T) {
 		for len(returned) > 0 {
 			<-returned

@@ -30,6 +30,11 @@ const assignmentLacksPlace = "The work has not started: there is no free place t
 	"Otherwise waiting does not help: end your answer, say that the work starts when a place is free, " +
 	"and that you can be asked for the result afterwards."
 
+// assignmentInCircle is the answer about work for an agent that itself waits for
+// the one who asks. Without it both would wait until their runs are stopped.
+const assignmentInCircle = "The work has not started: the agent it is for is busy with a run that handed work to you, directly or through others, " +
+	"and may be waiting for you. Waiting does not help. Do this part yourself, or end your answer without it and say what is missing."
+
 // assignmentEnds are the statuses after which an assignment no longer changes.
 var assignmentEnds = []string{"COMPLETED", "FAILED", "CANCELLED"}
 
@@ -51,15 +56,15 @@ func (h *AssignmentHandler) replyWithAssignment(w http.ResponseWriter, r *http.R
 		limit = min(time.Duration(min(seconds, 3600))*time.Second, maxAssignmentWait)
 	}
 	a, asked, err := h.readAssignment(r, assignmentID, wsID)
-	noPlace := false
+	hold := work.HoldNone
 	waits := func() bool {
 		if err != nil || slices.Contains(assignmentEnds, a.Status) {
 			return false
 		}
 		if limit > 0 {
-			noPlace = h.lacksPlace(r, a)
+			hold = h.assignmentHold(r, a)
 		}
-		return !noPlace
+		return hold == work.HoldNone
 	}
 	if limit > 0 && waits() {
 		// The read deadline of the listener would end this request as if its
@@ -98,29 +103,44 @@ func (h *AssignmentHandler) replyWithAssignment(w http.ResponseWriter, r *http.R
 			replyInternalError(w, h.logger, "get assignment", err)
 		}
 	default:
-		if limit > 0 && waits() {
+		switch {
+		case limit == 0:
+		case waits():
 			a.Next = assignmentStillRuns
-		} else if noPlace {
+		case hold == work.HoldNoPlace:
 			a.Next = assignmentLacksPlace
+		case hold == work.HoldCircle:
+			a.Next = assignmentInCircle
 		}
 		writeJSON(w, http.StatusOK, a)
 	}
 }
 
-func (h *AssignmentHandler) lacksPlace(r *http.Request, a assignmentResult) bool {
-	switch a.Status {
-	case "QUEUED":
-		// Work from before the work ledger says itself what it waits for.
-		if a.QueuedReason != nil && *a.QueuedReason == "crew_budget" {
-			return true
+// assignmentHold tells why the work cannot start while the caller waits for it.
+func (h *AssignmentHandler) assignmentHold(r *http.Request, a assignmentResult) work.AssignmentHold {
+	if a.Status != "PENDING" && a.Status != "QUEUED" {
+		return work.HoldNone
+	}
+	waiter := provenCallerFromContext(r.Context()).AgentID
+	if waiter == "" {
+		waiter = a.AssignedByID
+	}
+	store := work.NewStore(h.db)
+	hold, err := store.AssignmentHold(r.Context(), a.ID, waiter)
+	// Work from before the work ledger says itself what it waits for.
+	if err == nil && hold == work.HoldNone && a.QueuedReason != nil {
+		switch *a.QueuedReason {
+		case "crew_budget":
+			hold = work.HoldNoPlace
+		case "agent_busy":
+			var circle bool
+			if circle, err = store.AgentAwaits(r.Context(), a.WorkspaceID, a.AssignedToID, waiter); circle {
+				hold = work.HoldCircle
+			}
 		}
-	case "PENDING":
-	default:
-		return false
 	}
-	lacks, err := work.NewStore(h.db).AssignmentLacksPlace(r.Context(), a.ID)
 	if err != nil && r.Context().Err() == nil {
-		h.logger.Warn("wait for an assignment: is there a place for it", "assignment_id", a.ID, "error", err)
+		h.logger.Warn("wait for an assignment: why has it not started", "assignment_id", a.ID, "error", err)
 	}
-	return lacks
+	return hold
 }

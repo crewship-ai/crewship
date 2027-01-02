@@ -482,7 +482,9 @@ with the current status; the agent then calls it again, as often as needed. Wait
 it ends when the run that asks is stopped or may no longer read the work. When the work cannot start
 because the crew or the server has no free place, the call answers at once and says so, because the
 place may be the one of the agent that asks. That agent then ends its answer, and the result appears
-in an open chat when the work ends. After a reload, ask the agent for it.
+in an open chat when the work ends. After a reload, ask the agent for it. The call also answers at once
+when the agent that should do the work is busy and itself waits for the one that asks, directly or
+through others.
 
 Without MCP, the same call goes to the sidecar:
 
