@@ -198,7 +198,9 @@ func TestInterruptedAssignment_EndsAfterARefusedStop(t *testing.T) {
 			c.requireClosed(t)
 			// A lasting reason is told once, not on every pass.
 			require.Equal(t, 1, strings.Count(logged.String(), c.run.ID+": its agent still runs"), logged.String())
-			require.Equal(t, 1, strings.Count(logged.String(), "its stop is not confirmed"), logged.String())
+			if restoreErr == nil { // else the pass returns the answer of the runtime
+				require.Equal(t, 1, strings.Count(logged.String(), "its stop is not confirmed"), logged.String())
+			}
 		})
 	}
 }
