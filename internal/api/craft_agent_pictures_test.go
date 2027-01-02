@@ -130,6 +130,7 @@ func newCraftPictureRig(t *testing.T, app string) *craftPictureRig {
 func TestAPictureComesFromTheChatOrTheCrewsFiles(t *testing.T) {
 	for _, app := range []string{"word", "presentation"} {
 		t.Run(app, func(t *testing.T) {
+			t.Parallel()
 			r := newCraftPictureRig(t, app)
 			r.attach(t, "att-logo", r.a.ChatID, r.logo)
 			r.attach(t, "att-text", r.a.ChatID, []byte("only text"))
@@ -191,6 +192,7 @@ func TestAPictureNobodyMayReadAnyMoreIsNotSaved(t *testing.T) {
 			"own":                   `UPDATE agents SET slug='renamed' WHERE id=?`, // its folder is another one now
 		} {
 			t.Run(app+" "+source, func(t *testing.T) {
+				t.Parallel()
 				r := newCraftPictureRig(t, app)
 				r.attach(t, "att-logo", r.a.ChatID, r.logo)
 				page := r.create(t, app, "Nabídka", "", "doc").PageID
@@ -252,6 +254,7 @@ func (r *craftPictureRig) pictureIn(run, page, source, request string) *httptest
 func TestAChatsPictureStaysWithItsReaders(t *testing.T) {
 	for _, app := range []string{"word", "presentation"} {
 		t.Run(app, func(t *testing.T) {
+			t.Parallel()
 			r := newCraftPictureRig(t, app)
 			r.attach(t, "att-logo", r.a.ChatID, r.logo)
 			mustExec(t, r.db, `INSERT INTO users(id,email,full_name) VALUES('outsider','outsider@example.test','Outsider'),('admin','admin@example.test','Admin')`)
@@ -409,6 +412,7 @@ func TestThePersonDecidesWhetherAdministratorsSeeAChatsPicture(t *testing.T) {
 			return r, r.create(t, app, "Offer", "", "doc").PageID
 		}
 		t.Run(app+" confirmed", func(t *testing.T) {
+			t.Parallel()
 			r, page := start(t)
 			q, summary := r.ask(t, r.a.RunID, page, "one", nil, "attachment:att-photo", "attachment:att-logo", "/crew/shared/logo.png")
 			if summary != "Add “photo.jpg” and “logo.png”"+ask {
@@ -430,6 +434,7 @@ func TestThePersonDecidesWhetherAdministratorsSeeAChatsPicture(t *testing.T) {
 			}
 		})
 		t.Run(app+" declined", func(t *testing.T) {
+			t.Parallel()
 			r, page := start(t)
 			q, _ := r.ask(t, r.a.RunID, page, "one", nil, "attachment:att-photo")
 			if code, v := q.answer(r.a.HumanUserID, "cancel"); code != 200 || v.State != "declined" {
@@ -445,6 +450,7 @@ func TestThePersonDecidesWhetherAdministratorsSeeAChatsPicture(t *testing.T) {
 		} {
 			for _, during := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s confirmed, then %s, during the save %v", app, name, during), func(t *testing.T) {
+					t.Parallel()
 					r, page := start(t)
 					q, _ := r.ask(t, r.a.RunID, page, "one", nil, "attachment:att-photo")
 					changed := false
@@ -472,6 +478,7 @@ func TestThePersonDecidesWhetherAdministratorsSeeAChatsPicture(t *testing.T) {
 			}
 		}
 		t.Run(app+" long names", func(t *testing.T) {
+			t.Parallel()
 			r, page := start(t)
 			name := func(middle string) string { return strings.Repeat("a", 70) + middle + strings.Repeat("b", 70) + ".jpg" }
 			mustExec(t, r.db, `UPDATE attachments SET filename=? WHERE id='att-photo'`, name("1"))
@@ -488,6 +495,7 @@ func TestThePersonDecidesWhetherAdministratorsSeeAChatsPicture(t *testing.T) {
 		// The person's answer counts after a stopped run, their lost rights too.
 		for name, lose := range craftPictureLosses {
 			t.Run(app+" stopped run, lost "+name, func(t *testing.T) {
+				t.Parallel()
 				r, page := start(t)
 				q, _ := r.ask(t, r.a.RunID, page, "one", nil, "attachment:att-photo")
 				r.stopped(t)
@@ -506,6 +514,7 @@ func TestThePersonDecidesWhetherAdministratorsSeeAChatsPicture(t *testing.T) {
 			})
 		}
 		t.Run(app+" confirmed after the administrator left", func(t *testing.T) {
+			t.Parallel()
 			r, page := start(t)
 			q, _ := r.ask(t, r.a.RunID, page, "one", nil, "attachment:att-photo")
 			mustExec(t, r.db, `DELETE FROM workspace_members WHERE id='m-admin'`)
@@ -515,6 +524,7 @@ func TestThePersonDecidesWhetherAdministratorsSeeAChatsPicture(t *testing.T) {
 			q.check(t, 2, false)
 		})
 		t.Run(app+" an administrator comes during the save", func(t *testing.T) {
+			t.Parallel()
 			r := newCraftPictureRig(t, app)
 			r.attach(t, "att-logo", r.a.ChatID, r.logo)
 			page := r.create(t, app, "Offer", "", "doc").PageID
@@ -532,6 +542,7 @@ func TestThePersonDecidesWhetherAdministratorsSeeAChatsPicture(t *testing.T) {
 			r.ask(t, r.a.RunID, page, "two", nil, "attachment:att-logo")
 		})
 		t.Run(app+" nobody new", func(t *testing.T) {
+			t.Parallel()
 			r := newCraftPictureRig(t, app) // no ADMIN
 			r.attach(t, "att-logo", r.a.ChatID, r.logo)
 			page := r.create(t, app, "Offer", "", "doc").PageID
@@ -593,6 +604,7 @@ func newCraftPictureCopyRig(t *testing.T) (*craftPictureRig, string) {
 func TestAConfirmedCopyNeedsEveryRightAfterAStoppedRun(t *testing.T) {
 	for name, lose := range craftPictureLosses {
 		t.Run("lost "+name, func(t *testing.T) {
+			t.Parallel()
 			r, page := newCraftPictureCopyRig(t)
 			q, _ := r.ask(t, r.a.RunID, page, "copy", map[string]any{"copy_as": "Offer.pptx"}, "attachment:att-logo")
 			before := r.count(t, `SELECT count(*) FROM artifact_versions`)
@@ -660,6 +672,7 @@ func TestARepeatNamesNoFileTheRunLost(t *testing.T) {
 			"own":                 `UPDATE agents SET slug='renamed' WHERE slug<>'renamed'`,
 		} {
 			t.Run(app+" "+source, func(t *testing.T) {
+				t.Parallel()
 				r := newCraftPictureRig(t, app)
 				r.attach(t, "att-logo", r.a.ChatID, r.logo)
 				if source == "own" {
