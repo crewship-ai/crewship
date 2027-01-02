@@ -27,6 +27,10 @@ const unknownResultChatMessage = "The agent has ended, but its result is not kno
 // that nobody can rule out that something the agent had started goes on.
 const unknownResultCommandChatMessage = "The agent has ended, but its result is not known. A command or routine step it had started may still finish, with its effects. Check what it did before you send your message again."
 
+// outlivedServerChatMessage closes the turn of an agent that was found at work
+// after a restart, itself or a command it had started. That ended later, and nobody was left to read its reply.
+const outlivedServerChatMessage = "The server restarted while the agent was working. The agent, or a command it started, went on and has ended since, but the reply was lost. Check what it did before you send your message again."
+
 // settleInterruptedChat settles the host chat turn of runID once its runtime
 // is confirmed gone, and reports whether the turn is (now or already) closed
 // as interrupted. Any other work keeps its own outcome authority. origin is that
@@ -81,6 +85,7 @@ func (s *Server) recoveredChatID(ctx context.Context, run orchestrator.RunState,
 // The frame goes through Hub.Broadcast, not the per-run replay buffer, so it
 // carries no seq and cannot disturb resume reassembly of later runs.
 func (s *Server) announceInterruptedChatReply(ctx context.Context, chatID, agentID, runID, origin string, mayFinish bool) {
+	outlived := s.forgetSurvivor(runID)
 	if chatID == "" || s.convStore == nil {
 		return
 	}
@@ -92,6 +97,9 @@ func (s *Server) announceInterruptedChatReply(ctx context.Context, chatID, agent
 			return
 		}
 		message, reason = interruptedChatMessage, "server_restart"
+		if outlived {
+			message = outlivedServerChatMessage
+		}
 	case orchestrator.DetachedConfirmedGoneOrigin, orchestrator.LoopDetectedOrigin:
 		shown, _, err := s.savedReply(ctx, chatID, runID)
 		if err != nil && !s.staysUnreadable(runID, false) {

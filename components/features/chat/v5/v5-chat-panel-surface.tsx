@@ -232,7 +232,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       : runView.kind === "interrupted" ? <V5InterruptedBlock agentName={name} partialSaved={!!runView.savedNote} onContinue={runView.canContinue ? onContinue : undefined} cause={runView.cause} at={runView.at} />
       : null
     : null
-  const stopNotice = !stopping && (runView.kind === "held" || (runView.kind === "stopped" && runView.stopState)) ? <V5StopNotice stopState={runView.stopState} actions={runCheck} /> : null
+  const stopNotice = !stopping && (runView.kind === "held" || (runView.kind === "stopped" && runView.stopState)) ? <V5StopNotice stopState={runView.stopState} survivedRestart={runView.kind === "held" ? runView.survivedRestart : undefined} actions={runCheck} /> : null
   // Stopping this agent leaves the agents it handed work to at work.
   const handedWork = runView.kind === "stopped" && !isStreaming && !stopping ? <V5HandedWork key={sessionId} chatId={sessionId} workspaceId={workspaceId} /> : null
   // The person's message that opened each exchange, for the cards anchored to it.

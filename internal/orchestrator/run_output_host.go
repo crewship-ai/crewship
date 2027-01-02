@@ -271,6 +271,30 @@ func (o *Orchestrator) probeHostRun(ctx context.Context, run RunState, stop bool
 	return true, nil
 }
 
+// ProtectedAgentWorks reports whether the process of a protected run is there.
+// RunIsAliveAt answers yes for longer, until the run's result is safe, and so
+// cannot tell a person that the agent works. Never release anything on a no.
+func (o *Orchestrator) ProtectedAgentWorks(ctx context.Context, run RunState) (bool, error) {
+	if run.Output == nil || run.Output.Version != 2 {
+		return false, errors.New("not a protected run")
+	}
+	observer, closer, err := o.hostRunObserver(run)
+	if err != nil {
+		return false, err
+	}
+	defer closer.Close()
+	directory, err := o.validatedHostRunDirectory(run)
+	if err != nil {
+		return false, err
+	}
+	identity, err := runoutput.ReadHostIdentity(directory)
+	if err != nil {
+		return false, err
+	}
+	running, _, err := observer.Inspect(ctx, identity.ExecID)
+	return running && err == nil, err
+}
+
 // SetHostOutputRoot selects protected transport only through server-owned
 // configuration. Request fields cannot change this root or escape its run ID.
 func (o *Orchestrator) SetHostOutputRoot(root string) {

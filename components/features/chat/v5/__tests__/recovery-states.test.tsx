@@ -70,6 +70,21 @@ describe("runStateView", () => {
     expect(view({ status: "stopped", stop_state: "command_may_finish" })).toEqual({ kind: "stopped", label: "Stopped", stopState: "command_may_finish" })
     expect(view({ status: "running", stop_state: "something new" })).toMatchObject({ kind: "working" })
   })
+  it("says that an agent outlived a restart only when the server found it", () => {
+    const view = (raw: object, isStreaming = false) => runStateView({ runState: parseChatRunState(raw), isStreaming })
+    expect(view({ status: "running", survived_restart: "reply_lost" })).toEqual({ kind: "held", label: "The agent or its command is still working", survivedRestart: "reply_lost" })
+    expect(view({ status: "running", held_reason: "needs_reconciliation", survived_restart: "reply_unknown" })).toMatchObject({ kind: "held", survivedRestart: "reply_unknown" })
+    expect(view({ status: "running", survived_restart: "reply_lost" }, true)).toMatchObject({ kind: "working" })
+    expect(view({ status: "running", held_reason: "needs_reconciliation", survived_restart: "something new" })).toEqual({ kind: "held", label: "The agent may still be working" })
+    const { rerender } = render(<V5StopNotice survivedRestart="reply_lost" />)
+    expect(screen.getByText("Crewship restarted. The agent, or a command it started, is still working.")).toBeInTheDocument()
+    expect(screen.getByText(/The reply will be lost/)).toBeInTheDocument()
+    rerender(<V5StopNotice survivedRestart="reply_unknown" />)
+    expect(screen.getByText("Crewship restarted. The agent is still working.")).toBeInTheDocument()
+    expect(screen.getByText(/may be incomplete or lost/)).toBeInTheDocument()
+    rerender(<V5StopNotice survivedRestart="reply_lost" stopState="refused" />)
+    expect(screen.getByText("The stop did not reach the agent.")).toBeInTheDocument()
+  })
   it.each([
     ["refused", "The stop did not reach the agent.", /may still be running\. Press Stop to try again\..*cancelled separately/],
     ["not_allowed", "You can’t stop this run.", /Only the person who sent the message, or a workspace owner or admin/],

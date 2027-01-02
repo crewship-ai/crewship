@@ -111,6 +111,9 @@ func (s *Server) deriveChatRunState(ctx context.Context, chatID string, active b
 		// A run left by a restart keeps the stop its person had asked for.
 		st.StopState = s.orchestrator.RunStopState(st.RunID)
 	}
+	if !active && st.Status == chatrunstate.Running && st.StopState == "" {
+		st.SurvivedRestart = s.survivedRestart(st.RunID)
+	}
 	return st
 }
 

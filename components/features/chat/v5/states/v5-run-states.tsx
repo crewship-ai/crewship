@@ -2,7 +2,7 @@
 
 import { AlertTriangle, RefreshCw, Square } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import type { ChatStopState } from "@/lib/chat-run-state"
+import type { ChatStopState, ChatSurvivedRestart } from "@/lib/chat-run-state"
 import { V5StateBlock } from "./v5-state-block"
 
 /** "Stopped" under a partial reply (V10, state "Zastaveno"). */
@@ -27,9 +27,16 @@ export function stopStateText(stopState?: ChatStopState): { title: string; body:
   }
 }
 
+/** An agent, or a command it started, that was found at work after the server had restarted. */
+export function survivedRestartText(survived: ChatSurvivedRestart): { title: string; body: string } {
+  return survived === "reply_unknown"
+    ? { title: "Crewship restarted. The agent is still working.", body: "Its reply may be incomplete or lost. The chat takes new messages again once it has ended." }
+    : { title: "Crewship restarted. The agent, or a command it started, is still working.", body: "The reply will be lost, and changes to documents may not be saved. You can wait until it ends, or stop it. Then check what was done." }
+}
+
 /** A run that a stop did not certainly end. The box below keeps its Stop, to ask again. */
-export function V5StopNotice({ stopState, actions }: { stopState?: ChatStopState; actions?: React.ReactNode }) {
-  const { title, body } = stopStateText(stopState)
+export function V5StopNotice({ stopState, survivedRestart, actions }: { stopState?: ChatStopState; survivedRestart?: ChatSurvivedRestart; actions?: React.ReactNode }) {
+  const { title, body } = survivedRestart && !stopState ? survivedRestartText(survivedRestart) : stopStateText(stopState)
   return <V5StateBlock icon={AlertTriangle} tone="warn" actions={actions} testId="v5-stop-notice" title={title}>{body}</V5StateBlock>
 }
 

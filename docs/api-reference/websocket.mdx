@@ -304,7 +304,10 @@ Until that turn is parked (up to about a minute) the state is the same without
 server's container runtime) or `unconfirmed` (it is not known) while the turn is held, and
 `command_may_finish` on a `stopped` run whose agent has ended while a command
 it had started may still finish. A held turn without `stop_state` is one this
-server knows of no stop for, for example after a restart. Without a run-state
+server knows of no stop for, for example after a restart. `survived_restart` is
+set while the server finds the agent of a run from before its restart, or a
+command it started, at work: `reply_lost` when nobody can read its reply any
+more, `reply_unknown` when the reply may be incomplete or lost. It is absent when the server does not know. Without a run-state
 provider (early boot) the payload carries only `session_id` and
 `running`/`idle`.
 
