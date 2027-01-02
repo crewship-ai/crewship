@@ -111,26 +111,6 @@ func TestUncommittedTailNeverReplayed(t *testing.T) {
 		t.Fatalf("out=%q done=%v err=%v", out.String(), done, err)
 	}
 }
-func TestQuotaKeepsRoomForExplicitTerminal(t *testing.T) {
-	dir, s := testStore(t, terminalReserve+chunkBytes*2)
-	if _, err := s.Write("stdout", bytes.Repeat([]byte("x"), chunkBytes*4)); !errors.Is(err, ErrLimit) {
-		t.Fatalf("quota=%v", err)
-	}
-	if err := s.Finish(-1, "output_limit"); err != nil {
-		t.Fatal(err)
-	}
-	var reason string
-	_, done, err := ReadCommitted(dir, 0, func(r Record) error {
-		if r.Kind == "exit" {
-			reason = r.Reason
-		}
-		return nil
-	})
-	if err != nil || !done || reason != "output_limit" {
-		t.Fatalf("reason=%s done=%v err=%v", reason, done, err)
-	}
-}
-
 func TestFailedCheckpointDoesNotPublishUncommittedOutput(t *testing.T) {
 	dir, s := testStore(t, DefaultLimit)
 	if err := os.Mkdir(filepath.Join(dir, "checkpoint.tmp"), 0700); err != nil {

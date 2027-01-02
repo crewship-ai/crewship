@@ -93,8 +93,6 @@ func CaptureCommand(ctx context.Context, dir string, command Command, limit int6
 	writeErr := outputErr
 	mu.Unlock()
 	switch {
-	case errors.Is(writeErr, ErrLimit):
-		result.Reason = "output_limit"
 	case writeErr != nil:
 		result.Reason = "output_error"
 	case ctx.Err() != nil:
@@ -110,11 +108,6 @@ func CaptureCommand(ctx context.Context, dir string, command Command, limit int6
 	completedAt := time.Now()
 	result.CompletedAt = tsformat.Format(completedAt)
 	finishErr := store.FinishAt(result.ExitCode, result.Reason, completedAt)
-	// A quota refusal is represented by its durable terminal event. A storage
-	// error is still an error even if a caller observed some output beforehand.
-	if errors.Is(writeErr, ErrLimit) {
-		writeErr = nil
-	}
 	return result, errors.Join(writeErr, finishErr)
 }
 

@@ -102,10 +102,16 @@ func (e runAgentHostExecutor) Start(context.Context, runoutput.HostCommand) (*ru
 				_ = writer.CloseWithError(errors.New("connection to the runtime lost"))
 				return
 			}
-			for e.output == "floods" {
-				if _, err := io.WriteString(writer, line); err != nil {
-					return
+			if e.output == "floods" {
+				for range (runoutput.DefaultLimit + 8<<20) / len(line) {
+					if _, err := io.WriteString(writer, line); err != nil {
+						return
+					}
 				}
+				_, _ = io.WriteString(writer, `{"type":"result","subtype":"success","is_error":false,"result":"working"}`+"\n")
+				_ = os.WriteFile(e.stopPath+".done", nil, 0600)
+				_ = writer.Close()
+				return
 			}
 			for {
 				if _, err := os.Stat(e.stopPath); err == nil {
@@ -133,7 +139,8 @@ func (e runAgentHostExecutor) Inspect(_ context.Context, id string) (bool, int, 
 	}
 	if e.stopPath != "" {
 		if _, err := os.Stat(e.stopPath); err != nil {
-			return true, 0, nil
+			_, err = os.Stat(e.stopPath + ".done")
+			return err != nil, 0, nil
 		}
 		if e.forgotten {
 			return false, 0, provider.ErrExecNotFound
