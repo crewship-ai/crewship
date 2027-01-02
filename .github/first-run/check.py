@@ -298,6 +298,8 @@ def restart_issue():
     result('issue: no lead review', len(rr) == 1, 'runs: %r' % [(x.get('agent_slug') or x.get('agent_name') or x.get('agent_id'), x.get('status'), x.get('exit_code'), x.get('origin'), (x.get('error_message') or x.get('error') or '')[:160]) for x in rr])
     cc = js('issue', 'comments', n); cc = cc if isinstance(cc, list) else (cc or {}).get('comments') or (cc or {}).get('items') or []
     result('issue: failed with one comment', status() == 'FAILED' and len(cc) == 1, 'issue=%s comments=%d' % (status(), len(cc)))
+    words = ' '.join(str(x.get('body') or '') for x in cc); warned = 'A command it had started may still be running.' in words
+    result('issue: the comment warns when a command goes on', warned if was else None, 'command alive after the restart: %s, warning in the comment: %s, comment: %r' % (was, warned, words[:600]))
     for line in sh("sudo journalctl -u crewship --no-pager -o cat | grep -iE 'exit.?(code|status)|signal|exited' | tail -12").splitlines(): log('issue: exit log', line[:500])
     if at is None:
         for act in ('stop', 'start'): log('issue: crew', act, cli('crew', act, 'first', js=False)[1][-300:])
