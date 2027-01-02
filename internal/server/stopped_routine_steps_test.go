@@ -14,7 +14,7 @@ func TestRestartStopsTheAgentOfACancelledRoutineStep(t *testing.T) {
 	s, _, _ := restartedChatServer(t, "ABSENT", false)
 	s.container.(*recoveredProbeContainer).lives = true
 	mustExec(t, s.db, `INSERT INTO pipelines(id,workspace_id,slug,name,definition_json,definition_hash) VALUES('p','ws','p','P','{}','h')`)
-	for id, status := range map[string]string{"cancelled": "cancelled", "other": "running"} {
+	for id, status := range map[string]string{"cancelled": "cancelled", "other": "completed"} {
 		mustExec(t, s.db, `INSERT INTO pipeline_runs(id,workspace_id,pipeline_id,pipeline_slug,status,mode,started_at) VALUES(?,'ws','p','p',?,'run',?)`,
 			"run-"+id, status, time.Now().UTC().Format(time.RFC3339))
 		agent := "agent-" + id
@@ -28,7 +28,7 @@ func TestRestartStopsTheAgentOfACancelledRoutineStep(t *testing.T) {
 		}
 	}
 	for _, want := range []int{1, 0} { // asking again changes nothing
-		if n, err := s.StopStepsOfCancelledRoutines(t.Context()); err != nil || n != want {
+		if n, err := s.StopEarlierRoutineSteps(t.Context()); err != nil || n != want {
 			t.Fatalf("marked %d, %v; want %d", n, err, want)
 		}
 	}
@@ -90,7 +90,7 @@ func TestRestartStopsTheAgentOfACalledRoutine(t *testing.T) {
 	if err := s.state.Set(t.Context(), "agent_runs", "step-nested", raw); err != nil {
 		t.Fatal(err)
 	}
-	n, err := s.StopStepsOfCancelledRoutines(t.Context())
+	n, err := s.StopEarlierRoutineSteps(t.Context())
 	if n != 1 || err != nil {
 		t.Fatalf("the called routine's agent works on: %d, %v", n, err)
 	}

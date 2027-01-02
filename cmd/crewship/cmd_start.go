@@ -1277,6 +1277,7 @@ var startCmd = &cobra.Command{
 			srv.APIRouter().PipelinesHandler.SetAgentStopFollower(srv.Orchestrator().FollowStop)
 			if runStore != nil {
 				runStore.SetSourceStopped(srv.Orchestrator().StopEndsRoutines)
+				runStore.SetEarlierAgent(srv.EarlierAgentAtWork)
 			}
 			logger.Info("pipeline run registry wired (cancel + concurrency_key gating)")
 
@@ -1375,25 +1376,12 @@ var startCmd = &cobra.Command{
 				} else if n > 0 {
 					logger.Info("pipeline runs given a missing journal terminal", "count", n)
 				}
-				// A stop that the previous process took but could not carry out.
-				// The agent of a step can have started a routine as well.
-				for {
-					n, err := runStore.CancelRunsOfStoppedAgents(ctx)
-					if err != nil {
-						logger.Error("could not cancel every routine whose agent was stopped", "error", err)
-					} else if n > 0 {
-						logger.Info("routines cancelled with their stopped agent runs", "count", n)
-					}
-					steps, err := srv.StopStepsOfCancelledRoutines(ctx)
-					if err != nil {
-						logger.Error("could not stop every agent of a cancelled routine", "error", err)
-					}
-					if steps == 0 {
-						break
-					}
-				}
+				settleErr := srv.SettleEarlierRoutines(ctx, runStore)
 				ph := srv.APIRouter().PipelinesHandler
-				if pipelineResumeEnabled() && ph.Runner() != nil {
+				if settleErr != nil && pipelineResumeEnabled() {
+					// The rows stay as they are, for the next boot.
+					logger.Error("routines of the earlier server are not resumed", "error", settleErr)
+				} else if pipelineResumeEnabled() && ph.Runner() != nil {
 					// Full wiring via the shared factory — a resumed run
 					// must be able to do everything an HTTP-driven run
 					// can (code steps, step overrides, wait:event
