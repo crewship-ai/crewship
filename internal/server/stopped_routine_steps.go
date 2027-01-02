@@ -88,8 +88,8 @@ func (s *Server) StopEarlierRoutineSteps(ctx context.Context) (int, error) {
 	var errs []error
 	for key, raw := range states {
 		var run orchestrator.RunState
-		if json.Unmarshal(raw, &run) != nil || run.ID != key || run.Status != "running" || run.StopRequest != nil {
-			continue
+		if json.Unmarshal(raw, &run) != nil || run.ID != key || run.Status != "running" || run.StopUnderWay() {
+			continue // a stop that had failed is asked for again
 		}
 		_, status, err := s.routineOfAgentRun(ctx, run.ID, run.AgentID)
 		origin := ""

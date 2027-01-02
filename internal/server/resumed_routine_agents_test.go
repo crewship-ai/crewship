@@ -134,15 +134,23 @@ func TestResumedRoutineNeverHasTwoAgentsOnOneStep(t *testing.T) {
 	for name, tc := range map[string]struct {
 		orderly  bool
 		metadata string
+		failed   string // the state of an earlier stop of the agent
 	}{
-		"crash":            {false, stepOfRun},
-		"update":           {true, stepOfRun},
-		"called routine":   {false, `{"pipeline_run_id":"run-of-the-called","step_id":"first","root_run_id":"run"}`},
-		"no root recorded": {false, `{"pipeline_run_id":"run","step_id":"first"}`},
+		"crash":            {false, stepOfRun, ""},
+		"update":           {true, stepOfRun, ""},
+		"stop had failed":  {false, stepOfRun, "unconfirmed"},
+		"called routine":   {false, `{"pipeline_run_id":"run-of-the-called","step_id":"first","root_run_id":"run"}`, ""},
+		"no root recorded": {false, `{"pipeline_run_id":"run","step_id":"first"}`, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newLeftRoutine(t, tc.orderly)
 			r.agent("old", tc.metadata)
+			if tc.failed != "" {
+				run := r.record("old")
+				run.StopRequest = &orchestrator.RunStopRequest{Origin: orchestrator.ChatStopOrigin, At: time.Now().Add(-time.Hour), State: tc.failed}
+				raw, _ := json.Marshal(run)
+				require.NoError(t, r.s.state.Set(t.Context(), "agent_runs", "old", raw))
+			}
 			mustExec(t, r.s.db, `INSERT INTO pipeline_runs(id,workspace_id,pipeline_id,pipeline_slug,status,mode,started_at) VALUES('over','ws',?,'plain','completed','run',?)`, r.pipeline, time.Now().UTC().Format(time.RFC3339))
 			r.agent("foreign", `{}`)
 			r.agent("of-another-routine", `{"pipeline_run_id":"over","root_run_id":"over"}`)
@@ -162,7 +170,7 @@ func TestResumedRoutineNeverHasTwoAgentsOnOneStep(t *testing.T) {
 			}
 			var reason string
 			require.NoError(t, r.s.db.QueryRow(`SELECT json_extract(payload,'$.reason') FROM journal_entries WHERE trace_id='old' AND entry_type='run.cancelled'`).Scan(&reason))
-			require.Equal(t, "routine_restarted", reason)
+			require.Equal(t, "stopped_after_restart", reason)
 		})
 	}
 }
@@ -206,6 +214,9 @@ func TestResumedRoutineDoesNotStartBesideAnUnconfirmedAgent(t *testing.T) {
 		r.waits()
 		require.NoError(t, r.runs.Cancel("run"))
 		r.ends(pipeline.RunStatusCancelled)
+		rec, err := r.rs.Get(t.Context(), "run")
+		require.NoError(t, err)
+		require.Contains(t, rec.ErrorMessage, "may still finish")
 	})
 	t.Run("the server leaves", func(t *testing.T) {
 		r := left(t)

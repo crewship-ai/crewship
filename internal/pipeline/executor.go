@@ -319,7 +319,10 @@ func (e *Executor) resumeAdmissionFailed(runID, pipelineID string, err error) (*
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	const msg = "run cancelled while resuming"
+	msg := "run cancelled while resuming"
+	if errors.Is(err, errEarlierAgentUnconfirmed) {
+		msg = earlierAgentCancelledMessage
+	}
 	applied, markErr := e.runStore.markTerminal(ctx, MarkTerminalInput{RunID: runID, Status: RunStatusCancelled, ErrorMessage: msg})
 	if markErr != nil {
 		return nil, fmt.Errorf("executor: record cancelled resume: %w", markErr)

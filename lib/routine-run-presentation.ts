@@ -228,7 +228,7 @@ export interface RunBannerInput {
     failure?: RunFailure | null
     step_outputs?: Record<string, unknown> | null
     step_outputs_available?: boolean
-    /** What a resumed run waits for before its step may start again. */
+    /** What a resumed run waits for before it may go on. */
     waiting_reason?: string
   }
   /** Top-level steps of the executed recipe, in recipe order. */
@@ -291,7 +291,7 @@ export function routineRunBanner(input: RunBannerInput): RunBanner {
       tone: "warn",
       title: run.waiting_reason,
       detail:
-        "The server restarted while a step was at work. The step starts again once its earlier agent has stopped, so that two agents never do the same work. You can stop the run instead.",
+        "An agent started earlier for this run may still be at work. The run goes on once that agent has stopped, so that two agents never do the same work. You can stop the run instead.",
     }
 
   if (status === "running") {

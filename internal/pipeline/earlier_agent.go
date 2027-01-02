@@ -2,6 +2,8 @@ package pipeline
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -15,6 +17,13 @@ import (
 
 // EarlierAgentWait is what a routine says of itself during that wait.
 const EarlierAgentWait = "Waiting for the agent of the previous run to stop."
+
+// earlierAgentCancelledMessage is the end of a routine that was stopped during
+// that wait. The stop ended the wait, not the agent.
+const earlierAgentCancelledMessage = "run cancelled while it waited for the agent of the previous run; that agent may still finish its work, with its effects"
+
+// errEarlierAgentUnconfirmed: the wait ended before the agent was known to have.
+var errEarlierAgentUnconfirmed = errors.New("the agent of the previous run is not known to have stopped")
 
 // earlierAgentPoll is how often a waiting routine asks.
 const earlierAgentPoll = time.Second
@@ -44,7 +53,7 @@ func (e *Executor) awaitEarlierAgent(ctx context.Context, in RunInput, runID str
 	for {
 		working, err := e.runStore.earlierAgent(ctx, runID)
 		if ctx.Err() != nil {
-			return waited, ctx.Err()
+			return waited, fmt.Errorf("%w: %w", errEarlierAgentUnconfirmed, ctx.Err())
 		}
 		if err == nil && !working {
 			if waited {
@@ -61,7 +70,7 @@ func (e *Executor) awaitEarlierAgent(ctx context.Context, in RunInput, runID str
 		}
 		select {
 		case <-ctx.Done():
-			return waited, ctx.Err()
+			return waited, fmt.Errorf("%w: %w", errEarlierAgentUnconfirmed, ctx.Err())
 		case <-time.After(earlierAgentPoll):
 		}
 	}

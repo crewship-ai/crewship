@@ -31,7 +31,8 @@ type RunStopRequest struct {
 const RoutineStopOrigin = "routine_stop"
 
 // RoutineRestartOrigin marks the agent of a routine step that an earlier server
-// had started. Its routine goes on and starts the step again.
+// had started. Nobody takes its result any more: its routine starts the step
+// again, or has ended as interrupted where routines are not resumed.
 const RoutineRestartOrigin = "routine_restart"
 
 // TimeLimitOrigin marks an agent that has to end because its time is over. That
@@ -48,7 +49,7 @@ func (r RunState) Cancelled() bool {
 func (r RunState) Ended() bool { return endedStatus(r.Status) }
 
 // StopRecoveredStep asks that the agent run of a routine's step ends, because the
-// routine was cancelled (RoutineStopOrigin) or starts the step again
+// routine was cancelled (RoutineStopOrigin) or its server is gone
 // (RoutineRestartOrigin).
 // It belongs to boot, before the recovered runs are looked at: they are ended
 // there. A run that somebody has already asked to stop keeps that request.
