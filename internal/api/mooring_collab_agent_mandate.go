@@ -119,8 +119,10 @@ type collaborationAgentPageAccess struct {
 	credentialBinding              [32]byte
 	intent                         string
 	allowPartial                   bool
-	// admittedUntil is credentialExpiry without the run's current lease, which
-	// the server keeps renewing. What outlives one call is held with it.
+	// admittedUntil is the end of the task's own access. It leaves out the run's
+	// current lease, which the server keeps renewing, and the end of the person's
+	// session, which the run may outlive: every decision reads both as they are
+	// then. What outlives one call is held with it.
 	admittedUntil time.Time
 }
 
@@ -424,10 +426,9 @@ func (s *collaborationAgentMandateStore) Check(r *http.Request, tx *sql.Tx, hand
 	if e != nil || bootNow != boot || tickNow >= entry.expiresTick {
 		return result, errCollaborationAgentAccess
 	}
-	page.credentialExpiry = collaborationAgentEarlier(page.credentialExpiry, entry.binding.expiresAt)
-	page.credentialExpiry = collaborationAgentEarlier(page.credentialExpiry, principalExpiry)
-	page.credentialExpiry = collaborationAgentEarlier(page.credentialExpiry, time.Now().Add(time.Duration(entry.expiresTick-tickNow)))
-	admittedUntil := page.credentialExpiry
+	admittedUntil := collaborationAgentEarlier(entry.binding.expiresAt, principalExpiry)
+	admittedUntil = collaborationAgentEarlier(admittedUntil, time.Now().Add(time.Duration(entry.expiresTick-tickNow)))
+	page.credentialExpiry = collaborationAgentEarlier(page.credentialExpiry, admittedUntil)
 	page.credentialExpiry = collaborationAgentEarlier(page.credentialExpiry, leaseExpiry)
 	if !time.Now().Before(page.credentialExpiry) {
 		return result, errCollaborationAgentAccess

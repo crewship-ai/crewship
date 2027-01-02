@@ -12,10 +12,27 @@ import (
 // The server renews a working run's lease all the time. What an agent was
 // admitted with must follow the lease as it is now, not as it was at the first
 // call: otherwise it could no longer write a minute into its work.
+//
+// Nor does the person's session end it by running out. Signing out does.
 func TestCollaborationAgentWritesAfterItsFirstLease(t *testing.T) {
-	for name, renewed := range map[string]bool{"renewed": true, "lost": false} {
+	for name, tc := range map[string]struct{ renewed, expires, signsOut, writes bool }{
+		"renewed":                              {renewed: true, writes: true},
+		"lost":                                 {},
+		"the session expired":                  {renewed: true, expires: true, writes: true},
+		"signed out":                           {renewed: true, signsOut: true},
+		"signed out after the session expired": {renewed: true, expires: true, signsOut: true},
+	} {
 		t.Run(name, func(t *testing.T) {
-			x := newCollaborationAgentTestFixture(t)
+			f, source := originalSessionFixture(t)
+			sessionEnds := time.Now().Add(3 * time.Second).UTC()
+			if tc.expires {
+				source.ExpiresAt = sessionEnds.Format(time.RFC3339Nano)
+				mustExec(t, f.rig.db, `UPDATE user_sessions SET expires_at=? WHERE id=?`, source.ExpiresAt, source.ID)
+				if err := f.rig.db.QueryRow(`SELECT CAST(authority_revision AS TEXT) FROM users WHERE id=?`, source.UserID).Scan(&source.UserAuthorityRevision); err != nil {
+					t.Fatal(err)
+				}
+			}
+			x := newCollaborationAgentTestFixtureForPrincipal(t, f, source)
 			handle := x.attach(t, x.prepare(t))
 			lease := func(until time.Time) {
 				t.Helper()
@@ -46,11 +63,17 @@ func TestCollaborationAgentWritesAfterItsFirstLease(t *testing.T) {
 			if err := seal("first_change"); err != nil {
 				t.Fatalf("first change: %v", err)
 			}
-			if renewed {
+			if tc.renewed {
 				lease(time.Now().Add(time.Minute))
 			}
 			time.Sleep(time.Until(first) + 50*time.Millisecond)
-			if err := seal("later_change"); (err == nil) != renewed {
+			if tc.expires {
+				time.Sleep(time.Until(sessionEnds) + 50*time.Millisecond)
+			}
+			if tc.signsOut {
+				mustExec(t, f.rig.db, `UPDATE user_sessions SET revoked_at=? WHERE id=?`, tsformat.Format(time.Now()), source.ID)
+			}
+			if err := seal("later_change"); (err == nil) != tc.writes {
 				t.Errorf("later change: %v", err)
 			}
 		})
