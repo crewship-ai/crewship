@@ -316,3 +316,25 @@ func TestAssignmentStart_RefusesWorkOfACancelledIssue(t *testing.T) {
 		})
 	}
 }
+
+// A routine that waits for an approval has nobody left to hear of the
+// cancellation, so it ends with the issue. One that is in the middle of a step,
+// maybe the very step that cancels the issue, is left to finish that step.
+func TestIssue_CancelEndsOnlyItsWaitingRoutine(t *testing.T) {
+	f := newIssueAtWork(t, true)
+	seedPipelineRow(t, f.h.db, f.ws, "p1", "p1")
+	for _, status := range []string{"waiting", "running"} {
+		seedRunRow(t, f.h.db, f.ws, "p1", "p1", status, status)
+		execOrFatal(t, f.h.db, `INSERT INTO issue_executions(id,mission_id,work_revision,brief_revision,stage,reviewer_agent_id,routine_run_id,created_at,updated_at) VALUES(?,?,0,0,?,?,?,datetime('now'),datetime('now'))`,
+			"x-"+status, f.id, map[string]string{"waiting": "accepted", "running": "working"}[status], f.lead, status)
+		execOrFatal(t, f.h.db, `INSERT INTO pipeline_waitpoints(token,workspace_id,pipeline_run_id,step_id,kind,timeout_at) VALUES(?,?,?,'ask','approval',datetime('now','+1 day'))`, "w-"+status, f.ws, status)
+	}
+	if rr := f.agentSets(t, "CANCELLED", f.lead, "running"); rr.Code != http.StatusOK {
+		t.Fatalf("cancel = %d %s", rr.Code, rr.Body)
+	}
+	for run, want := range map[string]string{"waiting": "cancelled cancelled", "running": "running pending"} {
+		if got := f.text(t, `SELECT r.status||' '||w.status FROM pipeline_runs r JOIN pipeline_waitpoints w ON w.pipeline_run_id=r.id WHERE r.id=?`, run); got != want {
+			t.Errorf("%s routine = %q, want %q", run, got, want)
+		}
+	}
+}
