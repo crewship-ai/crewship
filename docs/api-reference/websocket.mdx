@@ -734,6 +734,7 @@ credential waits change, and as the answer to `queue_list`:
   environment was being built, or one that lost its place while it was starting.
   They survive a restart, have no time limit, and the queue runs after them.
   A message saved behind one of them waits as well, so the chat keeps its order.
+  Only an entry with `state: "waiting"` can be taken back; `starting` is a run.
   Their not-run note and `error` event carry `metadata.waiting_for_place: true`,
   only for a message sent with `queue_if_busy`.
 - The queue survives a server restart. A chat whose messages waited only for

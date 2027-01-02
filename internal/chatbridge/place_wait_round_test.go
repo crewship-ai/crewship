@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -155,6 +156,16 @@ func TestPlaceWait_SaysThatThePreviousTurnIsHeld(t *testing.T) {
 	if notes != 1 || len(placeWaits(t, b, "chat-b")) != 1 {
 		t.Errorf("%d notes about the held turn, waits %+v; want one note and the message still waiting", notes, placeWaits(t, b, "chat-b"))
 	}
+	// Once it is said, a look no longer reads the whole chat.
+	if held, _ := b.placeHeld.Load("b1"); held != (heldNoted{}) {
+		t.Errorf("the note is not remembered: %v", held)
+	}
+	if stopped, err := b.StopWaiting(t.Context(), "user-1", "chat-b"); err != nil || !stopped {
+		t.Fatal(stopped, err)
+	}
+	if held, ok := b.placeHeld.Load("b1"); ok {
+		t.Errorf("a message that was taken back is remembered as held: %v", held)
+	}
 }
 
 // Stop in a chat where nothing runs takes back the person's own waiting
@@ -191,4 +202,39 @@ func TestPlaceWait_AStopWithNothingRunningTakesItBack(t *testing.T) {
 	if n := b.sweepPlaceWaits(t.Context()); n != 0 || c.runs.Load() != 0 {
 		t.Error("a message that was taken back started")
 	}
+}
+
+// startingSeen notes that an open page was told of a start.
+type startingSeen struct {
+	stopHost
+	seen atomic.Bool
+}
+
+func (h *startingSeen) BroadcastChannel(_, _, _ string, payload any) {
+	if state, ok := payload.(QueueState); ok && len(state.PlaceWaits) == 1 && state.PlaceWaits[0].State == "starting" {
+		h.seen.Store(true)
+	}
+}
+
+// A message that starts leaves the queue of an open page at once: Remove no
+// longer reaches it.
+func TestPlaceWait_AnOpenPageLearnsThatItStarts(t *testing.T) {
+	c := successContainer()
+	b, q, conv := twoAgentFixture(t, queueChatInfo(), c)
+	host := &startingSeen{stopHost: stopHost{stops: make(chan *ws.RunStop, 1), ended: make(chan struct{})}}
+	door := &crewDoor{}
+	b.SetChatLedger(door)
+	if err := resumeSaved(t, b, conv, "chat-b", "b1", "B1", optIn, func(ws.ChatEvent) {}); !errors.Is(err, ws.ErrWaitsForPlace) {
+		t.Fatal(err)
+	}
+	b.SetChatQueue(q, host)
+	door.open.Store(true)
+	if n := b.sweepPlaceWaits(t.Context()); n != 1 {
+		t.Fatalf("started %d", n)
+	}
+	if !host.seen.Load() {
+		t.Error("the page was not told that the message starts")
+	}
+	waitForWithin(t, independentAgentWait, "the message to run", func() bool { return c.runs.Load() == 1 })
+	placeDone(t, b, "chat-b")
 }

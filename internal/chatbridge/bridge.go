@@ -393,7 +393,7 @@ type Bridge struct {
 	stagedUploads        StagedUploadDeliverer
 	credentialWake       chan struct{}
 	placeSweeps          atomic.Int64 // pokePlaceWaits calls not answered yet
-	placeHeld            sync.Map     // message id -> since when its chat's previous turn is parked
+	placeHeld            sync.Map     // message id -> since when its chat's previous turn is parked (time.Time), or heldNoted
 
 	// ledger: the work ledger's admission check for chat turns and the
 	// chats waiting for its capacity (ledger_admission.go).
