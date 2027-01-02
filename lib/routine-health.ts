@@ -102,6 +102,7 @@ const OUTCOME_BAR: Record<string, { tone: RunBarTone; label: string }> = {
   stopped: { tone: "mut", label: "Stopped" },
   waiting: { tone: "warn", label: "Waiting for a person" },
   running: { tone: "info", label: "Running" },
+  partial: { tone: "warn", label: "Partially completed" },
 }
 
 export interface HealthBar {
@@ -161,8 +162,9 @@ export function routineHealthRows(
         checkup: checkupCounts(routineChecks({ routine, runs: mine })),
       }
     }
-    const done = mine.filter(isFinished).filter((r) => r.status !== "cancelled")
-    const ok = done.filter((r) => !isFailed(r)).length
+    // As the server counts: a run that waits for a person is not finished, a partial one is no success.
+    const done = mine.filter(isFinished).filter((r) => r.status !== "cancelled" && (isFailed(r) || r.outcome !== "NEEDS_HUMAN"))
+    const ok = done.filter((r) => !isFailed(r) && r.outcome !== "PARTIAL").length
     return {
       slug: routine.slug,
       name: routine.name || routine.slug,
