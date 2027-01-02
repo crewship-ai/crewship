@@ -1,0 +1,1 @@
+- **A new agent has no run time limit.** Its runs go on until it finishes or someone stops it. An admin can set a limit, up to 24 hours, under Model and execution.

@@ -24,6 +24,9 @@ export const createCrewSchema = z.object({
 /** Zod schema for partially updating a crew. */
 export const updateCrewSchema = createCrewSchema.partial()
 
+/** Seconds one run may take; 0 is no limit. */
+const runLimit = z.number().int().refine((s) => s === 0 || (s >= 30 && s <= 86400), "Use 0 for no limit, or 30 seconds to 24 hours")
+
 /**
  * Zod schema for creating an agent with CLI adapter, LLM config, role, and resource settings.
  *
@@ -49,7 +52,7 @@ export const createAgentSchema = z.object({
   llm_provider: z.enum(["OPENAI", "ANTHROPIC", "GOOGLE", "CURSOR", "FACTORY", "OLLAMA", "OPENCODE", "OPENCODE_GO", "AWS_BEDROCK", "ZAI_CODING_PLAN"]).optional(),
   llm_model: z.string().max(100).optional(),
   system_prompt: z.string().max(10000).optional(),
-  timeout_seconds: z.number().int().min(30).max(7200).default(1800),
+  timeout_seconds: runLimit.default(0),
   tool_profile: z.enum(["MINIMAL", "CODING", "FULL"]).default("CODING"),
 }).superRefine((data, ctx) => {
   if (data.agent_role === "LEAD" && !data.crew_id) {
@@ -88,7 +91,7 @@ export const updateAgentSchema = z.object({
   llm_provider: z.enum(["OPENAI", "ANTHROPIC", "GOOGLE", "CURSOR", "FACTORY", "OLLAMA", "OPENCODE", "OPENCODE_GO", "AWS_BEDROCK", "ZAI_CODING_PLAN"]).optional(),
   llm_model: z.string().max(100).optional(),
   system_prompt: z.string().max(10000).optional(),
-  timeout_seconds: z.number().int().min(30).max(7200).optional(),
+  timeout_seconds: runLimit.optional(),
   tool_profile: z.enum(["MINIMAL", "CODING", "FULL"]).optional(),
 }).superRefine((data, ctx) => {
   // Only validate role ↔ crew_id when agent_role is being changed.
