@@ -78,6 +78,13 @@ func TestPullImage_FailureWithinAnAcceptedAnswer(t *testing.T) {
 	}
 }
 
+// Callers log and store the error as it is.
+func TestPullError_LeavesOutWhatGivesAccess(t *testing.T) {
+	engine, _ := pullDaemon(t, `{"error":"Get \"https://me:pw@cdn.example/blob?X-Amz-Signature=abc&sig=d\": 403 from https://r.example/v2/a?token=t, denied"}`)
+	err := PullImage(t.Context(), engine, "alpine:3", slog.New(slog.DiscardHandler))
+	require.EqualError(t, err, `Get "https://cdn.example/blob": 403 from https://r.example/v2/a denied`)
+}
+
 // An engine that is not there says nothing about the registry.
 func TestPullImage_EngineNotReached(t *testing.T) {
 	gone := httptest.NewServer(http.NotFoundHandler())

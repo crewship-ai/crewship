@@ -20,10 +20,19 @@ type ImagePuller interface {
 }
 
 // PullError is a pull that the engine answered and could not do. An engine that
-// was not reached is not one. It adds nothing to the text of its cause.
+// was not reached is not one. Its text goes to logs and records of many callers,
+// so it leaves out what may give access: the query of an address, which signs a
+// download, and a name and password in front of a host.
 type PullError struct{ cause error }
 
-func (e *PullError) Error() string { return e.cause.Error() }
+var (
+	addressQuery = regexp.MustCompile(`(https?://[^\s"'?]+)\?[^\s"']*`)
+	addressLogin = regexp.MustCompile(`(https?://)[^\s"'/?@]+@`)
+)
+
+func (e *PullError) Error() string {
+	return addressLogin.ReplaceAllString(addressQuery.ReplaceAllString(e.cause.Error(), "$1"), "$1")
+}
 func (e *PullError) Unwrap() error { return e.cause }
 
 // pullRetryDelay is the pause before the only second attempt.
@@ -59,8 +68,11 @@ func pullOnce(ctx context.Context, puller ImagePuller, ref string) error {
 		defer answer.Close()
 		err = pullOutcome(answer)
 	}
-	if err == nil || ctx.Err() != nil || client.IsErrConnectionFailed(err) {
+	if err == nil || client.IsErrConnectionFailed(err) {
 		return err
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	return &PullError{cause: err}
 }
