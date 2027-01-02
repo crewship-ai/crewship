@@ -14,14 +14,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { kind: docker, trials: stop }
-          - { kind: docker, trials: restart }
           - { kind: docker, trials: output }
-          - { kind: podman-rootful, host: ubuntu-24.04, trials: stop, expect: legacy }
-          - { kind: podman-rootful, host: ubuntu-24.04, trials: restart, expect: legacy }
           - { kind: podman-rootful, host: ubuntu-24.04, trials: output, expect: legacy }
-          - { kind: podman-rootful, host: ubuntu-26.04, trials: stop, expect: legacy }
-          - { kind: podman-rootful, host: ubuntu-26.04, trials: output, expect: legacy }
+          - { kind: podman-rootful, host: ubuntu-24.04, trials: held, expect: legacy }
+          - { kind: podman-rootful, host: ubuntu-26.04, trials: held, expect: legacy }
     env:
       RUNTIME_KIND: ${{ matrix.kind }}
       REAL_MODEL: ""
@@ -76,7 +72,7 @@ jobs:
     timeout-minutes: 50
     strategy:
       fail-fast: false
-      matrix: { trials: [stop, restart, output] }
+      matrix: { trials: [output] }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

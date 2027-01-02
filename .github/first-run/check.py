@@ -154,7 +154,7 @@ def short_limit():
     rc, out = send('brief', c, 'SAY<<AFTER-LIMIT>>'); result('chat free after limit', 'AFTER-LIMIT' in out, repr(out[-200:]))
 def big_output():
     b = new_chat('two'); box = {}; tb = bg(lambda: box.update(b=send('two', b, 'RUN<<for i in $(seq 70); do date | tee -a /tmp/beat-c > /dev/null; sleep 1; done; echo NEIGHBOUR>>'))); wait(lambda: beats('beat-c') > 1, 60)
-    c = new_chat('one'); s0 = time.time(); rc, out = send('one', c, 'BIG<<14>>', t=900); took = time.time() - s0; r = last_run(c); m = [x['content'] for x in turns(c) if x['role'] != 'user']
+    c = new_chat('one'); s0 = time.time(); rc, out = send('one', c, 'RUN<<p=$$; while [ "$p" -gt 1 ]; do case "$(tr "\\0" " " < /proc/$p/cmdline)" in *opencode*run*) t=$p;; esac; p=$(awk "/^PPid/{print \\$2}" /proc/$p/status); done; echo target $t; ls -l /proc/$t/fd/1; yes "$(printf %099d 0)" | head -c 75000000 | tee /proc/$t/fd/1 > /dev/null; echo WROTE $?>>', t=300); took = time.time() - s0; wait(lambda: last_run(c).get('status') != 'RUNNING', 20); r = last_run(c); m = [x['content'] for x in turns(c) if x['role'] != 'user']
     result('too much output: failed and explained', r.get('status') == 'FAILED' and any('more output than one run may keep' in x for x in m), 'after %.0fs status=%s messages=%r client=%r' % (took, r.get('status'), [(len(x), x[-330:]) for x in m], out[-330:])); record(c)
     b1 = beats('beat-c'); time.sleep(3); b2 = beats('beat-c')
     s0 = time.time(); rc, out = send('one', c, 'SAY<<AFTER-BIG>>'); result('chat free after too much output', 'AFTER-BIG' in out, '%.1fs %r' % (time.time() - s0, out[-240:]))
@@ -197,5 +197,14 @@ threading.Thread(target=sampler, daemon=True).start()
 log('healthz after', ready(), '| service', sh('systemctl show crewship -p User -p MainPID -p ActiveState | tr "\\n" " "'), '| account', sh('id crewship'))
 if ready(3) is None: print(sh('sudo journalctl -u crewship --no-pager -o cat | tail -25')[-5000:]); raise SystemExit('service did not start')
 setup()
-GROUPS = {'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output)}
+def stop_lost_run():
+    """After a restart that left the run held: does the advised stop free the agent?"""
+    d = js('run', 'list'); held = [x for x in d if x.get('status') == 'RUNNING'] if isinstance(d, list) else []
+    if not held: return result('no run left held after the restart', True)
+    for x in held:
+        t = time.time(); rc, out = cli('chat', 'stop', x['chat_id'], '--wait', '--timeout', '60s', js=False); result('advised stop of the held run', rc == 0, '%.1fs %r' % (time.time() - t, out[-300:]))
+        for m in [x['chat_id'], new_chat('one')]:
+            t = time.time(); rc, out = send('one', m, 'SAY<<FREED>>'); result('agent answers after the advised stop', 'FREED' in out, '%.1fs %r' % (time.time() - t, out[-260:]))
+        log('held run now', last_run(x['chat_id']).get('status'), [m['content'][:200] for m in turns(x['chat_id']) if m['role'] != 'user'])
+GROUPS = {'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output), 'held': (first_reply, restart_in_work, stop_lost_run)}
 for f in GROUPS[os.environ['TRIALS']]: safe(f)
