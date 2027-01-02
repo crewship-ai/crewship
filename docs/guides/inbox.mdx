@@ -61,8 +61,6 @@ A `run_needs_human` card renders its `actions[]` as buttons in the detail pane, 
 
 An action the server marks `irreversible` asks for confirmation first; none of the three does today. After a successful action the card flips to resolved without a reload and shows the receipt where the buttons were — the run the answer resumed, its position on the issue's event log (`event #<seq>`, the same `inbox_acted` row `GET .../events` lists) and the agent version that answered. The receipt is read back from the card's `payload.receipt` whenever the resolved card is opened from History.
 
-The resumed run works with the rights of the person who answered, so a viewer cannot answer, and neither can a limited CLI token; both get a `403` and nothing is written.
-
 Two `409`s are not failures from your side: **already acted on** (someone closed the card first — the pane refreshes to show their decision) and **could not be delivered** (your answer is on the issue as a comment, but the agent's session cannot take it — a held agent, an unconnected crew; the card stays open with the server's reason so you can retry once that is fixed). Only `run_needs_human` cards have server-side actions; a waitpoint or an escalation is still decided through its own endpoint.
 
 ### Approved, but not carried out

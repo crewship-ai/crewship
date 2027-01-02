@@ -142,10 +142,6 @@ func (rt *AssignmentRuntime) project(ctx context.Context, id string) error {
 	if status == "COMPLETED" {
 		message = ""
 	}
-	interrupted := status == "FAILED" && reason == work.ReasonAssignmentInterrupted
-	if interrupted {
-		message = reason
-	}
 	outcome, defaultReason := orchestrator.DeriveOutcome(status, orchestrator.ReportedOutcome(result), true)
 	if message == "" {
 		message = defaultReason
@@ -175,20 +171,11 @@ func (rt *AssignmentRuntime) project(ctx context.Context, id string) error {
 			return err
 		}
 	}
-	failedIssue := ""
-	if interrupted {
-		failedIssue, err = interruptedIssueTx(ctx, tx, id, agent, isoMillisNow())
-	} else {
-		err = assignmentMissionCommentTx(ctx, tx, id, agent, status, outcome, result, message, stamp)
-	}
-	if err != nil {
+	if err = assignmentMissionCommentTx(ctx, tx, id, agent, status, outcome, result, message, stamp); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
 		return err
-	}
-	if failedIssue != "" {
-		broadcastWorkspaceEvent(h.hub, ws, "mission.updated", map[string]string{"id": failedIssue, "crew_id": crew, "status": "FAILED"})
 	}
 	// Stable receipt binds terminal lifecycle to the same persisted result. A
 	// crash before the final marker retries this receipt and the callback.

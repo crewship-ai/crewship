@@ -65,7 +65,7 @@ func (s *Server) refuseUnauthorizedIssueMutation(w http.ResponseWriter, r *http.
 		writeJSONResponse(w, http.StatusForbidden, map[string]string{"error": "unrecognized agent token"})
 		return true
 	}
-	supported := r.Method == http.MethodPost && (r.URL.Path == "/issue/create" || strings.HasSuffix(r.URL.Path, "/comment") || strings.HasSuffix(r.URL.Path, "/show") || strings.HasSuffix(r.URL.Path, "/start"))
+	supported := r.Method == http.MethodPost && (r.URL.Path == "/issue/create" || strings.HasSuffix(r.URL.Path, "/comment") || strings.HasSuffix(r.URL.Path, "/show"))
 	if r.Method == http.MethodPatch {
 		ident := strings.TrimPrefix(r.URL.Path, "/issue/")
 		supported = ident != "" && !strings.Contains(ident, "/")

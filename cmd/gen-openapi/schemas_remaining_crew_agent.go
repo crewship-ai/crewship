@@ -358,18 +358,6 @@ func remainingCrewAgentSchemaCatalogV1() (map[string]DomainSchema, map[string]an
 	})
 	agentStopped["required"] = []string{"id", "status", "outcome"}
 	add("POST", "/api/v1/agents/{agentId}/stop", "RemainingAgentStoppedV1", agentStopped)
-	assignmentStopped := object(map[string]any{"id": str(), "status": str(), "stopping": boolean()})
-	assignmentStopped["required"] = []string{"id", "status", "stopping"}
-	add("POST", "/api/v1/assignments/{assignmentId}/stop", "AssignmentStopV1", assignmentStopped)
-	handedWork := object(map[string]any{
-		"id": str(), "agent_id": str(), "agent_name": str(), "agent_slug": str(),
-		"status":   map[string]any{"type": "string", "enum": []string{"PENDING", "QUEUED", "RUNNING"}},
-		"stopping": boolean(), "identifier": str(), "crew_id": str(), "can_stop": boolean(),
-	})
-	handedWork["required"] = []string{"id", "agent_id", "agent_name", "agent_slug", "status", "stopping", "can_stop"}
-	handedWorkList := object(map[string]any{"items": map[string]any{"type": "array", "items": handedWork}})
-	handedWorkList["required"] = []string{"items"}
-	add("GET", "/api/v1/chats/{chatId}/handed-work", "ChatHandedWorkV1", handedWorkList)
 	// Crew DELETE answers its own envelope, not the generic action: the
 	// explicit sidecar teardown outcome, the auto-managed service credentials
 	// removed with the crew (#2771), and the container cleanup observation.

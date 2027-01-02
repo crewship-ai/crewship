@@ -194,30 +194,6 @@ async function stopFromBanner() {
   fireEvent.click(within(dialog).getByRole("button", { name: "Stop run" }))
 }
 
-describe("<RoutinesDetailPanel> — a start that waits", () => {
-  const start = async (answer: unknown) => {
-    vi.mocked(toast.success).mockClear()
-    vi.mocked(toast.error).mockClear()
-    mockApi({ run: okJSON(answer) })
-    await renderPanel()
-    fireEvent.click(screen.getByRole("button", { name: /^Run$/ }))
-    const dialog = await screen.findByRole("dialog")
-    fireEvent.click(within(dialog).getByRole("button", { name: "Run now" }))
-  }
-
-  it("says that a queued start waits, not that it failed", async () => {
-    await start({ pending_id: "pnd_1", status: "SCHEDULED", queued: true, reason: "concurrency_limit" })
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Waiting to start", expect.objectContaining({ description: expect.stringContaining("Another run is in progress") })))
-    expect(toast.error).not.toHaveBeenCalled()
-  })
-
-  it("still says so when the server cannot tell what became of the start", async () => {
-    await start({ pending_id: "pnd_1", status: "UNKNOWN" })
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Run failed", expect.anything()))
-    expect(toast.success).not.toHaveBeenCalled()
-  })
-})
-
 describe("<RoutinesDetailPanel> — live-run banner and Stop", () => {
   beforeEach(() => {
     h.records = []

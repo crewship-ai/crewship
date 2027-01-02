@@ -149,17 +149,6 @@ describe("useChatQueue", () => {
     expect(edit).toHaveBeenCalledTimes(1)
   })
 
-  it("does not say a message is gone when the queue could not be read", () => {
-    const { hook, sent } = setup()
-    act(() => { hook.result.current.surface.removeForEdit("cq_1", vi.fn()) })
-    const ack = { ...JSON.parse(sent[0].payload as string), action: "queue_remove", ok: false }
-    act(() => { hook.result.current.handleFrame({ type: "queue_action_result", payload: { ...ack, error: "unavailable" } }, "c1") })
-    expect(toast.warning).toHaveBeenLastCalledWith("The queue could not be read, so nothing was changed. Your message may still be waiting.")
-    expect(sent.at(-1)?.type).toBe("queue_list")
-    act(() => { hook.result.current.handleFrame({ type: "queue_action_result", payload: { ...ack, error: "not_found" } }, "c1") })
-    expect(toast.warning).toHaveBeenLastCalledWith("That queued message is no longer in the queue.")
-  })
-
   it("warns and refreshes on a failed action, and ignores unrelated frames", () => {
     const { hook, sent } = setup()
     act(() => { hook.result.current.handleFrame({ type: "queue_action_result", payload: { session_id: "c1", item_id: "cq_1", action: "queue_remove", ok: false, error: "not_author" } }, "c1") })

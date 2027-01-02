@@ -555,7 +555,6 @@ export function IssueCardDetail({
                 <div className="border-t border-border pt-4">
                   <CommentComposer
                     agents={agents ?? []}
-                    agentWorking={issue.status === "IN_PROGRESS"}
                     onSubmit={onSubmitComment}
                     draftValue={commentDraft}
                     onDraftChange={onCommentDraft}

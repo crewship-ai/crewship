@@ -102,7 +102,6 @@ var sidecarRouteGuards = map[string]routeGuardKind{
 	"PATCH /issue/":         guardHandlerIdentity,
 	"POST /issue/ /comment": guardHandlerIdentity,
 	"POST /issue/ /show":    guardHandlerIdentity,
-	"POST /issue/ /start":   guardHandlerIdentity,
 	"POST /issue/ /work":    guardHandlerIdentity,
 	"GET /issue/ /comments": guardHandlerIdentity,
 	"POST /issue/ /link":    guardHandlerIdentity,

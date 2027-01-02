@@ -76,17 +76,11 @@ func stampCancelRequested(ctx context.Context, q txQueryExecer, now, missionID s
 		return nil, errors.New("assignment cancellation requires a transaction")
 	}
 
-	return requestAssignmentCancelTx(ctx, tx, now, issueStopReason, assignmentMatch, missionID, missionID, missionID)
-}
-
-// requestAssignmentCancelTx marks the matching live assignments as stopped and
-// asks the dispatcher to end the work it holds for them, in one transaction.
-func requestAssignmentCancelTx(ctx context.Context, tx *sql.Tx, now, reason, match string, args ...any) ([]cancelTarget, error) {
-	rows, err := tx.QueryContext(ctx, `
-		UPDATE assignments SET cancel_requested_at = ?, cancel_reason = ?
-		 WHERE `+match+`
+	rows, err := q.QueryContext(ctx, `
+		UPDATE assignments SET cancel_requested_at = ?, cancel_reason = 'issue stopped'
+		 WHERE `+assignmentMatch+`
 		RETURNING id, status, exec_id, exec_container_id`,
-		append([]any{now, reason}, args...)...)
+		now, missionID, missionID, missionID)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +111,7 @@ func requestAssignmentCancelTx(ctx context.Context, tx *sql.Tx, now, reason, mat
 		if err != nil {
 			return nil, err
 		}
-		if _, err = store.RequestCancelTx(ctx, tx, workID, "assignment", reason); err != nil {
+		if _, err = store.RequestCancelTx(ctx, tx, workID, "assignment", "issue stopped"); err != nil {
 			return nil, err
 		}
 	}

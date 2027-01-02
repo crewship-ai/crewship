@@ -2,7 +2,6 @@
 
 import { DocumentOnScreen, KeepDrawn, UNSEEN_OPACITY } from "../../artifact-context/open-document"
 import { FileWorkspace } from "../../files/file-workspace"
-import { leaveFileEdits } from "../../files/file-edits"
 import { useSheetPanel } from "../../artifact-context/sheet/sheet-panel-context"
 import { isWorkbookName } from "../../artifact-context/sheet/workbook-file"
 import { opensAsChatDocument } from "@/lib/crew-files/chat-document"
@@ -67,10 +66,7 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
   const file = filePreview?.file
   const documentVisible = Boolean(openDocument && openDocument.visible !== false)
   const showsFile = !!file && !!workspaceId && activeTab === "files" && !documentVisible
-  const [fileDirty, setFileDirty] = useState(false)
-  const closeFile = () => { setFileDirty(false); setFilePreview(null) }
-  // The opened file's unsaved text goes with it: ask before another one takes its place.
-  const leaveFile = (go: () => void) => leaveFileEdits(fileDirty, () => { setFileDirty(false); go() })
+  const closeFile = () => setFilePreview(null)
   // How many live editors each host holds. Only they have to stay drawn; a preview, a picture or a text is hidden.
   const [editors, setEditors] = useState({ document: 0, file: 0 })
   const keepDrawn = useMemo(() => {
@@ -86,7 +82,7 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
     title: file.name,
     opener: filePreview?.opener,
     content: <FileWorkspace file={{ path: file.path, name: file.name, scope: { kind: "crew", crewId: file.crewId } }}
-      agentId={agentId} workspaceId={workspaceId} readOnly={!file.canEdit} canEdit={file.canEdit} subtitle={file.where} onClose={closeFile} onDirtyChange={setFileDirty}
+      agentId={agentId} workspaceId={workspaceId} readOnly={!file.canEdit} canEdit={file.canEdit} subtitle={file.where} onClose={closeFile}
       viewer={isWorkbookName(file.name) ? (download, preview) => <WorkbookOpener key={download} workspaceId={workspaceId} chatId={sheetPanel?.chatId ?? undefined}
         download={download} name={file.name} onOpen={sheetPanel ? pageId => { closeFile(); sheetPanel.open(pageId) } : undefined} fallback={preview} />
         : opensAsChatDocument(file.name) && onOpenAttachment ? (download, preview) => <ChatDocumentOpener key={download} workspaceId={workspaceId} agentId={agentId} chatId={sessionId ?? undefined}
@@ -266,8 +262,8 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
             : activeTab === "work" ? <V5WorkTab agentId={agentId} workspaceId={workspaceId ?? null} header={workHeader} takeover={workTakeover} />
             : activeTab === "memory" ? <V5MemoryTab agentId={agentId} workspaceId={workspaceId ?? null} />
             : <V5FilesTab agentId={agentId} workspaceId={workspaceId ?? null} chatId={sessionId ?? null} onAddFileToMessage={onAddFileToMessage}
-              onPreviewFile={(selected, opener) => leaveFile(() => setFilePreview({ file: selected, opener }))}
-              onPreviewAttachment={(att, _crewId, opener) => leaveFile(() => { setFilePreview(null); onOpenAttachment?.(att, opener) })} />}
+              onPreviewFile={(selected, opener) => setFilePreview({ file: selected, opener })}
+              onPreviewAttachment={(att, _crewId, opener) => { setFilePreview(null); onOpenAttachment?.(att, opener) }} />}
         </div>}
         {/* A hidden file is no document of the panel: it holds nothing back and closes only by its own button. */}
         {([{ slot: "document", shown: openDocument, current: !showsFile }, { slot: "file", shown: fileDoc, current: showsFile }] as const).map(({ slot, shown, current }) => {

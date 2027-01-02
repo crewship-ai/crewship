@@ -10,8 +10,7 @@ import { isManagerTier } from "@/lib/permissions/tiers"
 import { useWorkspace } from "@/hooks/use-workspace"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
-import { useUnsavedNavigationGuard } from "@/hooks/use-unsaved-navigation-guard"
-import { askOverwriteChanged, LEAVE_FILE_EDITS, leaveFileEdits, sameBytes } from "./file-edits"
+import { askConfirm } from "@/components/ui/confirm-host"
 import { getChatFileIcon, getEditorLanguage } from "../chat-tree-row"
 import { fileRoute, type EditorScope } from "../hooks/use-file-editor"
 import { FilePreview } from "./file-preview"
@@ -32,13 +31,11 @@ export interface FileWorkspaceProps {
   file: WorkspaceFile
   agentId: string
   workspaceId: string
-  /** The parent asks (`leaveFileEdits`) before it opens something else; Close asks by itself. */
+  /** Parent checks unsaved edits before changing selection or closing. */
   onDirtyChange?: (dirty: boolean) => void
   readOnly?: boolean
   /** What the server allows on this file (its listing's actions), when the caller knows it. */
   canEdit?: boolean
-  /** The file on the server is no longer the one being edited. */
-  changedOutside?: boolean
   onClose: () => void
   /** Under the name instead of the storage path: where the file is and who sees it. */
   subtitle?: ReactNode
@@ -74,10 +71,6 @@ function FileWorkspaceContent(props: FileWorkspaceProps) {
   const [saveError, setSaveError] = useState("")
   const [editorVersion, setEditorVersion] = useState(0)
   const saveRef = useRef<(() => void) | null>(null)
-  const baseRef = useRef<Uint8Array | null>(null)
-  const shownRef = useRef(true)
-  useEffect(() => { shownRef.current = true; return () => { shownRef.current = false } }, [])
-  useUnsavedNavigationGuard(dirty, LEAVE_FILE_EDITS)
 
   useEffect(() => {
     setContent(null)
@@ -94,7 +87,6 @@ function FileWorkspaceContent(props: FileWorkspaceProps) {
       if (bytes.includes(0)) throw new Error("This file contains binary data and cannot be opened as text.")
       const decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
       if (!controller.signal.aborted) {
-        baseRef.current = bytes
         setContent(decoded)
       }
     }).catch((cause: unknown) => {
@@ -115,19 +107,12 @@ function FileWorkspaceContent(props: FileWorkspaceProps) {
     setSaving(true)
     setSaveError("")
     try {
-      const now = await readPreviewBytes(route, new AbortController().signal)
-      if (baseRef.current && !sameBytes(now, baseRef.current) && !await askOverwriteChanged(file.name)) {
-        throw new Error("Not saved. Your text is still here; copy it before you open the newer version.")
-      }
       const response = await apiFetch(fileRoute(file.scope, agentId, "save", workspaceId, file.path), {
         method: "PUT",
         headers: { "Content-Type": "text/plain" },
         body: next,
       })
       if (!response.ok) throw new Error(`Could not save file (${response.status}).`)
-      // Another file may be open by now; this answer is not about it.
-      if (!shownRef.current) return
-      baseRef.current = new TextEncoder().encode(next)
       setContent(next)
       setEditing(false)
       setDirty(false)
@@ -138,12 +123,12 @@ function FileWorkspaceContent(props: FileWorkspaceProps) {
     } finally {
       setSaving(false)
     }
-  }, [agentId, canEdit, file.name, file.path, file.scope, onDirtyChange, route, saving, workspaceId])
+  }, [agentId, canEdit, file.path, file.scope, onDirtyChange, saving, workspaceId])
 
   const preview = <FilePreview url={route} name={file.name} onClose={onClose} showHeader={false} />
   return <section aria-label={`File workspace ${file.name}`} className="flex h-full min-h-0 min-w-0 flex-col bg-background">
     <header className="flex min-h-14 shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-2">
-      <Button variant="ghost" size="icon-sm" aria-label={props.closeLabel ?? "Back to chat"} title={props.closeLabel} disabled={saving} onClick={() => leaveFileEdits(dirty, onClose)}>{props.closeLabel ? <X className="size-4" /> : <ArrowLeft className="size-4" />}</Button>
+      <Button variant="ghost" size="icon-sm" aria-label={props.closeLabel ?? "Back to chat"} title={props.closeLabel} disabled={saving} onClick={onClose}>{props.closeLabel ? <X className="size-4" /> : <ArrowLeft className="size-4" />}</Button>
       <span className="flex size-8 shrink-0 items-center justify-center rounded-md border border-border bg-muted/40">{getChatFileIcon(file.name, false)}</span>
       <div className="min-w-0 flex-1">
         <div className="truncate text-sm font-semibold text-foreground" title={file.name}>{file.name}</div>
@@ -158,14 +143,19 @@ function FileWorkspaceContent(props: FileWorkspaceProps) {
       {editing && <>
         <Button variant="outline" size="sm" disabled={saving} onClick={() => {
           const discard = () => { setEditing(false); setDirty(false); onDirtyChange?.(false); setEditorVersion((value) => value + 1) }
-          leaveFileEdits(dirty, discard)
+          if (!dirty) { discard(); return }
+          void askConfirm({
+            title: "Discard unsaved file changes?",
+            confirmLabel: "Discard",
+            cancelLabel: "Keep editing",
+            destructive: true,
+          }).then((ok) => { if (ok) discard() })
         }}><X className="size-3.5" /> Cancel</Button>
         <Button size="sm" disabled={!dirty || saving} onClick={() => saveRef.current?.()}>
           {saving ? <Spinner className="size-3.5" /> : <Save className="size-3.5" />} Save
         </Button>
       </>}
     </header>
-    {dirty && props.changedOutside && <p role="status" className="border-b px-3 py-1.5 text-xs text-warn">This file changed on the server while you were editing. Save asks before it replaces the newer version.</p>}
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {textFile ? <>
         {loading && <div role="status" className="flex items-center gap-2 p-4 text-sm text-muted-foreground"><Spinner className="size-4" /> Loading file…</div>}

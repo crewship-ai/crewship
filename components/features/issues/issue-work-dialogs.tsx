@@ -105,7 +105,6 @@ function WhoPicker({
   )
 }
 
-/** The fields are off while a request runs: what would be typed then is in neither the request nor the closed dialog. */
 function HandOffDialog({
   open,
   onOpenChange,
@@ -132,13 +131,8 @@ function HandOffDialog({
   const [tried, setTried] = React.useState(false)
   const { people, error: peopleError } = useIssuePeople(issue.workspace_id, open && !delegate)
 
-  // Only opening starts afresh: a refused handoff refreshes the issue, and a
-  // changed issue must not take the note with it.
-  const wasOpen = React.useRef(false)
   React.useEffect(() => {
-    const opened = open && !wasOpen.current
-    wasOpen.current = open
-    if (!opened) return
+    if (!open) return
     setTo(delegate ? "agent" : (initialTo ?? (issue.work_mode === "human" ? "agent" : "person")))
     setWho(retry ? (issue.delegate?.id ?? "") : "")
     setNote("")
@@ -171,7 +165,6 @@ function HandOffDialog({
     <CreateSurface open={open} onOpenChange={onOpenChange} size="md" onSubmit={go} dirty={note.trim() !== "" || Boolean(who)} discardLabel="this handoff">
       <CreateSurfaceHeader concept="issues" icon={delegate ? Bot : undefined} title={title} description={description} onClose={() => onOpenChange(false)} />
       <CreateSurfaceBody>
-        <fieldset disabled={work.busy} className="contents">
         {!delegate && (
           <CreateSurfaceChoice
             ariaLabel="Hand off to"
@@ -215,7 +208,6 @@ function HandOffDialog({
             control={<Switch checked={start} onCheckedChange={setStart} aria-label="Start work now" />}
           />
         )}
-        </fieldset>
         <CreateSurfaceRefusal message={work.error} />
       </CreateSurfaceBody>
       <CreateSurfaceFooter
@@ -255,11 +247,9 @@ function SubmitResultDialog({ open, onOpenChange, issue, work }: { open: boolean
         onClose={() => onOpenChange(false)}
       />
       <CreateSurfaceBody>
-        <fieldset disabled={work.busy} className="contents">
         <CreateSurfaceField label="What you did (required)" htmlFor="work-result" required error={tried && !note.trim() ? "Describe the result and how you checked it." : undefined}>
           <Textarea id="work-result" rows={5} maxLength={20000} value={note} onChange={(e) => setNote(e.target.value)} placeholder="The result, and how you verified it" />
         </CreateSurfaceField>
-        </fieldset>
         <CreateSurfaceRefusal message={work.error} />
       </CreateSurfaceBody>
       <CreateSurfaceFooter hint={revisionHint(issue)} onCancel={() => onOpenChange(false)} primaryLabel={work.busy ? "Saving…" : "Submit result"} onPrimary={go} primaryDisabled={!note.trim()} busy={work.busy} />
@@ -292,11 +282,9 @@ function RequestChangesDialog({ open, onOpenChange, issue, work }: { open: boole
         onClose={() => onOpenChange(false)}
       />
       <CreateSurfaceBody>
-        <fieldset disabled={work.busy} className="contents">
         <CreateSurfaceField label="What should change (required)" htmlFor="work-changes" required error={tried && !note.trim() ? "Say what should change." : undefined}>
           <Textarea id="work-changes" rows={4} maxLength={20000} value={note} onChange={(e) => setNote(e.target.value)} placeholder="What needs to change…" />
         </CreateSurfaceField>
-        </fieldset>
         <CreateSurfaceRefusal message={work.error} />
       </CreateSurfaceBody>
       <CreateSurfaceFooter

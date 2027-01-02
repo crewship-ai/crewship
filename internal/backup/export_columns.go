@@ -221,7 +221,7 @@ var exportColumnNames = map[string]string{
 		thread_key attention_class actions_json read_at read_by_user_id resolved_at resolved_by_user_id resolved_action created_at updated_at data_subject_id`,
 	"issue_agent_sessions": "id workspace_id mission_id agent_id state last_consumed_seq active_run_id agent_version last_activity_at created_at updated_at",
 	"issue_counters":       "workspace_id prefix next_number",
-	"issue_executions":     "id mission_id work_revision brief_revision attempt stage reviewer_agent_id review_task_id verdict review_note routine_run_id created_at updated_at delegation_depth delegated_by_agent_id delegated_chat_id delegated_parent_id",
+	"issue_executions":     "id mission_id work_revision brief_revision attempt stage reviewer_agent_id review_task_id verdict review_note routine_run_id created_at updated_at",
 	"issue_mutation_outbox": `id workspace_id mission_id comment_id kind payload state lease_token lease_expires_at attempts max_attempts failed_at failure_code next_attempt_at
 		last_error created_at completed_at`,
 	"issue_work":                "mission_id mode worker_user_id revision note updated_at brief_revision client_review_required submitted_brief_revision",

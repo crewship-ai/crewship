@@ -275,13 +275,12 @@ func resolveDelegationScope(ctx context.Context, db *sql.DB, actorAgentID, works
 	var parentDepth int
 	var parentOrigin sql.NullString
 	err := db.QueryRowContext(ctx, `
-		SELECT a.id, MAX(a.depth, COALESCE(x.delegation_depth, 0)) AS hops, a.chain_origin
-		  FROM assignments a
-		  LEFT JOIN issue_executions x ON x.id = a.issue_execution_id
-		 WHERE a.assigned_to_id = ?
-		   AND a.workspace_id = ?
-		   AND a.status IN ('PENDING','QUEUED','RUNNING')
-		 ORDER BY hops DESC, a.created_at DESC
+		SELECT id, depth, chain_origin
+		  FROM assignments
+		 WHERE assigned_to_id = ?
+		   AND workspace_id = ?
+		   AND status IN ('PENDING','QUEUED','RUNNING')
+		 ORDER BY depth DESC, created_at DESC
 		 LIMIT 1`, actorAgentID, workspaceID).Scan(&parentID, &parentDepth, &parentOrigin)
 	if errors.Is(err, sql.ErrNoRows) {
 		return delegationScope{Depth: 1}, nil
@@ -404,13 +403,14 @@ func fanoutBucket(scope delegationScope, caller dispatchCaller, chatID string) (
 // countDelegationSiblings returns how many dispatches the caller's run already
 // owns — the number the fan-out cap is compared against. See fanoutBucket for
 // which rows that is and why.
-func countDelegationSiblings(ctx context.Context, db issueOperationQueryer, scope delegationScope, caller dispatchCaller, chatID string) (int, error) {
-	if pool, ok := db.(*sql.DB); ok && pool == nil {
+func countDelegationSiblings(ctx context.Context, db *sql.DB, scope delegationScope, caller dispatchCaller, chatID string) (int, error) {
+	if db == nil {
 		return 0, nil
 	}
-	count, args := fanoutCount(scope, caller, chatID)
+	where, args := fanoutBucket(scope, caller, chatID)
 	var n int
-	if err := db.QueryRowContext(ctx, `SELECT `+count, args...).Scan(&n); err != nil {
+	if err := db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM assignments WHERE `+where, args...).Scan(&n); err != nil {
 		return 0, fmt.Errorf("count delegation siblings: %w", err)
 	}
 	return n, nil
@@ -429,26 +429,8 @@ func countDelegationSiblings(ctx context.Context, db issueOperationQueryer, scop
 // It counts the SAME rows as countDelegationSiblings because it is built from
 // the same fanoutBucket — they cannot be edited apart.
 func fanoutGuard(scope delegationScope, caller dispatchCaller, chatID string, maxFanout int) (string, []any) {
-	count, args := fanoutCount(scope, caller, chatID)
-	return count + ` < ?`, append(args, maxFanout)
-}
-
-// fanoutCount is the number of dispatches in one bucket as a SQL expression:
-// the assignments of a capped door and the issues handed over with start_issue.
-// The latter follow the same rule: all of a run's own, or the open ones of a
-// chat.
-func fanoutCount(scope delegationScope, caller dispatchCaller, chatID string) (string, []any) {
 	where, args := fanoutBucket(scope, caller, chatID)
-	count := `(SELECT COUNT(*) FROM assignments WHERE ` + where + `)`
-	switch {
-	case scope.ParentID != "":
-		return `(` + count + ` + (SELECT COUNT(*) FROM issue_executions WHERE delegated_parent_id = ? AND delegated_parent_id <> ''))`, append(args, scope.ParentID)
-	case caller.selfFiled():
-		return count, args
-	default:
-		return `(` + count + ` + (SELECT COUNT(*) FROM issue_executions WHERE delegated_by_agent_id = ? AND delegated_by_agent_id <> ''
-			AND delegated_chat_id = ? AND delegated_parent_id = '' AND stage IN ('working','reviewing')))`, append(args, caller.FanoutSubjectID, chatID)
-	}
+	return `(SELECT COUNT(*) FROM assignments WHERE ` + where + `) < ?`, append(args, maxFanout)
 }
 
 // delegationRefusal is a cap saying no, in words the agent can act on.

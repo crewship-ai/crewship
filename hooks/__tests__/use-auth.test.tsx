@@ -312,22 +312,6 @@ describe("useAuth / AuthProvider", () => {
       expect(result.current.session).toBeNull()
     })
 
-    it("erases the person's unfinished queued edits, and nobody else's", async () => {
-      const kept = new Map<string, string>() // happy-dom has no storage here
-      vi.stubGlobal("localStorage", {
-        get length() { return kept.size }, key: (i: number) => [...kept.keys()][i] ?? null, getItem: (k: string) => kept.get(k) ?? null,
-        setItem: (k: string, v: string) => { kept.set(k, v) }, removeItem: (k: string) => { kept.delete(k) },
-      })
-      const key = (user: string) => `crewship:queued-edit:v1:${JSON.stringify([user, "chat", "item"])}`
-      for (const user of ["u1", "u10", "u2"]) localStorage.setItem(key(user), JSON.stringify({ userId: user, content: "private text" }))
-      mockFetch.mockResolvedValueOnce(okJSON({ user: { id: "u1", name: "A", email: "a@b" }, expires: "2026-05-01" }))
-      const { result } = renderHook(() => useAuth(), { wrapper })
-      await waitFor(() => expect(result.current.status).toBe("authenticated"))
-      mockFetch.mockResolvedValueOnce(okJSON({}))
-      await act(() => result.current.signOut())
-      expect(["u1", "u10", "u2"].map(user => localStorage.getItem(key(user)) !== null)).toEqual([false, true, true])
-    })
-
     it("preserves session state when sign-out fetch rejects (network error)", async () => {
       // PR #233 CodeRabbit-driven change: signOut now gates the local
       // reset on a server acknowledgement. On network error the catch

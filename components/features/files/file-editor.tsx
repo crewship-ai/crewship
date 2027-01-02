@@ -29,13 +29,7 @@ function getLanguageExtension(lang: string) {
 }
 
 interface FileEditorProps {
-  /** The text the editor starts with. Another text starts it anew. */
   code: string
-  /**
-   * The saved text, when it moves on while the editor stays: a save confirms
-   * the version it sent, and what was typed since then is still unsaved.
-   */
-  savedCode?: string
   language: string
   onSave: (content: string) => void
   onDirtyChange?: (dirty: boolean) => void
@@ -75,7 +69,6 @@ interface FileEditorProps {
 
 export function FileEditor({
   code,
-  savedCode = code,
   language,
   onSave,
   onDirtyChange,
@@ -93,12 +86,13 @@ export function FileEditor({
   const onDirtyChangeRef = useRef(onDirtyChange)
   const onCursorLineRef = useRef(onCursorLine)
   const onDocChangeRef = useRef(onDocChange)
-  const savedCodeRef = useRef(savedCode)
+  const initialCodeRef = useRef(code)
 
   onSaveRef.current = onSave
   onDirtyChangeRef.current = onDirtyChange
   onCursorLineRef.current = onCursorLine
   onDocChangeRef.current = onDocChange
+  initialCodeRef.current = code
 
   const handleSave = useCallback(() => {
     if (viewRef.current) {
@@ -122,7 +116,7 @@ export function FileEditor({
     const updateListener = EditorView.updateListener.of((update) => {
       if (update.docChanged) {
         const current = update.state.doc.toString()
-        onDirtyChangeRef.current?.(current !== savedCodeRef.current)
+        onDirtyChangeRef.current?.(current !== initialCodeRef.current)
         onDocChangeRef.current?.(current)
       }
       // selectionSet covers clicks and arrow keys; docChanged covers
@@ -165,12 +159,6 @@ export function FileEditor({
     return () => { view.destroy(); viewRef.current = null }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [code, language, extraExtensions, autoFocus])
-
-  useEffect(() => {
-    if (savedCodeRef.current === savedCode) return
-    savedCodeRef.current = savedCode
-    if (viewRef.current) onDirtyChangeRef.current?.(viewRef.current.state.doc.toString() !== savedCode)
-  }, [savedCode])
 
   useEffect(() => {
     viewRef.current?.dispatch({ effects: access.current.reconfigure([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]) })

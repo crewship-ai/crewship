@@ -16,7 +16,6 @@ import type { BottomPanelProps, BottomTab } from "./types"
 import { PanelEmptyText } from "./shared"
 import { ExecTab } from "./exec-tab"
 import { FilesTab } from "./files-tab"
-import { leaveFileEdits } from "@/components/features/chat/files/file-edits"
 import { ActivityTab } from "./activity-tab"
 import { RunsTab } from "./runs-tab"
 import { CommentsTab } from "./comments-tab"
@@ -102,7 +101,6 @@ export function BottomPanel({
   const firstTab = initialTab && tabIds.includes(initialTab) ? initialTab : tabIds[0]
   const [tab, setTab] = useState<BottomTab>(firstTab)
   const [open, setOpen] = useState(initialOpen)
-  const [fileDirty, setFileDirty] = useState(false)
   const [height, setHeight] = useUserPreference<number>(
     "crews.bottomPanel.height",
     PANEL_HEIGHT_DEFAULT,
@@ -195,11 +193,9 @@ export function BottomPanel({
     document.body.style.cursor = "ns-resize"
   }
 
-  // Another tab and collapsing both take the Files editor away.
-  const leaveFiles = (go: () => void) => leaveFileEdits(fileDirty && open && tab === "files", () => { setFileDirty(false); go() })
   const handleTab = (next: BottomTab) => {
-    if (next === tab && open) return
-    leaveFiles(() => { setTab(next); setOpen(true) })
+    setTab(next)
+    setOpen(true)
   }
 
   return (
@@ -291,7 +287,7 @@ export function BottomPanel({
         <div className="ml-auto flex items-center gap-2">
           <button
             type="button"
-            onClick={() => leaveFiles(() => setOpen(!open))}
+            onClick={() => setOpen(!open)}
             className="p-1 rounded hover:bg-foreground/5 text-muted-foreground"
             aria-label={open ? "Collapse bottom panel" : "Expand bottom panel"}
             aria-expanded={open}
@@ -306,7 +302,7 @@ export function BottomPanel({
         <div role="tabpanel" aria-label={`${TAB_META[tab].label} panel`} className="flex-1 min-h-0 overflow-hidden border-t border-foreground/5">
           {tab === "exec" && <ExecTab workspaceId={workspaceId} context={context} />}
           {tab === "files" && (context === null || context.kind === "agent" || context.kind === "crew") && (
-            <FilesTab workspaceId={workspaceId} context={context} onDirtyChange={setFileDirty} />
+            <FilesTab workspaceId={workspaceId} context={context} />
           )}
           {tab === "activity" && <ActivityTab workspaceId={workspaceId} context={context} />}
           {tab === "runs" && <RunsTab workspaceId={workspaceId} context={context} />}

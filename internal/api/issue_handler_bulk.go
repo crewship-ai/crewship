@@ -44,7 +44,6 @@ func (h *IssueHandler) BulkUpdate(w http.ResponseWriter, r *http.Request) {
 
 	now := time.Now().UTC().Format(time.RFC3339)
 	updated := 0
-	var stopped []cancelTarget
 
 	for _, issueID := range req.IDs {
 		if func() bool {
@@ -170,13 +169,6 @@ func (h *IssueHandler) BulkUpdate(w http.ResponseWriter, r *http.Request) {
 					return false
 				}
 			}
-			var targets []cancelTarget
-			if req.Updates.Status != nil && endsIssueWork(*req.Updates.Status) {
-				if targets, err = stopIssueWorkTx(r.Context(), tx, issueID, issueWorkCaller{}, now); err != nil {
-					h.logger.Error("bulk stop the work of a cancelled issue", "error", err, "issue_id", issueID)
-					return false
-				}
-			}
 			if req.Updates.Labels != nil {
 				if err := replaceIssueLabelsTx(r.Context(), tx, issueID, *req.Updates.Labels); err != nil {
 					return false
@@ -202,7 +194,6 @@ func (h *IssueHandler) BulkUpdate(w http.ResponseWriter, r *http.Request) {
 				h.logger.Error("bulk commit issue", "error", err)
 				return false
 			}
-			stopped = append(stopped, targets...)
 			return true
 
 		}() {
@@ -210,7 +201,6 @@ func (h *IssueHandler) BulkUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	h.hardStopTargets(r.Context(), wsID, "bulk", stopped)
 	if updated > 0 {
 		h.drainCommittedIssueMutation(wsID)
 		h.broadcastIssueEvent(wsID, "issues.bulk_updated", map[string]string{"count": fmt.Sprintf("%d", updated)})

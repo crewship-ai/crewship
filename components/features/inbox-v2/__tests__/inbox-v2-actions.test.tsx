@@ -71,13 +71,11 @@ vi.mock("@/lib/api/waitpoints", async (importOriginal) => ({
   waitpointDecide: (...a: unknown[]) => waitpointDecide(...a),
 }))
 vi.mock("@/lib/api/escalations", () => ({ escalationResolve: (...a: unknown[]) => escalationResolve(...a) }))
-vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn(), info: vi.fn() } }))
 vi.mock("@/lib/api/inbox", () => ({ inboxBulk: (...a: unknown[]) => inboxBulk(...a) }))
 vi.mock("@/components/features/inbox/waitpoint-run-detail", () => ({ WaitpointRunDetail: () => null }))
 vi.mock("@/components/ui/agent-avatar", () => ({ AgentAvatar: () => <span /> }))
 
 import { InboxV2 } from "../inbox-v2"
-import { toast } from "@/lib/toast"
 
 const now = Date.now()
 
@@ -316,20 +314,6 @@ describe("bulk", () => {
     pick("Atlas replied")
     await act(async () => { fireEvent.click(within(screen.getByTestId("inbox-bulk")).getByRole("button", { name: /Archive/ })) })
     expect(inboxBulk).toHaveBeenCalledWith("ws-test", ["msg"], "resolved", "archived")
-  })
-
-  it("says what the server left alone", async () => {
-    inboxBulk.mockResolvedValue({ ok: true, result: { updated: 1, skipped: 2, not_found: 1, skipped_ids: [], state: "resolved" } })
-    show()
-    goToSpace(/Updates/)
-    fireEvent.click(screen.getByRole("button", { name: "Select several" }))
-    pick("Atlas replied")
-    await act(async () => { fireEvent.click(within(screen.getByTestId("inbox-bulk")).getByRole("button", { name: /Archive/ })) })
-    expect(toast.success).toHaveBeenCalledWith("1 archived · 2 not changed: they need a decision · 1 no longer in your inbox")
-    inboxBulk.mockResolvedValue({ ok: true, result: { updated: 0, skipped: 1, not_found: 0, skipped_ids: [], state: "resolved" } })
-    pick("Atlas replied")
-    await act(async () => { fireEvent.click(within(screen.getByTestId("inbox-bulk")).getByRole("button", { name: /Archive/ })) })
-    expect(toast.warning).toHaveBeenCalledWith("0 archived · 1 not changed: it needs a decision")
   })
 
   it("marks the picked rows read", async () => {

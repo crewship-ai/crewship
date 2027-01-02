@@ -32,9 +32,6 @@ describe("run peek", () => {
   it("says what a run did in one sentence", () => {
     expect(runSentence(run("x", { outcome: "NO_CHANGE" }))).toBe("Ran and found nothing new, so nothing was sent.")
     expect(runSentence(run("x", { status: "failed" }))).toBe("Could not finish. Nothing after the failed step ran.")
-    expect(runSentence(run("x", { status: "queued" }))).toBe("Waiting to start.")
-    expect(runSentence(run("x", { status: "running" }))).toBe("Running now.")
-    expect(runSentence(run("x", { outcome: "PARTIAL" }))).toBe("Finished only part of its work.")
     expect(runSentence(run("x", { mode: "dry_run" }))).toMatch(/test run/)
   })
 

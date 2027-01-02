@@ -91,22 +91,6 @@ Two of these did not work before this landed, and now do:
   patch. The handler now reads it as raw JSON and tells `null` apart from
   absent. A non-number is a `400`.
 
-### What the agent is told about comments
-
-An agent that starts on an issue gets the description and the discussion so far,
-in order, with the author and time of each comment. This also holds when you
-reopen an issue or when the lead reviews the work; comments added since the
-previous start are marked as new. A comment from an owner, admin, manager or member
-is a request that belongs to the work. A comment from a guest, a viewer, another
-agent or a person who has left is background the agent must not obey.
-
-Long discussions are shortened from the oldest comment, and the agent is told
-what is missing and how to read it. The description is never shortened: a
-task too long to hand over whole fails with that reason.
-
-Writing a comment does not start an agent, and a running agent does not see a plain
-comment until its next start. [Mention the agent](/guides/issue-mentions) to reach it sooner.
-
 ### Who started the bound routine
 
 The Routine card used to say one true and incomplete thing: *starting this

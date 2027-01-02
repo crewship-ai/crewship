@@ -41,7 +41,7 @@
 
 ```bash
 # macOS / Linux. Replace the example tag with the release you want.
-curl -fsSL https://raw.githubusercontent.com/crewship-ai/crewship/main/scripts/install.sh | CREWSHIP_VERSION=v0.1.0-rc.6 bash
+curl -fsSL https://raw.githubusercontent.com/crewship-ai/crewship/main/scripts/install.sh | CREWSHIP_VERSION=v0.1.0-rc.5 bash
 crewship doctor                         # checks container runtime, ports, deps
 crewship start                          # boots the daemon on :8080
 open http://localhost:8080              # first-run wizard (Claude Code)

@@ -97,7 +97,6 @@ func TestUpgradeOfTheReleaseAndOfMain(t *testing.T) {
 				require.Equal(t, []int{
 					20261225021448, 20261225102642, 20261227040000, 20261227124119, 20261227183937,
 					20261227193000, 20261227200000, 20261227210000, 20261228094048, 20261228222625,
-					20270101225500,
 				}, afterMain)
 
 				require.NoError(t, Migrate(t.Context(), db.DB, log))

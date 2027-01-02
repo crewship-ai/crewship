@@ -26,7 +26,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
 import { Command, CommandGroup, CommandItem, CommandList } from "@/components/ui/command"
 import { AgentAvatar } from "@/components/ui/agent-avatar"
-import { applyMention, extractMentionAgentIds, findMentionQuery, type MentionAgent } from "@/lib/mentions"
+import { applyMention, findMentionQuery, type MentionAgent } from "@/lib/mentions"
 import { mentionAvatarSeed } from "@/components/features/issues/mention-chip"
 
 /** How many candidates the picker will show at once. */
@@ -49,8 +49,6 @@ interface Props {
   placeholder?: string
   disabled?: boolean
   className?: string
-  /** Agents are working on the issue now, so a plain comment waits for the next start. */
-  agentWorking?: boolean
 }
 
 export function CommentComposer({
@@ -63,7 +61,6 @@ export function CommentComposer({
   placeholder = "Write a comment.  @ to bring in an agent.",
   disabled,
   className,
-  agentWorking = false,
 }: Props) {
   const baseId = React.useId()
   const listId = `${baseId}-mentions`
@@ -269,12 +266,6 @@ export function CommentComposer({
 
         {(allowGuestSharing || guestVisible) && <label className="flex min-h-9 items-center gap-2 text-xs coarse:min-h-[44px]"><input type="checkbox" checked={guestVisible} disabled={disabled || submitting} onChange={event => { setGuestVisible(event.target.checked); setAudience(event.target.checked ? guestProject ?? null : null) }} />Share this comment with Guests who can read this project{guestProject ? ` (${guestProject.name})` : ""}</label>}
         {audienceChanged && <p role="alert" className="text-xs">The project changed. Your draft is kept. Turn sharing off and review the new project before sharing it.</p>}
-        {agentWorking && extractMentionAgentIds(value).length === 0 && (
-          <p className="text-xs text-muted-foreground">
-            An agent is working on this issue and will read a plain comment only the next time it starts.
-            To reach an agent sooner, mention it with @.
-          </p>
-        )}
         <div className="flex items-center justify-between">
           <span className="text-[11px] text-muted-foreground-soft">
             <kbd className="font-sans">⌘/Ctrl</kbd> + <kbd className="font-sans">Enter</kbd> to

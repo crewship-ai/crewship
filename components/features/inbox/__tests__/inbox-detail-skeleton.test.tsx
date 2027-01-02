@@ -7,7 +7,6 @@ import type { InboxItem } from "@/hooks/use-inbox"
 // attention), title, message, the decision block with its dock, then "Where
 // this came from". The decision is always in the same place.
 
-vi.mock("@/hooks/use-abilities", () => ({ useAbilities: () => ({ role: "OWNER", abilities: { can: () => true }, hasCapability: () => true, loading: false }) }))
 vi.mock("../waitpoint-run-detail", () => ({ WaitpointRunDetail: () => null }))
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn(), info: vi.fn() } }))
 

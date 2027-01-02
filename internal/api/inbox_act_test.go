@@ -4,14 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/inbox"
-	"github.com/crewship-ai/crewship/internal/runauthority"
 )
 
 // PRD §18 scenario 15, second half (B15, #2389): acting on a NEEDS_HUMAN
@@ -50,14 +48,9 @@ func setupNeedsHumanRig(t *testing.T) *needsHumanRig {
 
 func (r *needsHumanRig) act(t *testing.T, cardID, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	return r.actAs(t, r.f.userID, "OWNER", cardID, body)
-}
-
-func (r *needsHumanRig) actAs(t *testing.T, userID, role, cardID, body string) *httptest.ResponseRecorder {
-	t.Helper()
 	req := httptest.NewRequest("POST", "/x", strings.NewReader(body))
 	req.SetPathValue("id", cardID)
-	req = withWorkspaceUser(req, userID, r.f.wsID, role)
+	req = withWorkspaceUser(req, r.f.userID, r.f.wsID, "OWNER")
 	rr := httptest.NewRecorder()
 	r.ih.Act(rr, req)
 	r.f.assign.WaitDispatches()
@@ -279,222 +272,5 @@ func TestCreateOutcomeInboxItem_OffersAnswerTakeOverDismiss(t *testing.T) {
 		if !got[want] {
 			t.Errorf("card actions %s lack %q", actionsJSON, want)
 		}
-	}
-}
-
-// The run that an answer resumes has the rights of the person who answered.
-// Without them the agent was refused even its own comment on the issue.
-func TestInboxAct_Answer_CarriesTheAnswerersAuthority(t *testing.T) {
-	for _, role := range []string{"OWNER", "MEMBER"} {
-		t.Run(role, func(t *testing.T) {
-			r := setupNeedsHumanRig(t)
-			user := r.f.userID
-			if role == "MEMBER" {
-				user = "answering-member"
-				seedAnsweringMember(t, r, user, role)
-				execOrFatal(t, r.f.db, `UPDATE inbox_items SET target_user_id=?, target_role=NULL WHERE id=?`, user, r.cardID)
-			}
-			rr := r.actAs(t, user, role, r.cardID, `{"action":"answer","input":"Use the staging bucket."}`)
-			if rr.Code != http.StatusOK {
-				t.Fatalf("status = %d; %s", rr.Code, rr.Body)
-			}
-			var resp struct {
-				Receipt inboxActReceipt `json:"receipt"`
-			}
-			if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
-				t.Fatal(err)
-			}
-			var origin string
-			if err := r.f.db.QueryRow(`SELECT COALESCE(chat_origin_id,'') FROM assignments WHERE id=?`, resp.Receipt.RunID).Scan(&origin); err != nil {
-				t.Fatal(err)
-			}
-			a, err := runauthority.ValidateOrigin(t.Context(), r.f.db, origin, r.f.target, r.f.wsID)
-			if err != nil || a.HumanAuthority == nil || a.HumanAuthority.UserID != user {
-				t.Fatalf("the resumed run has origin %q: %+v %v", origin, a.HumanAuthority, err)
-			}
-			// Once that person's standing changes, the authority is gone.
-			execOrFatal(t, r.f.db, `UPDATE workspace_members SET role='VIEWER' WHERE user_id=?`, user)
-			if _, err := runauthority.ValidateOrigin(t.Context(), r.f.db, origin, r.f.target, r.f.wsID); !errors.Is(err, runauthority.ErrRequesterStale) {
-				t.Fatalf("after the role changed: %v", err)
-			}
-		})
-	}
-}
-
-func TestInboxAct_Answer_RefusesARoleThatMayNotDirectAnAgent(t *testing.T) {
-	r := setupNeedsHumanRig(t)
-	seedAnsweringMember(t, r, "answering-viewer", "VIEWER")
-	execOrFatal(t, r.f.db, `UPDATE inbox_items SET target_user_id='answering-viewer', target_role=NULL WHERE id=?`, r.cardID)
-	rr := r.actAs(t, "answering-viewer", "VIEWER", r.cardID, `{"action":"answer","input":"Delete it all."}`)
-	if rr.Code != http.StatusForbidden {
-		t.Fatalf("status = %d; %s", rr.Code, rr.Body)
-	}
-	var n int
-	if err := r.f.db.QueryRow(`SELECT COUNT(*) FROM mission_comments`).Scan(&n); err != nil || n != 0 {
-		t.Fatalf("%d comments were written, %v", n, err)
-	}
-	if state, _, _, _ := r.card(t); state == "resolved" {
-		t.Error("the card was closed")
-	}
-}
-
-func seedAnsweringMember(t *testing.T, r *needsHumanRig, user, role string) {
-	t.Helper()
-	execOrFatal(t, r.f.db, `INSERT INTO users(id,email,full_name) VALUES(?,?,'Answering Person')`, user, user+"@example.test")
-	execOrFatal(t, r.f.db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES(?,?,?,?)`, "wm-"+user, r.f.wsID, user, role)
-}
-
-// Reopened work is corrected by what an authorised person said last, not by
-// whoever happened to write the last comment.
-func TestStartIssue_CorrectiveTaskTakesAnAuthorisedComment(t *testing.T) {
-	f := setupMentionFixture(t)
-	f.comment(t, "Paint it BRAVO")
-	execOrFatal(t, f.db, `INSERT INTO mission_comments(id,mission_id,author_type,author_id,body,created_at,updated_at) VALUES
-		('late-agent',?,'agent',?,'AGENTTEXT','2999-01-01T00:00:00Z','2999-01-01T00:00:00Z'),('late-person',?,'user',?,'UNPROVENTEXT','2999-01-02T00:00:00Z','2999-01-02T00:00:00Z')`, f.missionID, f.author, f.missionID, f.userID)
-	execOrFatal(t, f.db, `INSERT INTO mission_tasks(id,mission_id,title,status,task_order,depends_on,created_at,updated_at) VALUES('done',?,'Done','COMPLETED',1,'[]','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`, f.missionID)
-	execOrFatal(t, f.db, `UPDATE missions SET delegate_agent_id=? WHERE id=?`, f.author, f.missionID)
-	req := httptest.NewRequest(http.MethodPost, "/", nil)
-	req.SetPathValue("crewId", f.crewID)
-	req.SetPathValue("identifier", f.ident)
-	rr := httptest.NewRecorder()
-	f.issues.Start(rr, withWorkspaceUser(req, f.userID, f.wsID, "OWNER"))
-	var task string
-	if err := f.db.QueryRow(`SELECT COALESCE(description,'') FROM mission_tasks WHERE id<>'done'`).Scan(&task); err != nil {
-		t.Fatalf("%v; %d %s", err, rr.Code, rr.Body)
-	}
-	if !strings.Contains(task, "BRAVO") || strings.Contains(task, "AGENTTEXT") || strings.Contains(task, "UNPROVENTEXT") {
-		t.Errorf("corrective task = %q", task)
-	}
-}
-
-// reopened finishes the fixture's work once and hands back a function that
-// starts it again and returns what the corrective task says.
-func reopened(t *testing.T, f *mentionFixture, previousStart string) func() string {
-	t.Helper()
-	execOrFatal(t, f.db, `INSERT INTO mission_tasks(id,mission_id,title,status,task_order,depends_on,created_at,updated_at) VALUES('done',?,'Done','COMPLETED',1,'[]',?,?)`, f.missionID, previousStart, previousStart)
-	execOrFatal(t, f.db, `INSERT INTO issue_executions(id,mission_id,work_revision,brief_revision,stage,reviewer_agent_id,created_at,updated_at) VALUES('previous',?,1,1,'accepted',?,?,?)`, f.missionID, f.target, previousStart, previousStart)
-	execOrFatal(t, f.db, `UPDATE missions SET delegate_agent_id=? WHERE id=?`, f.author, f.missionID)
-	return func() string {
-		req := httptest.NewRequest(http.MethodPost, "/", nil)
-		req.SetPathValue("crewId", f.crewID)
-		req.SetPathValue("identifier", f.ident)
-		rr := httptest.NewRecorder()
-		f.issues.Start(rr, withWorkspaceUser(req, f.userID, f.wsID, "OWNER"))
-		var task string
-		if err := f.db.QueryRow(`SELECT COALESCE(description,'') FROM mission_tasks WHERE id<>'done'`).Scan(&task); err != nil {
-			t.Fatalf("%v; %d %s", err, rr.Code, rr.Body)
-		}
-		return task
-	}
-}
-
-// What the reviewer asked for is the correction, not a comment written before.
-func TestStartIssue_CorrectsWhatTheReviewAskedFor(t *testing.T) {
-	f := setupMentionFixture(t)
-	f.comment(t, "OLDREQUEST paint it blue")
-	start := reopened(t, f, "2026-01-01T00:00:00Z")
-	execOrFatal(t, f.db, `UPDATE missions SET status='REVIEW' WHERE id=?`, f.missionID)
-	req := httptest.NewRequest(http.MethodPost, "/", jsonBody(map[string]string{"action": "request_changes", "comment": "REVIEWTEXT make the header red"}))
-	req.SetPathValue("crewId", f.crewID)
-	req.SetPathValue("identifier", f.ident)
-	rr := httptest.NewRecorder()
-	f.issues.Review(rr, withWorkspaceUser(req, f.userID, f.wsID, "OWNER"))
-	if rr.Code != http.StatusOK {
-		t.Fatalf("review: %d %s", rr.Code, rr.Body)
-	}
-	if task := start(); !strings.Contains(task, "Changes requested: REVIEWTEXT") || strings.Contains(task, "OLDREQUEST") {
-		t.Errorf("corrective task = %q", task)
-	}
-}
-
-// A request an earlier run already had is not carried out a second time.
-func TestStartIssue_DoesNotRepeatAnEarlierRequest(t *testing.T) {
-	f := setupMentionFixture(t)
-	f.comment(t, "DELETE THE OLD ROWS")
-	execOrFatal(t, f.db, `UPDATE mission_comments SET created_at='2026-01-01T00:00:00Z' WHERE mission_id=?`, f.missionID)
-	start := reopened(t, f, "2026-01-02T00:00:00Z")
-	if task := start(); strings.Contains(task, "DELETE THE OLD ROWS") {
-		t.Errorf("corrective task = %q", task)
-	}
-}
-
-// The run that had the request failed, so the request is still what to do.
-func TestStartIssue_KeepsARequestWhoseRunFailed(t *testing.T) {
-	for _, stage := range []string{"failed", "superseded"} {
-		t.Run(stage, func(t *testing.T) {
-			f := setupMentionFixture(t)
-			f.comment(t, "DELETE THE OLD ROWS")
-			execOrFatal(t, f.db, `UPDATE mission_comments SET created_at='2026-01-01T00:00:00Z' WHERE mission_id=?`, f.missionID)
-			start := reopened(t, f, "2026-01-02T00:00:00Z")
-			execOrFatal(t, f.db, `UPDATE issue_executions SET stage=? WHERE id='previous'`, stage)
-			if task := start(); !strings.Contains(task, "DELETE THE OLD ROWS") {
-				t.Errorf("corrective task = %q", task)
-			}
-		})
-	}
-}
-
-// The worker failed, a person finished the work and closed the issue. Opening
-// it again must not hand out the old request a second time.
-func TestStartIssue_DoesNotRepeatWhatAPersonClosed(t *testing.T) {
-	setDone := func(f *mentionFixture, bulk bool) *httptest.ResponseRecorder {
-		rr := httptest.NewRecorder()
-		if bulk {
-			req := httptest.NewRequest(http.MethodPost, "/", jsonBody(map[string]any{"ids": []string{f.missionID}, "updates": map[string]any{"status": "DONE"}}))
-			f.issues.BulkUpdate(rr, withWorkspaceUser(req, f.userID, f.wsID, "OWNER"))
-			return rr
-		}
-		req := httptest.NewRequest(http.MethodPatch, "/", jsonBody(map[string]any{"status": "DONE"}))
-		req.SetPathValue("crewId", f.crewID)
-		req.SetPathValue("identifier", f.ident)
-		f.issues.Update(rr, withWorkspaceUser(req, f.userID, f.wsID, "OWNER"))
-		return rr
-	}
-	for _, tc := range []struct {
-		name         string
-		close, bulk  bool
-		wantsRequest bool
-	}{{"left open", false, false, true}, {"closed", true, false, false}, {"closed in bulk", true, true, false}} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := setupMentionFixture(t)
-			f.comment(t, "DELETE THE OLD ROWS")
-			execOrFatal(t, f.db, `UPDATE mission_comments SET created_at='2026-01-01T00:00:00Z' WHERE mission_id=?`, f.missionID)
-			start := reopened(t, f, "2026-01-02T00:00:00Z")
-			execOrFatal(t, f.db, `UPDATE issue_executions SET stage='failed' WHERE id='previous'`)
-			execOrFatal(t, f.db, `UPDATE missions SET status='REVIEW' WHERE id=?`, f.missionID)
-			if tc.close {
-				if rr := setDone(f, tc.bulk); rr.Code != http.StatusOK {
-					t.Fatalf("close: %d %s", rr.Code, rr.Body)
-				}
-				var status string
-				if err := f.db.QueryRow(`SELECT status FROM missions WHERE id=?`, f.missionID).Scan(&status); err != nil || status != "DONE" {
-					t.Fatalf("status = %q, %v", status, err)
-				}
-			}
-			execOrFatal(t, f.db, `UPDATE missions SET status='TODO' WHERE id=?`, f.missionID)
-			if task := start(); strings.Contains(task, "DELETE THE OLD ROWS") != tc.wantsRequest {
-				t.Errorf("corrective task = %q", task)
-			}
-		})
-	}
-}
-
-// A start whose tasks could not be reset used to report success and do nothing.
-func TestStartIssue_AFailedResetIsNotASuccess(t *testing.T) {
-	f := setupMentionFixture(t)
-	execOrFatal(t, f.db, `INSERT INTO mission_tasks(id,mission_id,title,status,task_order,depends_on,created_at,updated_at) VALUES('broken',?,'Broken','FAILED',1,'[]','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z')`, f.missionID)
-	execOrFatal(t, f.db, `UPDATE missions SET delegate_agent_id=?, status='TODO' WHERE id=?`, f.author, f.missionID)
-	execOrFatal(t, f.db, `CREATE TRIGGER no_reset BEFORE UPDATE OF status ON mission_tasks BEGIN SELECT RAISE(ABORT,'no reset'); END`)
-	req := httptest.NewRequest(http.MethodPost, "/", nil)
-	req.SetPathValue("crewId", f.crewID)
-	req.SetPathValue("identifier", f.ident)
-	rr := httptest.NewRecorder()
-	f.issues.Start(rr, withWorkspaceUser(req, f.userID, f.wsID, "OWNER"))
-	var status string
-	if err := f.db.QueryRow(`SELECT status FROM missions WHERE id=?`, f.missionID).Scan(&status); err != nil {
-		t.Fatal(err)
-	}
-	if rr.Code != http.StatusInternalServerError || status != "TODO" {
-		t.Errorf("%d, issue is %s: %s", rr.Code, status, rr.Body)
 	}
 }

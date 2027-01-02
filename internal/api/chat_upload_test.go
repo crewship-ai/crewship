@@ -39,7 +39,7 @@ func TestChatUploadBodyCapScope(t *testing.T) {
 		{"POST", base + "/attachments", false},
 		{"POST", base + "c%2Fd/attachments", false},
 		{"POST", "/api/v1/agents//chats/start", false},
-		{"POST", "/api/v1/crews/c/issues/i/comments", false},
+		{"POST", "/api/v1/crews/c/issues/i/attachments", false},
 	} {
 		r := httptest.NewRequest(tc.method, tc.path, nil)
 		if bodyCapExempt(r) {

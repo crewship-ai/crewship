@@ -99,10 +99,6 @@ import (
 // Issue uploads retain their own ceiling regardless of the chat upload policy.
 const maxAttachmentBytes = 25 << 20
 
-// maxAttachmentEnvelope is the room for the multipart form around one file:
-// without it a file of exactly the limit is refused.
-const maxAttachmentEnvelope = 64 << 10
-
 // maxAttachmentFilename mirrors the 255-byte limit essentially every filesystem
 // imposes. It bounds the Content-Disposition header we build from it.
 const maxAttachmentFilename = 255

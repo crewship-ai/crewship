@@ -24,8 +24,6 @@ import { ArtifactUnavailable, ArtifactContentRefused, artifactDownloadUrl, readA
 
 import { TablePreview } from "./table-preview"
 import { askConfirm } from "@/components/ui/confirm-host"
-import { useUnsavedNavigationGuard } from "@/hooks/use-unsaved-navigation-guard"
-import { askOverwriteChanged, LEAVE_FILE_EDITS, sameBytes } from "../files/file-edits"
 import { XlsxPreview } from "./xlsx-preview"
 
 const FileEditor = dynamic(
@@ -39,10 +37,10 @@ const UNSUPPORTED_WORKBOOK = /\.(xls|xlsm)$/i
 const PREVIEW = /\.(html?|csv|tsv|md)$/i
 const INTERVAL = 5000
 
-/** Starts with the text it was opened on and keeps it through saves, so typing goes on while one runs. */
-function ArtifactEditor({ text, ...editor }: { text: string; language: string; onSave: (next: string) => void; onDirtyChange: (dirty: boolean) => void }) {
-  const [opened] = useState(text)
-  return <FileEditor code={opened} savedCode={text} {...editor} />
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  return true
 }
 
 function ArtifactPreview({ path, snapshot, url, revision, onClose, onAskSelection, sheetOffer }: { sheetOffer?: ReactNode; path: string; snapshot: ArtifactSnapshot; url: string; revision: number; onClose: () => void; onAskSelection?: (context: string) => void }) {
@@ -98,8 +96,6 @@ function ScopedArtifactPane({ agentId, width = 540, expanded = false, onAskSelec
   const path = active?.path ?? ""
   const [snapshot, setSnapshot] = useState<ArtifactSnapshot | null>(null)
   const [revision, setRevision] = useState(0)
-  // Counts only what came from the server: an own save must not restart the editor.
-  const [loadedRevision, setLoadedRevision] = useState(0)
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null)
   const [following, setFollowing] = useState(true)
   const [loading, setLoading] = useState(false)
@@ -107,15 +103,10 @@ function ScopedArtifactPane({ agentId, width = 540, expanded = false, onAskSelec
   const [view, setView] = useState<"preview" | "editor">("preview")
   const [dirty, setDirty] = useState(false)
   const previousRef = useRef<ArtifactSnapshot | null>(null)
-  // One number per opened file, and one save at a time.
-  const openedRef = useRef(0)
-  const savesRef = useRef<Promise<void>>(Promise.resolve())
-  useUnsavedNavigationGuard(dirty, LEAVE_FILE_EDITS)
   const versionRef = useRef<{ version: string | null; downloadedAt: number }>({ version: null, downloadedAt: 0 })
 
   useEffect(() => { pruneToAgent(agentId) }, [agentId, pruneToAgent])
   useEffect(() => {
-    openedRef.current++
     setSnapshot(null); setRevision(0); setUpdatedAt(null)
     previousRef.current = null
     versionRef.current = { version: null, downloadedAt: 0 }
@@ -148,7 +139,6 @@ function ScopedArtifactPane({ agentId, width = 540, expanded = false, onAskSelec
           previousRef.current = next
           setSnapshot(next)
           setRevision((n) => n + 1)
-          setLoadedRevision((n) => n + 1)
           setUpdatedAt(new Date())
         }
         setError("")
@@ -193,32 +183,14 @@ function ScopedArtifactPane({ agentId, width = 540, expanded = false, onAskSelec
     if (!canEdit || !active || !workspaceId || !loaded || loaded.path !== active.path) {
       toast.error("Refused to save: no editable artifact is loaded"); return
     }
-    const opened = openedRef.current, target = loaded.path, title = active.title
-    // The version this text grew from. A save before this one moves it on.
-    let base = loaded.bytes
-    const save = async () => {
-      if (openedRef.current === opened && previousRef.current) base = previousRef.current.bytes
-      try {
-        const now = await readArtifactSnapshot({ agentId, workspaceId, path: target }).catch((cause: unknown) => {
-          if (cause instanceof ArtifactUnavailable) return null
-          throw cause
-        })
-        if ((!now || !sameBytes(now.bytes, base)) && !await askOverwriteChanged(title)) {
-          toast.error(`${title} was not saved`); return
-        }
-        await saveArtifactFile({ agentId, workspaceId, path: target, text: next })
-        // Another file may be open by now; this answer is not about it.
-        if (openedRef.current === opened) {
-          const saved = { path: target, bytes: new TextEncoder().encode(next) }
-          previousRef.current = saved
-          setSnapshot(saved)
-          setRevision((n) => n + 1); setUpdatedAt(new Date())
-        }
-        toast.success(`${title} saved`)
-      } catch { toast.error("Failed to save file") }
-    }
-    savesRef.current = savesRef.current.then(save)
-    await savesRef.current
+    try {
+      await saveArtifactFile({ agentId, workspaceId, path: loaded.path, text: next })
+      const saved = { path: loaded.path, bytes: new TextEncoder().encode(next) }
+      previousRef.current = saved
+      setSnapshot(saved)
+      setRevision((n) => n + 1); setUpdatedAt(new Date()); setDirty(false)
+      toast.success(`${active.title} saved`)
+    } catch { toast.error("Failed to save file") }
   }
 
   return <motion.aside
@@ -255,7 +227,7 @@ function ScopedArtifactPane({ agentId, width = 540, expanded = false, onAskSelec
       {!loading && !loaded && !error && <p className="p-4 text-sm text-muted-foreground">No artifact open</p>}
       {loaded && UNSUPPORTED_WORKBOOK.test(path) && <div className="p-4 text-sm text-muted-foreground">Legacy and macro-enabled workbooks are download only. <AuthenticatedDownload href={url} download={active?.title || "artifact"} className="text-primary underline">Download this workbook</AuthenticatedDownload> to open it.</div>}
       {loaded && !UNSUPPORTED_WORKBOOK.test(path) && (view === "preview" || binary) && <ArtifactPreview onAskSelection={onAskSelection} sheetOffer={workspaceId && /\.xlsx$/i.test(path) ? <OutputSheetOffer workspaceId={workspaceId} agentId={agentId} path={path} /> : undefined} path={path} snapshot={loaded} url={url} revision={revision} onClose={() => guardDirty(() => setOpen(false))} />}
-      {loaded && text !== null && view === "editor" && <ArtifactEditor key={`${activeId}:${loadedRevision}`} text={text} language={active?.language ?? getEditorLanguage(active?.title ?? path)} onSave={handleSave} onDirtyChange={(v) => { setDirty(v); if (v) setFollowing(false) }} />}
+      {loaded && text !== null && view === "editor" && <FileEditor key={`${activeId}:${revision}`} code={text} language={active?.language ?? getEditorLanguage(active?.title ?? path)} onSave={handleSave} onDirtyChange={(v) => { setDirty(v); if (v) setFollowing(false) }} />}
     </div>
   </motion.aside>
 }

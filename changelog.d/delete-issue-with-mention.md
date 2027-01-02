@@ -1,1 +1,0 @@
-- **An issue that mentioned an agent can be deleted again.** Deleting it, or a crew with such an issue, failed with an internal error.

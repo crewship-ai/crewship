@@ -17,7 +17,6 @@ import (
 	"github.com/crewship-ai/crewship/internal/inbox"
 	"github.com/crewship-ai/crewship/internal/missionactivity"
 	"github.com/crewship-ai/crewship/internal/runauthority"
-	"github.com/crewship-ai/crewship/internal/work"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
 
@@ -144,10 +143,7 @@ func (e *MissionEngine) OnAssignmentCompleted(ctx context.Context, assignmentID,
 	}
 
 	// Auto-post agent comment on the issue with completion summary
-	// What a restart cut off is told by the projection that closes it, and only
-	// a person starts it again: nobody knows what it has already done.
-	interrupted := status == "FAILED" && errorMessage == work.ReasonAssignmentInterrupted
-	if assignedAgentID.Valid && !interrupted {
+	if assignedAgentID.Valid {
 		var agentName string
 		_ = tx.QueryRowContext(ctx, `SELECT name FROM agents WHERE id = ?`, assignedAgentID.String).Scan(&agentName)
 
@@ -274,7 +270,7 @@ func (e *MissionEngine) OnAssignmentCompleted(ctx context.Context, assignmentID,
 
 	// Persistent callback effects and loop retries commit with one receipt.
 	retried := false
-	if taskStatus == "FAILED" && e.lc != nil && !interrupted {
+	if taskStatus == "FAILED" && e.lc != nil {
 		lc := *e.lc
 		lc.db = tx
 		retried, err = lc.RetryLoopBack(ctx, taskID, missionID)
@@ -289,7 +285,7 @@ func (e *MissionEngine) OnAssignmentCompleted(ctx context.Context, assignmentID,
 		return err
 	}
 	// Circuit breaker: track consecutive failures per agent
-	if assignedAgentID.Valid && !interrupted {
+	if assignedAgentID.Valid {
 		e.cbMu.Lock()
 		if taskStatus == "FAILED" {
 			e.failures[assignedAgentID.String]++

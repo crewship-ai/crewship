@@ -12,7 +12,7 @@ import (
 type routineHealthRow struct {
 	Slug string `json:"slug"`
 	// LastOutcomes are the newest runs, oldest first (at most 20): completed,
-	// partial, failed, stopped, waiting, running.
+	// failed, stopped, waiting, running.
 	LastOutcomes []string `json:"last_outcomes"`
 	Finished     int      `json:"finished"`
 	Succeeded    int      `json:"succeeded"`
@@ -84,7 +84,7 @@ func (h *PipelineHandler) GetHealth(w http.ResponseWriter, r *http.Request) {
 			case "completed":
 				row.Finished++
 				row.Succeeded++
-			case "failed", "partial":
+			case "failed":
 				row.Finished++
 			}
 		}

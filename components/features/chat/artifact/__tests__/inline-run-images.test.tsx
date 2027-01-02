@@ -88,22 +88,6 @@ describe("run images", () => {
     expect(container.textContent).not.toContain("Images unavailable")
     expect(readArtifactSnapshot).not.toHaveBeenCalled()
   })
-  it("shows nothing to a person outside the crew, whom the crew's files are never open to", async () => {
-    const refused = () => new Response(JSON.stringify({ code: "crew_members_only", error: "Only members of this crew can open its files." }), { status: 403 })
-    vi.mocked(apiFetch).mockImplementation(async (url) => String(url).includes("execution-profile") ? new Response(JSON.stringify({ mode: "trusted" })) : refused())
-    const { container } = mount()
-    await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(2))
-    await waitFor(() => expect(screen.queryByRole("status")).toBeNull())
-    expect(container.textContent).toBe("")
-  })
-  it("says the images are gone when the person leaves the crew while looking at them", async () => {
-    const { client } = mount()
-    await screen.findByRole("img")
-    vi.mocked(apiFetch).mockImplementation(async (url) => String(url).includes("execution-profile") ? new Response(JSON.stringify({ mode: "trusted" })) : new Response(JSON.stringify({ code: "crew_members_only" }), { status: 403 }))
-    await client.refetchQueries({ queryKey: ["chat-run-images"] })
-    expect(await screen.findByRole("alert")).toHaveTextContent("Images unavailable")
-    expect(screen.queryByRole("img")).toBeNull()
-  })
   it("a run with no files (the agent listing answers null) shows nothing under the answer", async () => {
     vi.mocked(apiFetch).mockImplementation(async (url) => new Response(JSON.stringify(String(url).includes("execution-profile") ? { mode: "trusted" } : null)))
     const { container } = mount()

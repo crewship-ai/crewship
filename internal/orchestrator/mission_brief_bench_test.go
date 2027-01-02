@@ -27,16 +27,11 @@ func BenchmarkBuildMissionBrief(b *testing.B) {
 	b.Cleanup(func() { db.Close() })
 
 	schema := `
-		CREATE TABLE missions (id TEXT PRIMARY KEY, workspace_id TEXT, identifier TEXT, title TEXT, description TEXT);
+		CREATE TABLE missions (id TEXT PRIMARY KEY, title TEXT, description TEXT);
 		CREATE TABLE mission_comments (id TEXT PRIMARY KEY, mission_id TEXT,
-			author_type TEXT, author_id TEXT, body TEXT, created_at TEXT, chat_origin_id TEXT);
+			author_type TEXT, author_id TEXT, body TEXT, created_at TEXT);
 		CREATE TABLE agents (id TEXT, name TEXT);
-		CREATE TABLE assignments (id TEXT, issue_execution_id TEXT, status TEXT, outcome TEXT);
-		CREATE TABLE mission_tasks (id TEXT, assignment_id TEXT);
-		CREATE TABLE users (id TEXT, full_name TEXT, email TEXT);
-		CREATE TABLE IF NOT EXISTS workspace_members (id TEXT, workspace_id TEXT, user_id TEXT, role TEXT, access_mode TEXT);
-		CREATE TABLE mission_activity (id TEXT, mission_id TEXT, actor_type TEXT, action TEXT, details TEXT, created_at TEXT);
-		CREATE TABLE IF NOT EXISTS issue_executions (id TEXT PRIMARY KEY, mission_id TEXT, created_at TEXT, stage TEXT, review_task_id TEXT, routine_run_id TEXT);
+		CREATE TABLE users (id TEXT, name TEXT, email TEXT);
 	`
 	if _, err := db.Exec(schema); err != nil {
 		b.Fatalf("schema: %v", err)
@@ -103,6 +98,6 @@ func BenchmarkBuildMissionBrief(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_, _ = engine.buildMissionBrief(ctx, ms, targetTask, allTasks)
+		_ = engine.buildMissionBrief(ctx, ms, targetTask, allTasks)
 	}
 }

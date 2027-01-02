@@ -69,7 +69,7 @@ func routineOrganisationSchemaCatalog() (map[string]DomainSchema, map[string]any
 
 		"RoutineHealthRow": object(map[string]any{
 			"slug":          str(),
-			"last_outcomes": map[string]any{"type": "array", "items": enum("completed", "partial", "failed", "stopped", "waiting", "running"), "maxItems": 20, "description": "The newest runs, oldest first."},
+			"last_outcomes": map[string]any{"type": "array", "items": enum("completed", "failed", "stopped", "waiting", "running"), "maxItems": 20, "description": "The newest runs, oldest first."},
 			"finished":      integer(), "succeeded": integer(),
 			"success_pct": map[string]any{"type": "integer", "description": "Over the finished runs among last_outcomes; absent when none finished."},
 			"runs":        integer(), "spend_usd": number(),

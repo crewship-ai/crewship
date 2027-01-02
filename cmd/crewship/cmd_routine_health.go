@@ -28,7 +28,7 @@ type routineHealthJSON struct {
 }
 
 // outcomeGlyph is one character per run, oldest first, for the human table.
-var outcomeGlyph = map[string]string{"completed": "+", "partial": "/", "failed": "x", "stopped": "-", "waiting": "?", "running": "~"}
+var outcomeGlyph = map[string]string{"completed": "+", "failed": "x", "stopped": "-", "waiting": "?", "running": "~"}
 
 var routineHealthCmd = &cobra.Command{
 	Use:   "health",
@@ -37,7 +37,7 @@ var routineHealthCmd = &cobra.Command{
 the success rate over the finished ones, and the runs and spend of the last
 --days days (default 30). Test and dry runs are not counted.
 
-Outcome key: + completed, / partly completed, x failed, - stopped, ? waiting for a person, ~ running.`,
+Outcome key: + completed, x failed, - stopped, ? waiting for a person, ~ running.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		client, err := requireAuthAndWorkspace()

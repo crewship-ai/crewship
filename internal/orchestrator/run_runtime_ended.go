@@ -105,20 +105,6 @@ func (o *Orchestrator) RunEndedWithoutCapture(ctx context.Context, run RunState)
 	return runoutput.HostStopConfirmed(directory, execID)
 }
 
-// RunEndedLeavingNothing is RunEndedWithoutCapture for a run in a container that
-// runs on, with a look that must also find no process it could have left.
-func (o *Orchestrator) RunEndedLeavingNothing(ctx context.Context, run RunState) (bool, error) {
-	if !ValidRunID(run.ID) {
-		return false, nil
-	}
-	if ended, err := o.RunEndedWithoutCapture(ctx, run); err != nil || !ended {
-		return false, err
-	}
-	ctx, cancel := context.WithTimeout(ctx, leftoverLookTimeout)
-	defer cancel()
-	return o.lookFindsNothing(ctx, run.ContainerID, lookAtExecs+LeftProcessProbe(run.ID, "/proc")), nil
-}
-
 // forgottenRunEnded reports whether a protected run has ended whose execution the
 // runtime no longer knows. That alone proves nothing, as a restarted daemon may
 // forget one that still runs. So the start the run was launched into has to run
