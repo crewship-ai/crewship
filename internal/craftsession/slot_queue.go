@@ -17,7 +17,33 @@ type (
 	slotWaitKey     struct{}
 	slotTurnKey     struct{}
 	slotReservedKey struct{}
+	slotShareKey    struct{}
 )
+
+// slotShare is what is left of the time that several operations may wait.
+type slotShare struct {
+	mu   sync.Mutex
+	left time.Duration
+}
+
+// take returns how much of limit may still be waited.
+func (s *slotShare) take(limit time.Duration) time.Duration {
+	if s == nil {
+		return limit
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return min(limit, s.left)
+}
+
+func (s *slotShare) spend(waited time.Duration) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.left -= waited
+}
 
 type slotWait struct {
 	limit   time.Duration
@@ -41,6 +67,13 @@ func WaitForSlot(ctx context.Context, limit time.Duration, recheck func(context.
 // reservation it holds.
 func WithReservation(ctx context.Context) context.Context {
 	return context.WithValue(ctx, slotReservedKey{}, true)
+}
+
+// ShareSlotWait bounds the waits of all operations started with ctx together:
+// one action of a person can take several, and only the person's wait counts.
+// The time the operations themselves take is not part of it.
+func ShareSlotWait(ctx context.Context, total time.Duration) context.Context {
+	return context.WithValue(ctx, slotShareKey{}, &slotShare{left: total})
 }
 
 // slotQueue serves waiting operations in the order they came. The managers of
@@ -78,6 +111,15 @@ func (q *slotQueue) freed() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.wakeLocked()
+}
+
+// freedUnlessBusy is freed for an attempt that failed with err. One that was
+// answered ErrBusy held nothing anybody waits for. It is the first in line
+// itself, so an announcement would only send it round again at once.
+func (q *slotQueue) freedUnlessBusy(err error) {
+	if !errors.Is(err, ErrBusy) {
+		q.freed()
+	}
 }
 
 func (q *slotQueue) wakeLocked() {
@@ -133,7 +175,11 @@ func (m *Manager) inTurn(ctx context.Context, try func(context.Context) error) e
 	if want == nil || want.limit <= 0 {
 		return try(ctx)
 	}
-	limit := want.limit
+	share, _ := ctx.Value(slotShareKey{}).(*slotShare)
+	limit := share.take(want.limit)
+	if limit <= 0 {
+		return try(ctx)
+	}
 	if deadline, ok := ctx.Deadline(); ok {
 		limit = min(limit, time.Until(deadline)/3)
 	}
@@ -145,12 +191,15 @@ func (m *Manager) inTurn(ctx context.Context, try func(context.Context) error) e
 	defer expired.Stop()
 	poll := time.NewTicker(slotQueuePoll)
 	defer poll.Stop()
+	started := time.Now()
 	for {
 		if err := ctx.Err(); err != nil && turn.waited {
 			return errors.Join(ErrBusy, err)
 		}
 		if turn.queue.first(turn, ahead) {
+			tried := time.Now()
 			if err := try(attempt); !errors.Is(err, ErrBusy) {
+				share.spend(tried.Sub(started))
 				return err
 			}
 		}
@@ -159,6 +208,7 @@ func (m *Manager) inTurn(ctx context.Context, try func(context.Context) error) e
 		case <-ctx.Done():
 			return errors.Join(ErrBusy, ctx.Err())
 		case <-expired.C:
+			share.spend(time.Since(started))
 			return ErrBusy
 		case <-turn.wake:
 		case <-poll.C:

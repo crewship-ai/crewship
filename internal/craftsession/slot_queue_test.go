@@ -273,3 +273,75 @@ func TestReadersThatWaitedShareOneWorker(t *testing.T) {
 		t.Fatalf("three readers of one document started %d workers", n)
 	}
 }
+
+// The first in line looks when a slot frees and four times a second. Its own
+// failed attempt must not wake it: it would keep one processor busy, and a
+// write hashes the whole workbook each time.
+func TestTheFirstInLineDoesNotWakeItself(t *testing.T) {
+	for _, tc := range []struct{ held, waits string }{
+		{"read", "read"}, {"read", "write"},
+		{"legacy", "read"}, {"legacy", "write"}, {"legacy", "legacy"},
+		{"write", "read"}, {"write", "write"}, {"write", "legacy"}, {"read", "legacy"},
+	} {
+		t.Run(tc.held+" then "+tc.waits, func(t *testing.T) {
+			t.Parallel()
+			r := newSlotQueueRig(t)
+			hold, err := r.open(t.Context(), tc.held, "held")
+			if err != nil {
+				t.Fatal(err)
+			}
+			time.AfterFunc(time.Second, hold)
+			m := r.hosted
+			if tc.waits == "legacy" {
+				m = r.legacy
+			}
+			tries, loads := 0, 0
+			load := func() ([]byte, error) { loads++; return r.book, nil }
+			err = m.inTurn(WaitForSlot(t.Context(), time.Minute, nil), func(ctx context.Context) error {
+				tries++
+				var release func()
+				var err error
+				switch tc.waits {
+				case "read":
+					_, release, err = m.acquireHostedReader(ctx, "other", load)
+				case "write":
+					_, release, err = m.tryHostedWrite(ctx, "other", load, true)
+				case "legacy":
+					_, release, err = m.acquireManaged(ctx, "other", doc(""))
+				}
+				if err == nil {
+					release()
+				}
+				return err
+			})
+			if err != nil || tries < 2 || tries > 8 || loads > 8 {
+				t.Fatalf("waited a second: %v after %d attempts and %d loads", err, tries, loads)
+			}
+		})
+	}
+}
+
+// An undo takes several operations. The person waits once for all of them.
+func TestOperationsOfOneActionShareTheirWait(t *testing.T) {
+	r := newSlotQueueRig(t)
+	hold, err := r.open(t.Context(), "write", "held")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := ShareSlotWait(WaitForSlot(t.Context(), time.Minute, nil), 200*time.Millisecond)
+	started := time.Now()
+	for _, kind := range []string{"write", "reserve", "legacy"} {
+		if _, err := r.open(ctx, kind, "other"); !errors.Is(err, ErrBusy) {
+			t.Fatalf("%s: %v", kind, err)
+		}
+	}
+	if waited := time.Since(started); waited < 200*time.Millisecond || waited > 2*time.Second {
+		t.Fatalf("three operations waited %s together", waited)
+	}
+	hold()
+	release, err := r.open(ctx, "write", "other")
+	if err != nil {
+		t.Fatalf("a free slot needs no wait: %v", err)
+	}
+	release()
+}

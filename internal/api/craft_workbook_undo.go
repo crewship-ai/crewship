@@ -507,12 +507,20 @@ func (d *craftNativeDocumentsHTTP) undoOperation(w http.ResponseWriter, r *http.
 		agents.gridCraftLists.settle(settling)
 		cancel()
 	}
+	// The person waits once for the whole undo, however many steps it takes.
+	ctx = craftsession.ShareSlotWait(ctx, craftUndoSlotWait)
+	busy := false
+	inspect := func(ctx context.Context, p CraftNativeDocumentProfile, raw []byte, query json.RawMessage) (json.RawMessage, error) {
+		answer, err := agents.config.AgentInspect(ctx, p, raw, query)
+		busy = busy || errors.Is(err, ErrCraftNativeSheetBusy)
+		return answer, err
+	}
 	var prepared *craftHostedUndo
 	if hosted != nil && !legacyInverse && agentVersion == state.LatestVersion && !craftWorkbookSigned(f.Content) {
 		key := craftsession.HostedWorkbookKey{WorkspaceID: scope.WorkspaceID, PageID: scope.ArtifactID, Version: agentVersion, EnginePin: s.EnginePin()}
 		prepared, err = prepareHostedWorkbookUndo(craftsession.WaitForSlot(ctx, craftUndoSlotWait, nil), hosted, key, profile, f.Content, rawOps, rawInverse)
 		if errors.Is(err, craftsession.ErrBusy) {
-			replyCode(w, 503, CraftSheetReasonBusy, "The Sheet engine is busy with other Sheets, so nothing was changed. Try again in a moment.")
+			craftUndoBusy(w)
 			return
 		}
 		if err != nil {
@@ -529,7 +537,7 @@ func (d *craftNativeDocumentsHTTP) undoOperation(w http.ResponseWriter, r *http.
 		if hosted != nil {
 			release, err := hosted.ReserveHostedExclusiveWithin(craftsession.WaitForSlot(ctx, craftUndoSlotWait, nil))
 			if errors.Is(err, craftsession.ErrBusy) {
-				replyCode(w, 503, CraftSheetReasonBusy, "The Sheet engine is busy with other Sheets, so nothing was changed. Try again in a moment.")
+				craftUndoBusy(w)
 				return
 			}
 			if err != nil {
@@ -551,8 +559,12 @@ func (d *craftNativeDocumentsHTTP) undoOperation(w http.ResponseWriter, r *http.
 			var typed json.RawMessage
 			if err == nil {
 				if file, fileErr := s.DocumentFile(base); fileErr == nil {
-					typed, _ = craftUndoCapture(ctx, agents.config.AgentInspect, profile, file.Content, rawOps)
+					typed, _ = craftUndoCapture(ctx, inspect, profile, file.Content, rawOps)
 				}
+			}
+			if busy {
+				craftUndoBusy(w)
+				return
 			}
 			if typed == nil {
 				replyCode(w, 409, "not_undoable", "the original cells cannot be restored from this version")
@@ -560,7 +572,11 @@ func (d *craftNativeDocumentsHTTP) undoOperation(w http.ResponseWriter, r *http.
 			}
 			rawInverse = typed
 		}
-		current, ok := craftUndoReadValues(ctx, agents.config.AgentInspect, profile, f.Content, rawOps, false)
+		current, ok := craftUndoReadValues(ctx, inspect, profile, f.Content, rawOps, false)
+		if busy {
+			craftUndoBusy(w)
+			return
+		}
 		if !ok {
 			replyCode(w, 422, "engine_failed", "the Sheet engine could not read the changed ranges")
 			return
@@ -579,7 +595,10 @@ func (d *craftNativeDocumentsHTTP) undoOperation(w http.ResponseWriter, r *http.
 				}
 				return
 			}
-			if atAgent, ok = craftUndoReadValues(ctx, agents.config.AgentInspect, profile, then.Content, rawOps, false); !ok {
+			if atAgent, ok = craftUndoReadValues(ctx, inspect, profile, then.Content, rawOps, false); busy {
+				craftUndoBusy(w)
+				return
+			} else if !ok {
 				replyCode(w, 422, "engine_failed", "the Sheet engine could not read the agent's version")
 				return
 			}
@@ -597,7 +616,10 @@ func (d *craftNativeDocumentsHTTP) undoOperation(w http.ResponseWriter, r *http.
 		candidate = f.Content
 		for start := 0; start < len(commands); start += craftUndoBatch {
 			batch, _ := json.Marshal(commands[start:min(start+craftUndoBatch, len(commands))])
-			if candidate, err = agents.config.AgentApply(craftNativeUndoContext(ctx), profile, candidate, batch); err != nil {
+			if candidate, err = agents.config.AgentApply(craftNativeUndoContext(ctx), profile, candidate, batch); errors.Is(err, ErrCraftNativeSheetBusy) {
+				craftUndoBusy(w)
+				return
+			} else if err != nil {
 				// Names the refusal, never a cell's content.
 				var first struct {
 					Command string `json:"command"`
@@ -689,6 +711,10 @@ func (d *craftNativeDocumentsHTTP) undoOperation(w http.ResponseWriter, r *http.
 }
 
 type craftNativeUndoKey struct{}
+
+func craftUndoBusy(w http.ResponseWriter) {
+	replyCode(w, 503, CraftSheetReasonBusy, "The Sheet engine is busy with other Sheets, so nothing was changed. Try again in a moment.")
+}
 
 // craftNativeUndoContext marks an engine apply as a person's undo: it may put back a formula.
 func craftNativeUndoContext(ctx context.Context) context.Context {

@@ -155,7 +155,7 @@ func (m *Manager) acquireManaged(ctx context.Context, key string, load func() ([
 	session, release, err := m.acquire(ctx, key, load)
 	if err != nil {
 		admitRelease()
-		m.slots().freed()
+		m.slots().freedUnlessBusy(err)
 		return nil, nil, err
 	}
 	return session, sync.OnceFunc(func() {
