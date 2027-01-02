@@ -56,14 +56,14 @@ def record(chat, name='protected capture used'):
 def inside(c): return sh("%s exec $(%s ps -q | head -1) sh -c '%s'" % (ENGINE, ENGINE, c), 30)
 def beats(f): n = inside('wc -l < /tmp/' + f); return int(n) if n.isdigit() else -1
 def agents(): return sh("pgrep -fa opencode | cut -c1-90 | head -12")
-PROBE = """for f in /tmp/crewship-direct-*.pid; do [ -f "$f" ] || continue; read -r pid stamp < "$f"; echo "file $f pid=$pid stamp=$stamp stat=$(cat /proc/$pid/stat 2>&1 | cut -c1-60)"; e=$(LC_ALL=C /bin/kill -0 -- "-$pid" 2>&1); echo "  group of the run rc=$? $e"; e=$(LC_ALL=C /bin/kill -0 "-$pid" 2>&1); echo "  without -- rc=$? $e"; done
+HELD_PROBE = """for f in /tmp/crewship-direct-*.pid; do [ -f "$f" ] || continue; read -r pid stamp < "$f"; echo "file $f pid=$pid stamp=$stamp stat=$(cat /proc/$pid/stat 2>&1 | cut -c1-60)"; e=$(LC_ALL=C /bin/kill -0 -- "-$pid" 2>&1); echo "  group of the run rc=$? $e"; e=$(LC_ALL=C /bin/kill -0 "-$pid" 2>&1); echo "  without -- rc=$? $e"; done
 e=$(LC_ALL=C /bin/kill -0 $$ 2>&1); echo "self rc=$? $e"; g=$(awk '{print $5}' /proc/$$/stat); e=$(LC_ALL=C /bin/kill -0 -- "-$g" 2>&1); echo "own group $g rc=$? $e"; e=$(LC_ALL=C /bin/kill -0 "-$g" 2>&1); echo "own group without -- rc=$? $e"; id -u; cat /proc/self/attr/current"""
 def probe(chat):
     """What the liveness check can see while a run is still held."""
     rid = str(last_run(chat).get('id')); log('probe: run', rid, json.dumps(last_run(chat))[:500])
     item = re.search(r'work item (\w+)', send('one', chat, 'SAY<<PROBE>>', t=60)[1]); log('probe: work item', json.dumps(js('work', 'get', item.group(1)))[:1500] if item else 'not named')
     for u in ('', '--user 0 '):
-        for line in sh(ENGINE + ' exec ' + u + '$(' + ENGINE + " ps -q | head -1) sh -c '" + PROBE.replace("'", "'\\''") + "'", 30).splitlines(): log('probe', u or 'agent', '|', line[:230])
+        for line in sh(ENGINE + ' exec ' + u + '$(' + ENGINE + " ps -q | head -1) sh -c '" + HELD_PROBE.replace("'", "'\\''") + "'", 30).splitlines(): log('probe', u or 'agent', '|', line[:230])
     log('probe: execs', sh(ENGINE + ' inspect $(' + ENGINE + " ps -q | head -1) --format '{{.ExecIDs}} {{.AppArmorProfile}}'")[:600])
 def safe(f):
     try: f()
