@@ -338,7 +338,8 @@ administrator (`403`).
 
 Signs a person out of one device. The session is marked revoked with reason
 `admin_revoke`, and an audit entry `user.session_revoked` is written. Other
-devices and CLI tokens are untouched.
+devices and CLI tokens stay signed in, but all agents working for the person
+stop.
 
 **Required role:** ADMIN or OWNER, with the same reach rules as the sessions
 list above.
@@ -361,7 +362,7 @@ Signs a person out of every device. Sessions are marked revoked with reason
 `admin_invalidate` — the reason the host-side `crewship admin
 invalidate-sessions` writes — and an audit entry `user.sessions_revoked` is
 written. The password stays as it is; CLI tokens are separate credentials and
-stay valid.
+stay valid. All agents working for the person stop.
 
 **Required role:** ADMIN or OWNER, with the same reach rules as above.
 

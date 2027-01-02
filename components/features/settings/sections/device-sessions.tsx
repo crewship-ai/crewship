@@ -243,8 +243,10 @@ export function DeviceSessions({
         description={`This ends ${others.length} other session${others.length === 1 ? "" : "s"}.`}
         consequences={[
           { tone: "lost", text: `${others.length} other browser${others.length === 1 ? "" : "s"} and device${others.length === 1 ? "" : "s"} must sign in again` },
+          { tone: "lost", text: "Agents started from those devices stop" },
           { tone: "kept", text: "This device stays signed in" },
           { tone: "kept", text: "CLI tokens are not affected — revoke those individually below" },
+          { tone: "kept", text: "Agents started with a CLI token keep working" },
         ]}
         confirmLabel={`Sign out ${others.length} device${others.length === 1 ? "" : "s"}`}
         destructive

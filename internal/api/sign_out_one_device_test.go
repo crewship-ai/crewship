@@ -1,11 +1,15 @@
 package api
 
 import (
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
+
 	"github.com/crewship-ai/crewship/internal/auth"
+	"github.com/crewship-ai/crewship/internal/auth/sessions"
 	"github.com/crewship-ai/crewship/internal/chataudience"
 )
 
@@ -146,6 +150,61 @@ func TestRevokedTokenEndsOnlyItsOwnAgent(t *testing.T) {
 			mustExec(t, f.rig.db, `UPDATE cli_tokens SET revoked_at='2027-01-01T00:00:00Z' WHERE id=?`, revoked)
 			if err := f.pages.checkArtifactRunPrincipal(t.Context(), &f.a); (err != nil) != ends {
 				t.Errorf("after: %v", err)
+			}
+		})
+	}
+}
+
+// A new password ends everything the person started, also from the browser that
+// changes it and with a command line token that keeps working.
+func TestPasswordChangeEndsAllWork(t *testing.T) {
+	for name, tc := range map[string]struct{ kind, id, without string }{
+		"from another browser":                     {AuthKindSession, "another", ""},
+		"from this browser":                        {AuthKindSession, "this", ""},
+		"from this browser, the only one":          {AuthKindSession, "this", "DELETE FROM user_sessions WHERE id!='this'"},
+		"with a token":                             {AuthKindCLIToken, "token", ""},
+		"with a token, no other browser signed in": {AuthKindCLIToken, "token", "DELETE FROM user_sessions WHERE id!='this'"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newArtifactPrincipalFixture(t)
+			db, bearer := f.rig.db, ""
+			hash, err := bcrypt.GenerateFromPassword([]byte("oldpassword1"), bcrypt.MinCost)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustExec(t, db, `UPDATE users SET email='me@example.com',hashed_password=? WHERE id=?`, string(hash), f.a.HumanUserID)
+			later := time.Now().Add(time.Hour).UTC()
+			for _, id := range []string{"this", "another"} {
+				mustExec(t, db, `INSERT INTO user_sessions(id,user_id,expires_at) VALUES(?,?,?)`, id, f.a.HumanUserID, later.Format(time.RFC3339))
+			}
+			mustExec(t, db, `INSERT INTO cli_tokens(id,user_id,name,token_hash,tier,scopes) VALUES('token',?,'t',?,'STANDARD','["*"]')`, f.a.HumanUserID, hashStandard("crewship_cli_synthetic-password"))
+			if tc.without != "" {
+				mustExec(t, db, tc.without)
+			}
+			user := &AuthUser{ID: f.a.HumanUserID, CredentialExpiresAt: later, SessionID: tc.id}
+			if tc.kind == AuthKindCLIToken {
+				user, bearer = &AuthUser{ID: f.a.HumanUserID, TokenID: tc.id}, "crewship_cli_synthetic-password"
+			}
+			source, err := captureOriginalHumanCredential(t.Context(), db, user, tc.kind, bearer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.receipt, err = NewInternalHandler(db, "synthetic-master", newTestLogger()).originalHumanChatReceipt(t.Context(), f.a.ChatID, f.a.HumanUserID, nil, source)
+			if err != nil || f.receipt == nil {
+				t.Fatal(f.receipt, err)
+			}
+			f.admit(t)
+			if err := f.pages.checkArtifactRunPrincipal(t.Context(), &f.a); err != nil {
+				t.Fatal("before:", err)
+			}
+			w := httptest.NewRecorder()
+			NewUserProfileHandler(db, newTestLogger(), sessions.NewDBStore(db)).ChangePassword(w, selfReq(t, "POST", "/api/v1/users/me/password",
+				map[string]string{"current_password": "oldpassword1", "new_password": "brandnew123"}, f.a.HumanUserID, "this"))
+			if w.Code != 200 {
+				t.Fatalf("change: %d %s", w.Code, w.Body)
+			}
+			if err := f.pages.checkArtifactRunPrincipal(t.Context(), &f.a); err == nil {
+				t.Error("the agent goes on after the password change")
 			}
 		})
 	}

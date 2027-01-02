@@ -393,6 +393,8 @@ Lists the caller's active (non-revoked) sessions, newest-active first.
 
 Flips `revoked_at` on a single session owned by the caller. The 404 path covers both "doesn't exist" and "doesn't belong to you" so callers can't enumerate other users' session ids by guessing.
 
+Agents started from that device stop. Agents started from other devices or with a CLI token keep working. When an administrator signs a person out, even of one device, all agents working for that person stop.
+
 **Auth:** required.
 
 **Path parameters:**

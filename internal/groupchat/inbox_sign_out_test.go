@@ -9,7 +9,7 @@ import (
 )
 
 // A request in a channel ends with the sign-in or token it was sent with, and
-// with no other. Requests stored before that was recorded go on.
+// with no other.
 func TestChannelRequestEndsWithItsOwnSignIn(t *testing.T) {
 	for name, tc := range map[string]struct {
 		kind, query string
@@ -19,7 +19,13 @@ func TestChannelRequestEndsWithItsOwnSignIn(t *testing.T) {
 		"another browser signs out": {"session", `UPDATE user_sessions SET revoked_at='2027-01-01' WHERE id='other'`, false},
 		"its token is revoked":      {"cli_token", `UPDATE cli_tokens SET revoked_at='2027-01-01' WHERE id='mine'`, true},
 		"another token is revoked":  {"cli_token", `UPDATE cli_tokens SET revoked_at='2027-01-01' WHERE id='other'`, false},
-		"sent before the upgrade":   {"", `UPDATE user_sessions SET revoked_at='2027-01-01'`, false},
+		// Stored before that was recorded: any sign-out since then ends it.
+		"older, another browser signs out":  {"", `UPDATE user_sessions SET revoked_at='2999-01-01T00:00:00Z' WHERE id='other'`, true},
+		"older, a token is revoked":         {"", `UPDATE cli_tokens SET revoked_at='2999-01-01 00:00:00' WHERE id='other'`, true},
+		"older, signed out the same second": {"", `UPDATE user_sessions SET revoked_at=(SELECT created_at FROM workspace_conversation_agent_jobs ORDER BY created_at DESC LIMIT 1) WHERE id='other'`, true},
+		"older, unreadable time":            {"", `UPDATE user_sessions SET revoked_at='soon' WHERE id='other'`, true},
+		"older, signed out before it":       {"", `UPDATE user_sessions SET revoked_at='2020-01-01T00:00:00Z' WHERE id='other'`, false},
+		"older, someone else signs out":     {"", `UPDATE user_sessions SET revoked_at='2999-01-01T00:00:00Z',user_id='u1' WHERE id='other'`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, db, conversation, _ := seedInboxJob(t)

@@ -258,6 +258,12 @@ func (h *UserProfileHandler) ChangePassword(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	// Ends all work started before the change, also from this browser and with
+	// CLI tokens that stay valid. Revoking sessions ends only their own.
+	if _, err := tx.ExecContext(r.Context(), `UPDATE users SET authority_revision=authority_revision+1 WHERE id=?`, user.ID); err != nil {
+		replyInternalError(w, h.logger, "end earlier work on password change", err)
+		return
+	}
 	ids, notify, err := passwordSessionsTx(r.Context(), tx, h.sessions, user.ID, user.SessionID)
 	if err != nil {
 		replyInternalError(w, h.logger, "revoke sessions on password change", err)

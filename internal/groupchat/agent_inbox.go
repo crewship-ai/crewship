@@ -31,8 +31,8 @@ type AgentInboxMessage struct {
 
 // Sender provenance is captured by Send in the accepting transaction. A new
 // membership or account epoch cannot revive old requests after revocation. The
-// request also ends with the sign-in or token it was sent with; older ones
-// recorded none.
+// request also ends with the sign-in or token it was sent with. Older ones
+// recorded none, so any sign-out or revoked token since then ends them.
 const liveInboxJob = `c.kind='channel' AND c.visibility='public' AND a.workspace_id=c.workspace_id AND a.deleted_at IS NULL
  AND EXISTS(SELECT 1 FROM crews cr WHERE cr.id=a.crew_id AND cr.workspace_id=c.workspace_id AND cr.deleted_at IS NULL)
  AND EXISTS(SELECT 1 FROM workspace_conversation_agents ca WHERE ca.conversation_id=c.id AND ca.agent_id=a.id)
@@ -42,7 +42,9 @@ const liveInboxJob = `c.kind='channel' AND c.visibility='public' AND a.workspace
  OR (json_valid(j.read_authority_json) AND j.read_source_sha256 IS NOT NULL AND original.id=json_extract(j.read_authority_json,'$.member_id')
  AND original.access_revision=json_extract(j.read_authority_json,'$.member_revision')
  AND usr.authority_revision=json_extract(j.read_authority_json,'$.user_revision')
- AND CASE COALESCE(json_extract(j.read_authority_json,'$.source_kind'),'') WHEN '' THEN 1
+ AND CASE COALESCE(json_extract(j.read_authority_json,'$.source_kind'),'') WHEN '' THEN
+  NOT EXISTS(SELECT 1 FROM user_sessions s WHERE s.user_id=usr.id AND s.revoked_at IS NOT NULL AND COALESCE(datetime(s.revoked_at)>=datetime(j.created_at),1))
+  AND NOT EXISTS(SELECT 1 FROM cli_tokens t WHERE t.user_id=usr.id AND t.revoked_at IS NOT NULL AND COALESCE(datetime(t.revoked_at)>=datetime(j.created_at),1))
  WHEN 'session' THEN EXISTS(SELECT 1 FROM user_sessions s WHERE s.id=json_extract(j.read_authority_json,'$.source_id') AND s.user_id=usr.id AND s.revoked_at IS NULL)
  WHEN 'cli_token' THEN EXISTS(SELECT 1 FROM cli_tokens t WHERE t.id=json_extract(j.read_authority_json,'$.source_id') AND t.user_id=usr.id AND t.revoked_at IS NULL)
  ELSE 0 END)))`
