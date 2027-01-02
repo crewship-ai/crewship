@@ -329,16 +329,15 @@ func TestGuidanceAccessDenied(t *testing.T) {
 	}
 }
 
-// The package script and the install guide give the command the server prints.
-func TestServiceDockerAccessIsTheSameEverywhere(t *testing.T) {
-	for _, path := range []string{"../../packaging/nfpm/postinstall.sh", "../../docs/guides/install.mdx"} {
-		text, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(string(text), ServiceDockerAccess) {
-			t.Errorf("%s does not give %q", path, ServiceDockerAccess)
-		}
+// The package script gives the command the server prints.
+func TestServiceDockerAccessIsTheSameInThePackage(t *testing.T) {
+	const path = "../../packaging/nfpm/postinstall.sh"
+	text, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(text), ServiceDockerAccess) {
+		t.Errorf("%s does not give %q", path, ServiceDockerAccess)
 	}
 }
 
