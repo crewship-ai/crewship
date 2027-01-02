@@ -1,0 +1,1 @@
+- **A quick press on Download always counts.** In Firefox and Safari, a press in the instant the Word or Sheet download button appeared could do nothing.
