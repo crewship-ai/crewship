@@ -1,0 +1,1 @@
+- **Codex agents find their Crewship tools.** Codex lists no MCP tool until the model searches for it. Its instructions now say so and name the tools for memory, routines, documents, questions to a person and issues.

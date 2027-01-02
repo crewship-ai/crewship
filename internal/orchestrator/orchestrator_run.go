@@ -1881,6 +1881,13 @@ func (o *Orchestrator) assembleSystemPrompt(ctx context.Context, req *AgentRunRe
 		}
 	}
 
+	o.mu.RLock()
+	crewshipTools := o.sidecarEnabled && !req.SkipSidecar
+	o.mu.RUnlock()
+	if crewshipTools {
+		promptBuf.WriteString(codexToolSearchNote(*req))
+	}
+
 	// The workspace preference controls conversation, independently of product copy.
 	promptBuf.WriteString("\n\n[LANGUAGE]\n")
 	promptBuf.WriteString(ReplyLanguageInstruction(req.PreferredLanguage))
