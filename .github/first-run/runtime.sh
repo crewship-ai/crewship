@@ -14,7 +14,6 @@ elif [ "$RUNTIME_KIND" = podman-rootless ]; then
   sudo usermod --add-subuids 300000-365535 --add-subgids 300000-365535 crewship
   echo 'host sets for every account:'; grep -n XDG_RUNTIME_DIR /etc/environment /etc/security/pam_env.conf || echo nothing
   sudo sed -i '/^XDG_RUNTIME_DIR=/d' /etc/environment
-  sudo mkdir -p /etc/systemd/user/podman.service.d; printf '[Service]\nEnvironment=XDG_RUNTIME_DIR=%%t\n' | sudo tee /etc/systemd/user/podman.service.d/own.conf > /dev/null
   sudo loginctl enable-linger crewship; sleep 3
   ls -ld /run/user/$U /run/user/$U/bus || true; systemctl is-active user@$U || true
   sudo systemctl --user -M crewship@ enable --now podman.socket || {
