@@ -265,6 +265,10 @@ requesting socket. `queue_remove` and `queue_send_now` are answered there with:
  "payload":{"session_id":"chat_abc123","item_id":"cq_0f3a…","action":"queue_send_now","ok":true,"started":true,"request_id":"r2"}}
 ```
 
+`queue_remove` also takes the `message_id` of an entry in `place_waits` or
+`credential_waits`: the message stays in the chat and no longer runs on its own.
+One that is starting already is answered with `not_found`; stop its run instead.
+
 Only a message's author may remove it or send it now. On failure `ok` is
 `false` and `error` is `not_found`, `not_author` or `unavailable`.
 `queue_send_now` moves the message to the front; `started` is `true` when the
@@ -326,6 +330,10 @@ Cancel an in-progress agent chat response.
   }
 }
 ```
+
+When nothing runs in the chat, it takes back the caller's messages that wait
+there (`place_waits`, `credential_waits`): they stay in the chat and no longer
+run on their own. That counts as cancelled.
 
 With optional `payload.request_id` (at most 128 bytes), the server answers
 privately on the requesting socket. When a run of the caller's is active on
@@ -726,6 +734,14 @@ credential waits change, and as the answer to `queue_list`:
   `crew_capacity` and `server_capacity`: the agent is free, but its crew or the
   server has no free place to run it. Treat an
   unknown value as a generic wait for the agent.
+- `place_waits` (only when there are any) lists saved messages that run on their
+  own once the crew or the server has a free run place, in the shape of
+  `credential_waits` without `provider`: the first message of a crew whose
+  environment was being built, or one that lost its place while it was starting.
+  They survive a restart, have no time limit, and the queue runs after them.
+  A message saved behind one of them waits as well, so the chat keeps its order.
+  Their not-run note and `error` event carry `metadata.waiting_for_place: true`,
+  only for a message sent with `queue_if_busy`.
 - The queue survives a server restart. A chat whose messages waited only for
   their agent (it worked elsewhere, or the chat's last run had ended
   successfully and the next message had not started) stays `queued` and

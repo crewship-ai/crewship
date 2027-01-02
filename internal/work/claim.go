@@ -249,6 +249,15 @@ func (s *Store) Claim(ctx context.Context, opts ClaimOptions) (*Claimed, error) 
 			// yields only to a chat that is already starting.
 			continue
 		}
+		if ok {
+			free, err := s.leavesPromisedPlacesTx(ctx, tx, it, opts.Limits, live)
+			if err != nil {
+				return nil, err
+			}
+			if !free {
+				continue
+			}
+		}
 		if !ok {
 			// The scan already filtered on every per-row rule, so this branch
 			// means the SQL and the Go rules disagree. Keep going — but see the

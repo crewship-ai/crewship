@@ -1,0 +1,1 @@
+- **A routine no longer takes the crew's last place from a chat that is just starting.** Background work already left the last place of a full server to such a chat, but not the last place of its crew: the chat's message was saved, did not run, and had to be sent again.

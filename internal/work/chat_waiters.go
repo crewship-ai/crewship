@@ -58,6 +58,9 @@ type ChatDemand interface {
 	// probe answered open and whose turn has not yet taken its ledger place.
 	// An aged background item yields only to these.
 	ChatsStarting(agentID string) (serverAgents int, forAgent bool)
+	// StartingAgents names the agents ChatsStarting counts: each has a place
+	// promised, in its crew too, that the ledger does not show yet.
+	StartingAgents() []string
 }
 
 type agentWakerHolder struct{ w AgentWaker }
@@ -137,6 +140,25 @@ func backgroundYieldsToChat(it *Item, lim Limits, live liveCounts, aged bool) bo
 	return serverAgents > 0 && live.total+1+serverAgents > lim.ServerTotal
 }
 
+// leavesPromisedPlacesTx reports whether a background candidate that fits now
+// still fits once every chat that is starting has taken its place. Unlike
+// backgroundYieldsToChat it also counts the places of the candidate's crew.
+func (s *Store) leavesPromisedPlacesTx(ctx context.Context, tx rowQuerier, it *Item, lim Limits, live liveCounts) (bool, error) {
+	h := chatDemand.Load()
+	if h == nil || it.Class != ClassBackground {
+		return true, nil
+	}
+	starting := h.d.StartingAgents()
+	if len(starting) == 0 {
+		return true, nil
+	}
+	beside, err := startingTurns(ctx, tx, it.AgentID, starting)
+	if err != nil || len(beside) == 0 {
+		return err == nil, err
+	}
+	return s.admitsBesideTx(ctx, tx, it, lim, live, beside...)
+}
+
 // ChatAdmission is the ledger's answer for a chat turn that has not started.
 type ChatAdmission struct {
 	// Open: BeginHostChat would admit a turn of this chat right now.
@@ -191,7 +213,7 @@ func (s *Store) HostChatAdmission(ctx context.Context, agentID, chatID string, s
 	}
 	// Read before the live runs: a turn that takes its place in between is
 	// counted twice, never missed.
-	beside, err := s.startingTurns(ctx, agentID, starting)
+	beside, err := startingTurns(ctx, s.db, agentID, starting)
 	if err != nil {
 		return ChatAdmission{}, err
 	}
@@ -232,14 +254,14 @@ func (s *Store) HostChatAdmission(ctx context.Context, agentID, chatID string, s
 
 // startingTurns returns the turns of the other starting agents that hold no
 // chat place in the ledger yet.
-func (s *Store) startingTurns(ctx context.Context, agentID string, starting []string) ([]*Item, error) {
+func startingTurns(ctx context.Context, q rowQuerier, agentID string, starting []string) ([]*Item, error) {
 	var turns []*Item
 	for _, other := range starting {
 		if other == "" || other == agentID {
 			continue
 		}
 		turn := &Item{Class: ClassChat, AgentID: other}
-		err := s.db.QueryRowContext(ctx, liveSlotsCTE+`SELECT COALESCE(crew_id,'') FROM agents WHERE id=?
+		err := q.QueryRowContext(ctx, liveSlotsCTE+`SELECT COALESCE(crew_id,'') FROM agents WHERE id=?
 			AND NOT EXISTS (SELECT 1 FROM live_slots WHERE live_slots.agent_id=agents.id AND class='chat')`, other).Scan(&turn.CrewID)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue

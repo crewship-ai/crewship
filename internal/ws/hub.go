@@ -175,6 +175,10 @@ type MessageNotRun struct {
 func (e *MessageNotRun) Error() string { return e.Err.Error() }
 func (e *MessageNotRun) Unwrap() error { return e.Err }
 
+// ErrWaitsForPlace: the message is saved and starts on its own once its crew or
+// the server has a free run place. The handler has told the chat.
+var ErrWaitsForPlace = errors.New("the message waits for a free run place")
+
 // ErrRunCancelled reports a confirmed execution stop with recorded terminal
 // cancellation. Ambient context cancellation or observer detachment is insufficient.
 var ErrRunCancelled = errors.New("agent run cancellation confirmed")

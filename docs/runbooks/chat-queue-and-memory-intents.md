@@ -18,7 +18,8 @@ hand edit can start a message twice or publish memory a run no longer owns.
 | What | Where |
 |---|---|
 | Queued chat messages | table `chat_queued_messages` (`state` is `queued`, `paused` or `starting`; `agent_id` set while it waits for its agent to finish elsewhere; `not_run_reason`; `client_message_id`) |
-| Messages waiting for a model credential | table `chat_credential_waits` (`state` is `waiting` or `starting`) |
+| Messages waiting for a model credential | table `chat_credential_waits` with an empty `reason` (`state` is `waiting` or `starting`) |
+| Saved messages waiting for a free run place | the same table with `reason` = `place` |
 | A first message queued by the New chat page | `chat_start_requests.queued_item_id` |
 | What an agent is busy with | `crewship work list --agent <slug> --open`, `crewship work get <work-id>`; tables `work_items`, `work_attempts` (`lease_expires_at`, `generation`, `ended_at`). Routine steps and legacy assignments are not work items: `crewship agent runs <slug>`, `crewship run list`, `crewship routine runs <slug>` |
 | Memory writes | table `memory_mutations` (`state` is `intent`, `renamed`, `confirmed` or `conflicted`); per-file anchor `memory_revisions` |

@@ -76,6 +76,7 @@ type ledgerWait struct {
 	server     bool
 	crew       bool // the place it waits for is the crew's
 	starting   bool
+	session    bool // the chat's own previous turn is in the way now, not capacity
 	agedPassed bool
 	seq        uint64
 }
@@ -165,14 +166,14 @@ func (b *Bridge) ledgerAdmissionLocked(ctx context.Context, agentID, chatID stri
 	}
 	if got.Open {
 		if noted {
-			w.starting = true
+			w.starting, w.session = true, false
 			b.ledger.waiting[agentID][chatID] = w
 		}
 		return ledgerOpen
 	}
 	if got.SessionBusy {
 		if noted {
-			w.starting = false
+			w.starting, w.session = false, true
 			b.ledger.waiting[agentID][chatID] = w
 		}
 		return ledgerSessionBusy
@@ -234,7 +235,7 @@ func (b *Bridge) capacityWait(chatID string) string {
 	b.ledger.mu.Lock()
 	defer b.ledger.mu.Unlock()
 	for _, chats := range b.ledger.waiting {
-		if w, ok := chats[chatID]; ok && w.server && !w.starting {
+		if w, ok := chats[chatID]; ok && w.server && !w.starting && !w.session {
 			if w.crew {
 				return heldCrewCapacity
 			}
@@ -297,7 +298,11 @@ func (b *Bridge) pruneLedgerWaits(ctx context.Context) {
 		ctx, cancel := context.WithTimeout(ctx, ledgerProbeTimeout)
 		defer cancel()
 		for _, p := range snap {
-			if waits, err := b.queue.WaitsForAgent(ctx, p.chatID, p.agentID); err == nil && !waits {
+			waits, err := b.queue.WaitsForAgent(ctx, p.chatID, p.agentID)
+			if err == nil && !waits {
+				waits, err = b.queue.WaitsForPlace(ctx, p.chatID, "")
+			}
+			if err == nil && !waits {
 				gone = append(gone, p)
 			}
 		}
@@ -363,6 +368,28 @@ func (b *Bridge) ChatsStarting(agentID string) (serverAgents int, forAgent bool)
 	return b.countLedgerWaits(agentID, true)
 }
 
+// StartingAgents implements work.ChatDemand.
+func (b *Bridge) StartingAgents() []string {
+	b.ledger.mu.Lock()
+	defer b.ledger.mu.Unlock()
+	agents := make([]string, 0, len(b.ledger.starting))
+	for a := range b.ledger.starting {
+		agents = append(agents, a)
+	}
+	for a, chats := range b.ledger.waiting {
+		if b.ledger.starting[a] {
+			continue
+		}
+		for _, w := range chats {
+			if w.starting {
+				agents = append(agents, a)
+				break
+			}
+		}
+	}
+	return agents
+}
+
 func (b *Bridge) countLedgerWaits(agentID string, startingOnly bool) (serverAgents int, forAgent bool) {
 	b.ledger.mu.Lock()
 	defer b.ledger.mu.Unlock()
@@ -411,6 +438,7 @@ func (w ledgerWaker) WakeAgentMailbox(agentID string) {
 
 func (w ledgerWaker) wake(agentID string) {
 	w.b.pruneLedgerWaits(context.Background())
+	w.b.pokePlaceWaits()
 	agents := append([]string{agentID}, w.b.ledgerWaitingAgents()...)
 	seen := make(map[string]bool, len(agents))
 	for _, a := range agents {

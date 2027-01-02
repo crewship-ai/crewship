@@ -51,6 +51,9 @@ func TestLedgerPlace_ASecondAgentWaitsWhileTheFirstIsStarting(t *testing.T) {
 			if agents, forAgent := b.ChatsStarting("agent-1"); agents != 1 || !forAgent {
 				t.Errorf("ChatsStarting = %d %v, want background work to leave the promised place", agents, forAgent)
 			}
+			if got := b.StartingAgents(); len(got) != 1 || got[0] != "agent-1" {
+				t.Errorf("StartingAgents = %v, want agent-1", got)
+			}
 
 			second := make(chan error, 1)
 			go func() {

@@ -119,7 +119,7 @@ func (h *AgentHandler) holdChatStates(r *http.Request, workspaceID, agentID stri
 	for _, id := range chatIDs {
 		args = append(args, id)
 	}
-	rows, err := h.db.QueryContext(r.Context(), `SELECT DISTINCT chat_id FROM chat_credential_waits WHERE chat_id IN (`+in+`)`, args...)
+	rows, err := h.db.QueryContext(r.Context(), `SELECT DISTINCT chat_id FROM chat_credential_waits WHERE reason = '' AND chat_id IN (`+in+`)`, args...)
 	if err != nil {
 		return err
 	}
