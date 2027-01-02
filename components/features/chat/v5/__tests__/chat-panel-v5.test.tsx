@@ -15,7 +15,7 @@ const render = (ui: ReactElement) => testingRender(ui, {
 const state = vi.hoisted(() => ({ fetch: vi.fn(), payer: "ready", blocking: true, role: "MEMBER", decisions: [] as unknown[] }))
 const chat = vi.hoisted(() => ({
   turns: [] as unknown[], isStreaming: false, runState: null as unknown, modelRetry: null as unknown, editAndResend: vi.fn(),
-  queue: { state: { chatId: "chat1", items: [] as unknown[], paused: false, credentialWaits: [] as unknown[] }, enqueue: vi.fn(() => true), remove: vi.fn(() => true), removeForEdit: vi.fn<(_id: string, _onRemoved: () => void) => "sent" | "offline">(() => "sent"), sendNow: vi.fn(() => true), refresh: vi.fn(() => true) },
+  queue: { state: { chatId: "chat1", items: [] as unknown[], paused: false, credentialWaits: [] as unknown[] }, enqueue: vi.fn(() => true), remove: vi.fn(() => true), removeForEdit: vi.fn<(_id: string, _content: string, _onReturned?: () => void) => "sent" | "offline">(() => "sent"), sendNow: vi.fn(() => true), refresh: vi.fn(() => true) },
 }))
 const chatOptions = vi.hoisted(() => [] as { agentId?: string | null }[])
 vi.mock("@/hooks/use-chat", () => ({ useChat: (options: { agentId?: string | null }) => (chatOptions.push(options), { sendMessage: vi.fn(), stopGeneration: vi.fn(), regenerateLastTurn: vi.fn(), loadHistory: vi.fn(), markHistoryUnavailable: vi.fn(), markHistoryDenied: vi.fn(), resubscribeSession: vi.fn(), connectionStatus: "connected", ...chat }) }))
@@ -211,7 +211,7 @@ describe("ChatPanel design", () => {
     expect(toast.error).toHaveBeenCalledWith("Not connected — your message is still here. Try again when chat reconnects.")
   })
 
-  it("design=v5 Edit returns a queued message to the composer after confirmation", async () => {
+  it("design=v5 Edit hands the queued message's text over before it is removed", async () => {
     chat.isStreaming = true
     chat.queue.state = { chatId: "chat1", paused: false, credentialWaits: [], items: [
       { id: "q1", chatId: "chat1", userId: "h1", content: "Also check Q2", attachments: [], position: 1, state: "queued", createdAt: new Date() },
@@ -221,10 +221,8 @@ describe("ChatPanel design", () => {
     setup("v5")
     expect(await screen.findAllByRole("button", { name: /^Edit queued message/ })).toHaveLength(1)
     fireEvent.click(screen.getByRole("button", { name: "Edit queued message: Also check Q2" }))
-    expect(chat.queue.removeForEdit).toHaveBeenCalledWith("q1", expect.any(Function))
-    expect(screen.getByRole("textbox", { name: "Message" })).toHaveAttribute("data-context", "")
-    act(() => { chat.queue.removeForEdit.mock.lastCall?.[1]() })
-    await waitFor(() => expect(screen.getByRole("textbox", { name: "Message" })).toHaveAttribute("data-context", "Also check Q2"))
+    // The hook keeps the words and puts them in this chat's box (use-chat-queue-edit.test.ts).
+    expect(chat.queue.removeForEdit).toHaveBeenCalledWith("q1", "Also check Q2", expect.any(Function))
   })
 
   it("design=v5 Edit leaves the composer alone when the queue could not be reached", async () => {

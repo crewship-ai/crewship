@@ -366,6 +366,102 @@ func TestLedgerAdmission_ServerFullWithOptInStillQueues(t *testing.T) {
 	}
 }
 
+// fullCrewBridge is a bridge whose crew has no run place, with "first"
+// queued in queueChat. Nothing has woken the mailbox when it returns.
+func fullCrewBridge(t *testing.T) (*Bridge, *chatqueue.Store, *conversation.Store, *fakeLedger, *ws.MessageQueued) {
+	t.Helper()
+	b, store, _, conv := surfaceBridge(t, queueChatInfo(), successContainer())
+	ledger := &fakeLedger{}
+	b.SetChatLedger(ledger)
+	return b, store, conv, ledger, queueSend(t, b, "user-1", queueChat, "first")
+}
+
+func sendOptedIn(t *testing.T, b *Bridge, text string) {
+	t.Helper()
+	err := b.HandleChatMessage(context.Background(), "user-1", queueChat, text, func(ws.ChatEvent) {}, ledgerQueueOptIn)
+	var queued *ws.MessageQueued
+	if err != nil && !errors.As(err, &queued) {
+		t.Fatalf("send %q: %v", text, err)
+	}
+}
+
+func wantSavedOrder(t *testing.T, b *Bridge, conv *conversation.Store, want ...string) {
+	t.Helper()
+	waitFor(t, fmt.Sprintf("%v to run", want), func() bool {
+		return len(savedOrder(conv, queueChat)) >= len(want) && settled(b, queueChat)
+	})
+	if got := savedOrder(conv, queueChat); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("messages ran in order %v, want %v", got, want)
+	}
+}
+
+// A message that waits for a run place keeps its turn: a later message of the
+// same chat, sent after a place came free but before the mailbox woke, joins
+// the queue behind it instead of running first.
+func TestLedgerAdmission_LaterSendDoesNotOvertakeTheChatsOwnQueue(t *testing.T) {
+	b, store, conv, ledger, _ := fullCrewBridge(t)
+	ledger.open.Store(true)
+	sendOptedIn(t, b, "second")
+	wantSavedOrder(t, b, conv, "first", "second")
+	if !queuesEmpty(store, queueChat) {
+		t.Fatal("a message stayed in the queue")
+	}
+}
+
+// The later message does not hang on an older one that will never run.
+func TestLedgerAdmission_LaterSendDoesNotWaitForAMessageThatCannotStart(t *testing.T) {
+	ctx := context.Background()
+	for name, hold := range map[string]func(*testing.T, *Bridge, *chatqueue.Store, string){
+		"removed": func(t *testing.T, b *Bridge, _ *chatqueue.Store, id string) {
+			if err := b.RemoveQueued(ctx, queueChat, id, "user-1"); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"paused": func(t *testing.T, _ *Bridge, store *chatqueue.Store, _ string) {
+			if _, err := store.PauseChat(ctx, queueChat); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"held by a credential wait": func(t *testing.T, _ *Bridge, store *chatqueue.Store, _ string) {
+			if err := store.AddWait(ctx, chatqueue.Wait{ChatID: queueChat, MessageID: "m0", UserID: "user-1", AgentID: "agent-1"}); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, store, conv, ledger, first := fullCrewBridge(t)
+			hold(t, b, store, first.ItemID)
+			ledger.open.Store(true)
+			sendOptedIn(t, b, "second")
+			wantSavedOrder(t, b, conv, "second")
+		})
+	}
+}
+
+// An older message removed after the later one joined the queue does not
+// leave the later one behind.
+func TestLedgerAdmission_RemovingTheOlderMessageLetsTheLaterOneRun(t *testing.T) {
+	b, _, conv, ledger, first := fullCrewBridge(t)
+	queueSend(t, b, "user-1", queueChat, "second")
+	if err := b.RemoveQueued(context.Background(), queueChat, first.ItemID, "user-1"); err != nil {
+		t.Fatal(err)
+	}
+	ledger.open.Store(true)
+	b.WakeAgentMailbox("agent-1") // the place's release
+	wantSavedOrder(t, b, conv, "second")
+}
+
+// "Send now" on the later message still puts it first.
+func TestLedgerAdmission_SendNowStillJumpsTheChatsOwnQueue(t *testing.T) {
+	b, _, conv, ledger, _ := fullCrewBridge(t)
+	second := queueSend(t, b, "user-1", queueChat, "second")
+	ledger.open.Store(true)
+	if started, err := b.SendQueuedNow(context.Background(), queueChat, second.ItemID, "user-1"); err != nil || !started {
+		t.Fatalf("send now: started %v, %v", started, err)
+	}
+	wantSavedOrder(t, b, conv, "second", "first")
+}
+
 // openThenFullLedger answers open to the first probe and "server full" after.
 type openThenFullLedger struct{ calls atomic.Int32 }
 
