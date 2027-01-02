@@ -2,6 +2,9 @@ package preflight
 
 import (
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -299,5 +302,93 @@ func TestGuidanceMissingPerOS(t *testing.T) {
 func TestGuidanceRunningIsEmpty(t *testing.T) {
 	if out := Guidance("darwin", Result{Status: RuntimeRunning}); out != "" {
 		t.Errorf("Guidance() for a running runtime should be empty, got:\n%s", out)
+	}
+}
+
+// A runtime this user may not open is neither stopped nor missing: the message
+// names the access, and never asks to start or install anything.
+func TestGuidanceAccessDenied(t *testing.T) {
+	service := Guidance("linux", Result{Status: RuntimeAccessDenied, Socket: "/var/run/docker.sock", User: "crewship"})
+	for _, want := range []string{`the user "crewship" may not open its socket /var/run/docker.sock`, ServiceDockerAccess} {
+		if !strings.Contains(service, want) {
+			t.Errorf("service guidance misses %q:\n%s", want, service)
+		}
+	}
+	person := Guidance("linux", Result{Status: RuntimeAccessDenied, Socket: "/var/run/docker.sock", User: "ana"})
+	if !strings.Contains(person, "sudo usermod -aG docker $USER") || strings.Contains(person, "systemctl") {
+		t.Errorf("guidance for a person:\n%s", person)
+	}
+	podman := Guidance("linux", Result{Status: RuntimeAccessDenied, Socket: "/run/podman/podman.sock"})
+	if strings.Contains(podman, "usermod") || !strings.Contains(podman, "/run/podman/podman.sock") {
+		t.Errorf("guidance for a Podman socket:\n%s", podman)
+	}
+	for _, text := range []string{service, person, podman} {
+		if strings.Contains(text, "not running") || strings.Contains(text, "start it") || strings.Contains(text, "none was found") {
+			t.Errorf("guidance speaks of a stopped or missing runtime:\n%s", text)
+		}
+	}
+}
+
+// The package script and the install guide give the command the server prints.
+func TestServiceDockerAccessIsTheSameEverywhere(t *testing.T) {
+	for _, path := range []string{"../../packaging/nfpm/postinstall.sh", "../../docs/guides/install.mdx"} {
+		text, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(text), ServiceDockerAccess) {
+			t.Errorf("%s does not give %q", path, ServiceDockerAccess)
+		}
+	}
+}
+
+// The package script speaks of a later Docker only on a host with no runtime.
+// It runs with stubs as its whole PATH, so it changes nothing here.
+func TestPostinstallMentionsDockerOnlyWithoutARuntime(t *testing.T) {
+	cat, err := exec.LookPath("cat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name           string
+		docker, podman bool
+		want           bool
+	}{
+		{"no runtime", false, false, true},
+		{"Docker", true, false, false},
+		{"Podman without Docker", false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := t.TempDir()
+			stub := func(name, body string) {
+				if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, name := range []string{"groupadd", "useradd", "usermod", "chown", "chmod"} {
+				stub(name, "exit 0")
+			}
+			stub("systemctl", `[ "$1" != is-active ]`)
+			if tc.docker {
+				stub("getent", "exit 0")
+			} else {
+				stub("getent", `[ "$2" != docker ]`)
+			}
+			if tc.podman {
+				stub("podman", "exit 0")
+			}
+			if err := os.Symlink(cat, filepath.Join(bin, "cat")); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("/bin/sh", "../../packaging/nfpm/postinstall.sh")
+			cmd.Env = []string{"PATH=" + bin}
+			out, err := cmd.CombinedOutput()
+			if err != nil || !strings.Contains(string(out), "Crewship installed") {
+				t.Fatalf("script: %v\n%s", err, out)
+			}
+			if got := strings.Contains(string(out), ServiceDockerAccess); got != tc.want {
+				t.Errorf("names the docker group: %v, want %v\n%s", got, tc.want, out)
+			}
+		})
 	}
 }
