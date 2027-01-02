@@ -93,9 +93,9 @@ func describeFailedRun(run failedRun) string {
 }
 
 type failedRun struct {
-	ID     string  `json:"id"`
-	Status string  `json:"status"`
-	Error  *string `json:"error_message"`
+	ID     string  `json:"id" yaml:"id"`
+	Status string  `json:"status" yaml:"status"`
+	Error  *string `json:"error_message" yaml:"error_message"`
 }
 
 // describeChatRunState is the human sentence for a run state.
