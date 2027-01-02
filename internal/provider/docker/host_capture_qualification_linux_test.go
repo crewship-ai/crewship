@@ -3,8 +3,11 @@
 package docker
 
 import (
+	"bytes"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -52,5 +55,18 @@ func TestHostCaptureQualificationTrustedPath(t *testing.T) {
 		if trustedHostHelperPath(path) {
 			t.Fatalf("invalid helper path %q admitted", path)
 		}
+	}
+}
+
+func TestCaptureRefusalIsExplainedOncePerContainerStart(t *testing.T) {
+	var logs bytes.Buffer
+	p := &Provider{logger: slog.New(slog.NewTextHandler(&logs, nil))}
+	const why = "protected capture unsupported: signal another process: permission denied"
+	for range 3 {
+		p.explainCaptureRefusal("c1", "monday", 125, []byte(why+"\n"))
+	}
+	p.explainCaptureRefusal("c1", "tuesday", 125, []byte(strings.Repeat("x", 257)))
+	if got := logs.String(); strings.Count(got, "\n") != 2 || strings.Count(got, why) != 1 {
+		t.Fatal(got)
 	}
 }

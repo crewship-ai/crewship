@@ -428,7 +428,7 @@ func TestChatRunAuditFailureFallbackDoesNotConfirmACompleteTurn(t *testing.T) {
 		t.Fatal("system fallback was mistaken for a complete failure turn")
 	}
 	messages, err := bridge.convStore.Read(t.Context(), "audit-fallback", 0, 0)
-	if err != nil || len(messages) != 1 || messages[0].Role != conversation.RoleSystem || messages[0].Content != orchestrator.ErrRunOutputIncomplete.Error() {
+	if err != nil || len(messages) != 1 || messages[0].Role != conversation.RoleSystem || messages[0].Content != "CLI failed "+orchestrator.ErrRunOutputIncomplete.Error() {
 		t.Fatalf("missing incomplete system turn after large record: %+v, %v", messages, err)
 	}
 }

@@ -224,6 +224,9 @@ func CaptureHost(ctx context.Context, input HostInput, executor HostExecutor) (R
 			}
 			mu.Unlock()
 			cancel()
+			// The rest is not kept, but it must be read: an engine does not
+			// report the end of a command while its output waits for a reader.
+			_, _ = io.Copy(io.Discard, reader)
 		}
 	}
 	go copyStream("stdout", execution.Stdout)

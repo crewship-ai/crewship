@@ -133,6 +133,7 @@ type PartAccumulator struct {
 	// and openType its type, so consecutive same-type deltas append in place.
 	open     int
 	openType string
+	text     strings.Builder // content of the open part: one append per delta, not one copy
 }
 
 // NewPartAccumulator returns an empty accumulator ready for Add.
@@ -161,9 +162,11 @@ func (a *PartAccumulator) Add(eventType, content string, metadata any) {
 	case "text", "thinking":
 		// Coalesce into the open part of the same type, else open a new one.
 		if a.open >= 0 && a.openType == eventType {
-			a.parts[a.open].Content += content
+			a.text.WriteString(content)
 			return
 		}
+		a.closeRun()
+		a.text.WriteString(content)
 		a.parts = append(a.parts, Part{Type: eventType, Content: content})
 		a.open = len(a.parts) - 1
 		a.openType = eventType
@@ -203,12 +206,22 @@ func (a *PartAccumulator) Add(eventType, content string, metadata any) {
 // thinking delta opens a fresh part. This is what segments text-after-tools
 // into its own bubble.
 func (a *PartAccumulator) closeRun() {
+	a.settle()
+	a.text = strings.Builder{}
 	a.open = -1
 	a.openType = ""
 }
 
+// settle gives the open part the text collected for it.
+func (a *PartAccumulator) settle() {
+	if a.open >= 0 {
+		a.parts[a.open].Content = a.text.String()
+	}
+}
+
 // Parts returns the assembled ordered parts. Safe to call once at end of turn.
 func (a *PartAccumulator) Parts() []Part {
+	a.settle()
 	return a.parts
 }
 

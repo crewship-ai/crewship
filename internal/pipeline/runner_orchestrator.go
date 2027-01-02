@@ -530,7 +530,7 @@ func (r *OrchestratorRunner) RunStep(ctx context.Context, req AgentStepRequest) 
 	runErr := r.stillAgreed(ctx, req, info)
 	if runErr == nil {
 		runErr = r.orch.RunAgent(ctx, runReq, finalHandler)
-		if errors.Is(runErr, orchestrator.ErrDetachedStillRunning) || errors.Is(runErr, orchestrator.ErrStoppedCommandMayFinish) {
+		if errors.Is(runErr, orchestrator.ErrDetachedStillRunning) || errors.Is(runErr, orchestrator.ErrStoppedCommandMayFinish) || errors.Is(runErr, orchestrator.ErrStopNotConfirmed) {
 			NoteLeftover(ctx)
 		}
 	}
@@ -788,7 +788,9 @@ func (r *OrchestratorRunner) resolveAgentID(ctx context.Context, workspaceID, cr
 
 // Unconfirmed detached execution remains admitted for its reconciliation owner.
 func (r *OrchestratorRunner) recordChildTerminal(ctx context.Context, runID string, runErr error) error {
-	if errors.Is(runErr, orchestrator.ErrDetachedStillRunning) {
+	// The recovery of protected output writes the end of a run that it still has to
+	// settle. A failure written here would contradict the result it finds.
+	if errors.Is(runErr, orchestrator.ErrDetachedStillRunning) || errors.Is(runErr, orchestrator.ErrHostCaptureUnconfirmed) {
 		return nil
 	}
 	terminalCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -797,6 +799,9 @@ func (r *OrchestratorRunner) recordChildTerminal(ctx context.Context, runID stri
 	var reason *string
 	if runErr != nil {
 		status = "FAILED"
+		if errors.Is(runErr, context.Canceled) && ctx.Err() != nil {
+			status = "CANCELLED"
+		}
 		message := runErr.Error()
 		reason = &message
 	}
