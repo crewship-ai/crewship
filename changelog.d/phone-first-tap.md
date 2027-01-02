@@ -1,0 +1,1 @@
+- **On a phone, the first tap on Send or Save counts.** The tab bar came back under the finger and moved the button, so the message or the change went through only on the second tap.
