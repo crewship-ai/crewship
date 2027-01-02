@@ -38,11 +38,18 @@ export function runImageFiles(rows: FileEntry[], runId: string, crewId?: string 
 }
 
 /** Why the run's images could not be read. `unreachable`: the server or the
- *  crew's files could not be reached (5xx, network). Anything else is a refusal. */
+ *  crew's files could not be reached (5xx, network). `membersOnly`: the files
+ *  belong to the crew's members and this person is not one. Anything else is a refusal. */
 export class RunImagesError extends Error {
-  constructor(readonly unreachable: boolean) { super("Images unavailable") }
+  constructor(readonly unreachable: boolean, readonly membersOnly = false) { super("Images unavailable") }
 }
 const failed = (response: Response) => new RunImagesError(response.status >= 500)
+/** Chatting with an agent does not take membership of its crew; opening the crew's files does. */
+async function failedListing(response: Response): Promise<RunImagesError> {
+  if (response.status !== 403) return failed(response)
+  const body: unknown = await response.json().catch(() => null)
+  return new RunImagesError(false, !!body && typeof body === "object" && "code" in body && body.code === "crew_members_only")
+}
 /** A request that never got an answer is an unreachable server, not a refusal. */
 async function reach(request: Promise<Response>): Promise<Response> {
   try { return await request } catch (error) {
@@ -59,7 +66,7 @@ export async function loadRunImages(opts: { agentId: string; workspaceId: string
   if (!profile || typeof profile !== "object" || !("mode" in profile) || profile.mode !== "trusted") return []
   const params = new URLSearchParams({ workspace_id: opts.workspaceId, recursive: "true", subdir: `runs/${opts.runId}` })
   const response = await reach(apiFetch(`/api/v1/agents/${encodeURIComponent(opts.agentId)}/files?${params}`, { signal: opts.signal, cache: "no-store" }))
-  if (!response.ok) throw failed(response)
+  if (!response.ok) throw await failedListing(response)
   const rows: unknown = await response.json()
   // A run with no files lists as null: crewshipd sends its empty list as
   // null and the agent file door forwards it as is. That is an empty run.
@@ -105,12 +112,12 @@ function VisibleRunImages({ agentId, workspaceId, chatId, runId, quiet = false }
   useRealtimeEventSafe("realtime.reconnected", refresh)
   // Whether this run has shown an image here. Only that fact is kept, never
   // bytes or names: a run that never showed one and whose files cannot be
-  // reached right now has nothing to report.
+  // reached right now, or are not for this person, has nothing to report.
   const [shown, setShown] = useState(false)
   const hasImages = (query.data?.length ?? 0) > 0
   useEffect(() => { if (hasImages) setShown(true) }, [hasImages])
   if (!viewer) return null
-  if (query.isError && query.error instanceof RunImagesError && query.error.unreachable && !shown && !hasImages) return null
+  if (query.isError && query.error instanceof RunImagesError && (query.error.unreachable || query.error.membersOnly) && !shown && !hasImages) return null
   // Never retain cached bytes/titles after a failed permission recheck.
   if (query.isError) return <div role="alert" className="text-xs text-muted-foreground">Images unavailable. <button type="button" className="underline coarse:min-h-[44px]" onClick={refresh}>Refresh images</button></div>
   // Only while the lookup actually runs: a query that is not enabled stays
