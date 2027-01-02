@@ -167,6 +167,9 @@ func (s *collaborationSubmissionRegistry) admitAgent(ctx context.Context, r *htt
 		}
 		var err error
 		captured, err = store.Check(r.WithContext(ctx), tx, handle, s.humans.scope, intent)
+		// The participant stays for the whole run. Every decision about it reads
+		// the lease as it is then.
+		captured.credentialExpiry = captured.admittedUntil
 		return err
 	})
 	if err != nil {
