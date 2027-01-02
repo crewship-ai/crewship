@@ -28,7 +28,7 @@ import { useRealtimeEvent, useRealtimeStatusSafe } from "@/hooks/use-realtime"
 import { useWorkspace } from "@/hooks/use-workspace"
 import { apiFetch } from "@/lib/api-fetch"
 import { fetchAllMissions } from "./inbox-v2-missions"
-import { inboxBulk } from "@/lib/api/inbox"
+import { inboxBulk, type InboxBulkResult } from "@/lib/api/inbox"
 import { isAdminTier } from "@/lib/permissions/tiers"
 import type { Mission } from "@/lib/types/mission"
 import { cn } from "@/lib/utils"
@@ -53,6 +53,18 @@ const VIEW_LABELS: Record<InboxV2View, string> = { action: "To handle", updates:
 interface InboxListState {
   filters?: Partial<InboxV2Filters>
   view?: InboxV2View | null
+}
+
+/** What a bulk action did, with what the server left alone: a count of the changed rows only hides the rest. */
+function reportBulk(result: InboxBulkResult, done: string, note?: string) {
+  const text = [
+    `${result.updated} ${done}`,
+    note,
+    result.skipped > 0 && `${result.skipped} not changed: ${result.skipped === 1 ? "it needs" : "they need"} a decision`,
+    result.not_found > 0 && `${result.not_found} no longer in your inbox`,
+  ].filter(Boolean).join(" · ")
+  if (result.updated > 0 || (!result.skipped && !result.not_found)) toast.success(text)
+  else toast.warning(text)
 }
 
 export function InboxV2() {
@@ -510,7 +522,7 @@ export function InboxV2() {
     const ids = entry.groupedItems?.map((item) => item.id) ?? []
     const result = await inboxBulk(workspaceId, ids, "resolved", "archived")
     if (!result.ok) throw new Error(result.error)
-    toast.success(`${result.result.updated} grouped updates archived`)
+    reportBulk(result.result, "grouped updates archived")
     setSelectedKey(null)
     await refreshAll()
   }
@@ -524,7 +536,7 @@ export function InboxV2() {
     if (ids.length === 0) return
     const result = await inboxBulk(workspaceId, ids, "read")
     if (!result.ok) return toast.error(result.error)
-    toast.success(`${result.result.updated} marked read`)
+    reportBulk(result.result, "marked read")
     await refreshAll()
   }
 
@@ -660,7 +672,7 @@ export function InboxV2() {
     const result = kind === "read" ? await inboxBulk(workspaceId, ids, "read") : await inboxBulk(workspaceId, ids, "resolved", "archived")
     if (!result.ok) return toast.error(result.error)
     const skipped = kind === "archive" ? pickedEntries.length - pickedEntries.filter((entry) => entry.source === "group" || (entry.inboxItem && inboxArchivable(entry.inboxItem))).length : 0
-    toast.success(`${result.result.updated} ${kind === "read" ? "marked read" : "archived"}${skipped ? ` · ${skipped} open ${skipped === 1 ? "decision stays" : "decisions stay"} until decided` : ""}`)
+    reportBulk(result.result, kind === "read" ? "marked read" : "archived", skipped ? `${skipped} open ${skipped === 1 ? "decision stays" : "decisions stay"} until decided` : undefined)
     setPicked(new Set())
     await refreshAll()
   }

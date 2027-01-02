@@ -30019,6 +30019,7 @@
             "items": {
               "enum": [
                 "completed",
+                "partial",
                 "failed",
                 "stopped",
                 "waiting",
