@@ -43,7 +43,8 @@ func PullImage(ctx context.Context, puller ImagePuller, ref string, logger *slog
 	if !errors.As(err, &failed) || !setupfail.IsTransient(err) && !brokenPull.MatchString(err.Error()) {
 		return err
 	}
-	logger.Warn("image pull broke off; trying once more", "image", ref, "error", err)
+	// Only the kind: the text can hold a signed address of the registry.
+	logger.Warn("image pull broke off; trying once more", "image", ref, "kind", setupfail.From(err).Kind)
 	select {
 	case <-ctx.Done():
 		return err

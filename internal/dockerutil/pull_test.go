@@ -42,7 +42,7 @@ func TestPullImage_FailureWithinAnAcceptedAnswer(t *testing.T) {
 	const (
 		done    = `{"status":"Status: Downloaded newer image"}`
 		limited = `{"errorDetail":{"message":"toomanyrequests: You have reached your pull rate limit"},"error":"toomanyrequests: You have reached your pull rate limit"}`
-		reset   = `{"errorDetail":{"message":"read tcp 10.0.0.2:443: read: connection reset by peer"},"error":"x"}`
+		reset   = `{"errorDetail":{"message":"Get https://cdn.example/blob?X-Amz-Signature=abc: read: connection reset by peer"},"error":"x"}`
 		busy    = `{"error":"received unexpected HTTP status: 503 Service Unavailable"}`
 	)
 	for name, c := range map[string]struct {
@@ -66,6 +66,7 @@ func TestPullImage_FailureWithinAnAcceptedAnswer(t *testing.T) {
 			err := PullImage(t.Context(), engine, "alpine:3", slog.New(slog.NewTextHandler(&log, nil)))
 			require.Equal(t, c.asked, *asked)
 			require.Equal(t, c.asked > 1, strings.Contains(log.String(), "trying once more"))
+			require.NotContains(t, log.String(), "Signature", "a signed address stays out of the log")
 			if c.want == "" {
 				require.NoError(t, err)
 				return
@@ -79,7 +80,9 @@ func TestPullImage_FailureWithinAnAcceptedAnswer(t *testing.T) {
 
 // An engine that is not there says nothing about the registry.
 func TestPullImage_EngineNotReached(t *testing.T) {
-	engine, err := client.New(client.WithHost("unix://"+t.TempDir()+"/none.sock"), client.WithAPIVersion("1.48"))
+	gone := httptest.NewServer(http.NotFoundHandler())
+	gone.Close()
+	engine, err := client.New(client.WithHost("tcp://"+gone.Listener.Addr().String()), client.WithAPIVersion("1.48"))
 	require.NoError(t, err)
 	err = PullImage(t.Context(), engine, "alpine:3", slog.New(slog.DiscardHandler))
 	require.Error(t, err)
