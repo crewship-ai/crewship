@@ -36,7 +36,7 @@ func TestOwnerOf(t *testing.T) {
 		t.Errorf("the same owner: %v", err)
 	}
 	if os.Getuid() == 0 {
-		return // root may give files away; TestSaveKeepsAForeignOwnerAsRoot covers it
+		return // root may give files away; TestSaveKeepsTheOwner covers it
 	}
 	foreign := own
 	foreign.Uid += 12345
@@ -50,14 +50,35 @@ func TestOwnerOf(t *testing.T) {
 	}
 }
 
-func TestSaveKeepsAForeignOwnerAsRoot(t *testing.T) {
-	// SKIP-WAIVER(#1977): only root can make a file of another user.
-	if os.Getuid() != 0 {
-		t.Skip("needs root")
-	}
+// Root can make a file of another user. Anyone else can give a file to another
+// of their own groups, which takes the same path through the save.
+func TestSaveKeepsTheOwner(t *testing.T) {
 	p, dir := savedFile(t, 0o664)
 	name := filepath.Join(dir, "report.md")
-	if err := os.Chown(name, 1001, 1001); err != nil {
+	before, err := os.Stat(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := before.Sys().(*syscall.Stat_t)
+	uid, gid := int(st.Uid), int(st.Gid)
+	if os.Getuid() == 0 {
+		uid, gid = 1001, 1001
+	} else {
+		groups, err := os.Getgroups()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, g := range groups {
+			if g != gid && os.Chown(name, -1, g) == nil {
+				gid = g
+				break
+			}
+		}
+		if gid == int(st.Gid) {
+			t.Log("this user has one group only: the file keeps its own")
+		}
+	}
+	if err := os.Chown(name, uid, gid); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.Write(context.Background(), savedKey, strings.NewReader("new")); err != nil {
@@ -67,8 +88,8 @@ func TestSaveKeepsAForeignOwnerAsRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st := info.Sys().(*syscall.Stat_t); st.Uid != 1001 || st.Gid != 1001 {
-		t.Errorf("owner %d:%d, want 1001:1001", st.Uid, st.Gid)
+	if st := info.Sys().(*syscall.Stat_t); int(st.Uid) != uid || int(st.Gid) != gid {
+		t.Errorf("owner %d:%d, want %d:%d", st.Uid, st.Gid, uid, gid)
 	}
 	wantOnly(t, p, dir, "new")
 }
