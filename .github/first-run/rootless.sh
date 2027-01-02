@@ -13,7 +13,7 @@ sudo systemctl stop crewship; sudo rm -f $D/rootless.conf; user reset-failed pod
 ping_from 'plain account' ProtectHome=no; ping_from 'sandbox as shipped' ProtectHome=yes
 echo "RESULT socket alive before the trial: $(user is-active podman.socket)"
 if [ "$TRIALS" != rootlessshipped ]; then sudo mkdir -p $D; printf '[Service]\nProtectHome=no\n' | sudo tee $D/rootless.conf; fi
-if [ "$TRIALS" = stopnew ]; then
+if [ "$TRIALS" = stopnew ] || [ "$TRIALS" = newcrun ]; then
   curl -fsSL -o /tmp/crun https://github.com/containers/crun/releases/download/1.32/crun-1.32-linux-amd64
   echo "5774caf8c8829ddd80581b8cb43b49ead741bc07d647c80b857d66674764bae7  /tmp/crun" | sha256sum -c - || exit 1
   sudo install -m 0755 /tmp/crun /usr/local/bin/crun-new; sudo mkdir -p /etc/containers/containers.conf.d
