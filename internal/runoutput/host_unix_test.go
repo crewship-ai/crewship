@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -142,26 +143,37 @@ func TestHostCaptureStreamErrorStopsOwnedExecutionBeforeOutputError(t *testing.T
 	}
 }
 
-func TestHostCaptureOverflowKeepsTheAgentAtWork(t *testing.T) {
-	input := hostFixtureInput(t)
-	createHostFixtureDir(t, input)
-	input.MaxBytes = terminalReserve + chunkBytes*2
-	executor := &hostFixtureExecutor{stdout: strings.Repeat("x", chunkBytes*8) + "\nend\n"}
-	result, err := CaptureHost(t.Context(), input, executor)
-	if err != nil || result.Reason != "exited" || executor.stops != 0 {
-		t.Fatalf("result=%+v stops=%d err=%v", result, executor.stops, err)
-	}
-	output := filepath.Join(input.Directory, "output")
-	snapshot, err := Inspect(t.Context(), output)
-	if err != nil || !snapshot.Complete || snapshot.Result.Reason != "exited" {
-		t.Fatalf("snapshot=%+v %v", snapshot, err)
-	}
-	logs, err := filepath.Glob(filepath.Join(output, "events*.jsonl"))
-	if err != nil || len(logs) != 1 {
-		t.Fatalf("logs=%v %v", logs, err)
-	}
-	if info, err := os.Stat(logs[0]); err != nil || info.Size() > input.MaxBytes {
-		t.Fatalf("spool exceeds limit: %v %v", info, err)
+// Writing more than is kept does not end a run. A stop after that ends only this
+// run, and its end is kept together with the newest output.
+func TestHostCaptureOverflowStopsOnlyOwnedExecutionAndRetainsTerminal(t *testing.T) {
+	for _, stopped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stopped=%v", stopped), func(t *testing.T) {
+			input := hostFixtureInput(t)
+			createHostFixtureDir(t, input)
+			input.MaxBytes = terminalReserve + chunkBytes*2
+			executor := &hostFixtureExecutor{running: stopped, stdout: strings.Repeat("x", chunkBytes*8) + "\nend\n"}
+			reason, stops := "exited", 0
+			if stopped {
+				input.Deadline = time.Now().Add(time.Second)
+				reason, stops = "execution_cancelled", 1
+			}
+			result, err := CaptureHost(t.Context(), input, executor)
+			if err != nil || result.Reason != reason || executor.stops != stops {
+				t.Fatalf("result=%+v stops=%d err=%v", result, executor.stops, err)
+			}
+			output := filepath.Join(input.Directory, "output")
+			snapshot, err := Inspect(t.Context(), output)
+			if err != nil || !snapshot.Complete || snapshot.Result.Reason != reason {
+				t.Fatalf("snapshot=%+v %v", snapshot, err)
+			}
+			logs, err := filepath.Glob(filepath.Join(output, "events*.jsonl"))
+			if err != nil || len(logs) != 1 {
+				t.Fatalf("logs=%v %v", logs, err)
+			}
+			if info, err := os.Stat(logs[0]); err != nil || info.Size() > input.MaxBytes {
+				t.Fatalf("spool exceeds limit: %v %v", info, err)
+			}
+		})
 	}
 }
 
