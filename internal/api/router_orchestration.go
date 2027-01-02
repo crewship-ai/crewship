@@ -996,6 +996,8 @@ func (r *Router) registerOrchestrationRoutes() orchestrationHandlers {
 	}
 	// Crew assignments (public, authenticated)
 	r.mux.Handle("GET /api/v1/crews/{crewId}/assignments", authed(wsCtx(http.HandlerFunc(assign.List))))
+	r.mux.Handle("GET /api/v1/chats/{chatId}/handed-work", authed(wsCtx(http.HandlerFunc(assign.ChatHandedWork))))
+	r.authedMut("POST", "/api/v1/assignments/{assignmentId}/stop", roleCreate, assign.StopOne)
 
 	// Query routes (peer-to-peer communication, standup summaries, escalations).
 	// Public side registered here; internal-auth POST endpoints live in
