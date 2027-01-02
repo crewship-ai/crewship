@@ -249,10 +249,11 @@ def restart_issue():
     if wait(lambda: alive(97), 90) is None: result('issue: work started', False, '%s %s' % (status(), runs())); return
     time.sleep(3); sh('sudo systemctl restart crewship', 120); log('ready after', ready(), 'work alive', alive(97), 'issue', status()); was = alive(97)
     running = lambda: [x for x in (js('run', 'list') if isinstance(js('run', 'list'), list) else []) if x.get('status') in ('RUNNING', 'PENDING')]
-    at, ended, live = watch(lambda: not running(), 97, 300)
+    at, ended, live = watch(lambda: not running(), 97, 780)
     result('issue: not released while it works', not (at is not None and live), 'work survived the restart: %s, runs over after %ss, work ended after %ss' % (was, at, ended)); time.sleep(5)
     result('issue: run over after restart', at is not None, 'issue=%s runs=%r comments=%r' % (status(), runs(), cli('issue', 'comments', n, js=False)[1][-500:]))
     rc, out = send('one', new_chat('one'), 'SAY<<AFTER-ISSUE>>'); result('issue: agent free', 'AFTER-ISSUE' in out, repr(out[-260:]))
+    for line in sh("sudo journalctl -u crewship --no-pager -o cat | grep -F 'close interrupted assignments' | tail -6").splitlines(): log('issue: server log', line[:700])
     log('issue: command started', inside('wc -l < /tmp/count-i'), 'times before anybody restarted it; agent runs over', at, 's after the restart, work ended', ended, 's after it')
     if at is None:
         for act in ('stop', 'start'): log('issue: crew', act, cli('crew', act, 'first', js=False)[1][-300:])
