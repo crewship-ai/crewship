@@ -76,7 +76,7 @@ func stampCancelRequested(ctx context.Context, q txQueryExecer, now, missionID s
 		return nil, errors.New("assignment cancellation requires a transaction")
 	}
 
-	return requestAssignmentCancelTx(ctx, tx, now, "issue stopped", assignmentMatch, missionID, missionID, missionID)
+	return requestAssignmentCancelTx(ctx, tx, now, issueStopReason, assignmentMatch, missionID, missionID, missionID)
 }
 
 // requestAssignmentCancelTx marks the matching live assignments as stopped and

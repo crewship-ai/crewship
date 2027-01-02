@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/crewship-ai/crewship/internal/orchestrator"
+	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/statuses"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
@@ -23,7 +24,12 @@ type MissionHandler struct {
 	// Set via SetStoragePath after construction so existing test sites
 	// don't have to change their NewMissionHandler call shape.
 	storagePath string
+	// container: see IssueHandler.container.
+	container provider.ContainerProvider
 }
+
+// SetContainer wires the crew container runtime.
+func (h *MissionHandler) SetContainer(c provider.ContainerProvider) { h.container = c }
 
 // NewMissionHandler creates a MissionHandler with the given dependencies.
 func NewMissionHandler(db *sql.DB, hub *ws.Hub, me *orchestrator.MissionEngine, logger *slog.Logger) *MissionHandler {
