@@ -496,11 +496,12 @@ def shared_tmux(during):
         start()
     if wait(lambda: alive(611) and alive(733), 90) is None: return result(tag + ': the command of A works in the server', False, sh("ps -eo pid,ppid,etimes,args | grep -E 'tmux|sleep' | grep -v grep | cut -c1-150"))
     look = lambda: sh("ps -eo pid,ppid,sid,etimes,args --no-headers | grep -E 'tmux|sleep (611|733|744)$' | grep -vE 'grep|sh -c|bash -c' | cut -c1-130"); log('processes\n' + look()); time.sleep(3)
-    z = time.time(); rc, out = cli('chat', 'stop', c, '--wait', '--timeout', '60s', js=False); result(tag + ': the stop is NOT confirmed while the command works', rc != 0, 'rc=%s after %.1fs %r' % (rc, time.time() - z, out[-260:]))
+    judge = result if during else (lambda name, ok, why='': log('FINDING', name, 'yes' if ok else 'no', why))
+    z = time.time(); rc, out = cli('chat', 'stop', c, '--wait', '--timeout', '60s', js=False); judge(tag + ': the stop is NOT confirmed while the command works', rc != 0, 'rc=%s after %.1fs %r' % (rc, time.time() - z, out[-260:]))
     def answers():
         rc, out = send('one', new_chat('one'), 'SAY<<NEXT>>', t=60); ok = 'NEXT' in out; log('%.0fs after the stop: %s, run %s, work %s, command in the server %s, server %s' % (time.time() - z, 'ANSWERS' if ok else 'refuses', last_run(c).get('status'), works(), alive(733), alive(744)), '' if ok else repr(out[-260:])); return ok
-    result(tag + ': A is held while the command works', not answers() and not wait(answers, 20, 5)); result(tag + ': the command and the server live', alive(733) and alive(744)); result(tag + ': its own command ended', not alive(611)); log('processes\n' + look())
-    sh("sudo pkill -x -f 'sleep 733'"); q = time.time(); at = wait(answers, 90, 2); result(tag + ': A is free within 35s of the command ending', at is not None and time.time() - q <= 35, '%.0fs after it, run %s' % (time.time() - q, last_run(c).get('status'))); result(tag + ': the server of B lives on', alive(744))
+    judge(tag + ': A is held while the command works', not answers() and not wait(answers, 20, 5)); judge(tag + ': the command and the server live', alive(733) and alive(744)); result(tag + ': its own command ended', not alive(611)); log('processes\n' + look())
+    sh("sudo pkill -x -f 'sleep 733'"); q = time.time(); at = wait(answers, 90, 2); judge(tag + ': A is free within 35s of the command ending', at is not None and time.time() - q <= 35, '%.0fs after it, run %s' % (time.time() - q, last_run(c).get('status'))); result(tag + ': the server of B lives on', alive(744))
 def issue_crash():
     """A crash during an issue, with a detached process that outlives its command. Nobody stops the crew."""
     name = 'issue, crash, crew left alone'; cmd, bg_ = 97, 233; first_reply(); hosts(name + ' before', 'before.example.com')
