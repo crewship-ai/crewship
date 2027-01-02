@@ -1388,14 +1388,42 @@ func (b *Bridge) SweepCredentialWaits(ctx context.Context) int {
 			b.waitChecked(ctx, w)
 			continue
 		}
+		runs, err := b.queue.MessageRuns(ctx, w.ChatID, w.MessageID)
+		if err != nil {
+			b.logger.Warn("cannot tell whether a kept message ran before", "chat_id", w.ChatID, "error", err)
+			b.waitChecked(ctx, w)
+			continue
+		}
 		claimed, err := b.queue.ClaimWait(ctx, w.ChatID, w.MessageID)
 		if err != nil || !claimed {
+			continue
+		}
+		if len(runs) > 0 {
+			// The server stopped during its run. What the agent did is not
+			// known, so only a person starts it again.
+			b.endStartedWait(ctx, w)
 			continue
 		}
 		started++
 		go b.runCredentialWait(w)
 	}
 	return started
+}
+
+// endStartedWait ends a claimed wait whose message started a run before, and
+// says so unless the chat already tells how that run ended.
+func (b *Bridge) endStartedWait(ctx context.Context, w chatqueue.Wait) {
+	_, err := b.endKeptPromise(ctx, w.ChatID, w.MessageID, notRunStartedBeforeReason)
+	if err == nil {
+		err = b.queue.DeleteWait(ctx, w.ChatID, w.MessageID)
+	} else if rerr := b.queue.ReleaseWait(ctx, w.ChatID, w.MessageID); rerr != nil {
+		err = rerr
+	}
+	if err != nil {
+		b.logger.Warn("cannot end a kept message that ran before", "chat_id", w.ChatID, "message_id", w.MessageID, "error", err)
+	}
+	b.broadcastQueue(w.ChatID)
+	b.drainUnlessBusy(w.ChatID)
 }
 
 // waitChecked moves a wait the sweep left waiting behind the others.
@@ -1560,7 +1588,7 @@ func (b *Bridge) settleCredentialWait(ctx context.Context, w chatqueue.Wait, err
 	case errors.As(err, &notRun) && notRun.Code == notRunCredentialCode:
 		// Still missing: keepWaitingForCredential set the row back to
 		// waiting.
-	case errors.Is(err, ws.ErrAgentBusy), errors.Is(err, errResendNoteMissing):
+	case errors.Is(err, ws.ErrAgentBusy), errors.Is(err, errResendNoteMissing), errors.Is(err, errResendUndecided):
 		// The agent was busy (here or elsewhere), or the sweep came between
 		// recording the wait and writing its "will be answered" note: try
 		// again on a later sweep.
@@ -1569,7 +1597,24 @@ func (b *Bridge) settleCredentialWait(ctx context.Context, w chatqueue.Wait, err
 		}
 	default:
 		// It ran (answered or failed in its run), or it can no longer run
-		// (already answered, no longer this person's): never again.
+		// (refused for another reason, already answered, no longer this
+		// person's): never again. A refusal is said in the chat first; while
+		// it cannot be, the promise stands.
+		reason := ""
+		if notRun != nil {
+			reason = notRun.Reason
+		} else if errors.Is(err, ErrResendUnavailable) {
+			reason = notRunUnavailableReason
+		}
+		if reason != "" {
+			if _, nerr := b.endKeptPromise(ctx, w.ChatID, w.MessageID, reason); nerr != nil {
+				b.logger.Warn("cannot note a kept message that did not run", "chat_id", w.ChatID, "message_id", w.MessageID, "error", nerr)
+				if rerr := b.queue.ReleaseWait(ctx, w.ChatID, w.MessageID); rerr != nil {
+					b.logger.Warn("cannot release a credential wait", "chat_id", w.ChatID, "message_id", w.MessageID, "error", rerr)
+				}
+				return
+			}
+		}
 		if derr := b.queue.DeleteWait(ctx, w.ChatID, w.MessageID); derr != nil {
 			b.logger.Warn("cannot end a credential wait that ran", "chat_id", w.ChatID, "message_id", w.MessageID, "error", derr)
 		}

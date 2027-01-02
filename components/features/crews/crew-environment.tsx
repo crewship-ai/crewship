@@ -223,7 +223,7 @@ export function CrewEnvironment({
         {show("container") && (
           <CrCard title="Container" concept="crews" data-testid="env-container">
             <CrKv rows={[
-              ["State", runtime ? <StatusPill className="font-sans" status={runtime.status} live={running} /> : <span className="text-muted-foreground">Not created yet · starts on the next run</span>],
+              ["State", runtime ? <StatusPill className="font-sans" status={runtime.status} live={running} /> : <span className="text-muted-foreground">{containers == null ? "Checking…" : "Not created yet · starts on the next run"}</span>],
               ["Stops when", crew.container_ttl_hours ? `Idle for ${crew.container_ttl_hours} h` : "Never"],
               ["Size", `${state.memoryMB} MB · ${state.cpus} CPU`],
             ]} />

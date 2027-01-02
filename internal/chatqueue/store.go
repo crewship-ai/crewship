@@ -927,6 +927,30 @@ func (s *Store) ChatWaits(ctx context.Context, chatID string) ([]Wait, error) {
 	return s.queryWaits(ctx, `SELECT `+waitColumns+` FROM chat_credential_waits WHERE chat_id = ? ORDER BY created_at, message_id`, chatID)
 }
 
+// MessageRuns returns the runs messageID started in chatID.
+func (s *Store) MessageRuns(ctx context.Context, chatID, messageID string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `
+SELECT start.trace_id FROM journal_entries AS start
+JOIN chats AS chat ON chat.id = ? AND chat.workspace_id = start.workspace_id
+WHERE start.entry_type = 'run.started' AND json_valid(start.payload)
+  AND json_extract(start.payload, '$.chat_id') = ?
+  AND json_extract(start.payload, '$.trigger_message_id') = ?
+  AND start.trace_id <> ''`, chatID, chatID, messageID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var runs []string
+	for rows.Next() {
+		var run string
+		if err := rows.Scan(&run); err != nil {
+			return nil, err
+		}
+		runs = append(runs, run)
+	}
+	return runs, rows.Err()
+}
+
 // ClaimWait moves one wait from waiting to starting. Exactly one caller
 // gets true for a given row; that caller runs the message.
 func (s *Store) ClaimWait(ctx context.Context, chatID, messageID string) (bool, error) {

@@ -1,0 +1,1 @@
+- **The crew page shows its container again.** It always said that the container was not created yet, and offered no way to stop a running one. The state and **Stop container** are back.

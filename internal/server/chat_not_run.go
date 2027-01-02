@@ -9,7 +9,11 @@ import (
 	"github.com/crewship-ai/crewship/internal/conversation"
 )
 
-const notRunNotePrefix = "notrun-"
+const (
+	notRunNotePrefix = "notrun-"
+	// keptPromiseEndedPrefix is chatbridge's note that ends a promised answer.
+	keptPromiseEndedPrefix = "credwait-notrun-"
+)
 
 // Keep the saved refusal in storage for resend admission and audit. In the
 // transcript shown to the reader, only a durable reply and successful run for
@@ -82,6 +86,7 @@ WHERE chat.id = ?
 		message := messages[i]
 		if trigger := triggers[message.RunID]; message.Role == conversation.RoleAssistant && trigger != "" {
 			resolved[notRunNotePrefix+trigger] = true
+			resolved[keptPromiseEndedPrefix+trigger] = true
 		}
 		if message.Role != conversation.RoleSystem || !resolved[message.ID] {
 			visible = append(visible, message)

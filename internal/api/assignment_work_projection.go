@@ -178,7 +178,8 @@ func (rt *AssignmentRuntime) project(ctx context.Context, id string) error {
 	}
 	failedIssue := ""
 	if interrupted {
-		failedIssue, err = interruptedIssueTx(ctx, tx, id, agent, isoMillisNow())
+		commandLeft := observed.ErrorMessage != nil && strings.Contains(*observed.ErrorMessage, orchestrator.ErrStoppedCommandMayFinish.Error())
+		failedIssue, err = interruptedIssueTx(ctx, tx, id, agent, isoMillisNow(), commandLeft)
 	} else {
 		err = assignmentMissionCommentTx(ctx, tx, id, agent, status, outcome, result, message, stamp)
 	}
