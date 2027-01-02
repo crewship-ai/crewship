@@ -219,6 +219,13 @@ def stop_lost_run():
         for m in [x['chat_id'], new_chat('one')]:
             t = time.time(); rc, out = send('one', m, 'SAY<<FREED>>'); result('agent answers after the advised stop', 'FREED' in out, '%.1fs %r' % (time.time() - t, out[-260:]))
         log('held run now', last_run(x['chat_id']).get('status'), [m['content'][:200] for m in turns(x['chat_id']) if m['role'] != 'user'])
+def processes(when, mark):
+    """Every process of the agents as the host and as the container number it: PID, PPID, group, session."""
+    rows = [x for x in sh("ps -eo pid,ppid,pgid,sid,stat,etimes,args --no-headers").splitlines() if re.search(r'opencode|sleep \d+$|crewship|conmon|/bin/sh -c|bash -c', x) and 'ps -eo' not in x]
+    for x in rows[:40]: log('host processes', when, x[:230])
+    seen = inside('for p in /proc/[0-9]*; do read -r l < $p/stat 2>/dev/null && echo "$l" | cut -d" " -f1-6 | tr "\\n" " " && tr "\\0" " " < $p/cmdline | cut -c1-150; echo; done')
+    for x in [y for y in seen.splitlines() if y.strip()][:40]: log('container processes (pid comm state ppid group session)', when, x[:230])
+    cli_up = any('opencode' in x and 'conmon' not in x for x in rows); log('ALIVE', when, 'agent CLI:', cli_up, '| its command:', alive(mark)); return cli_up
 def own_group():
     """The process group a command gets inside the container, by the command line and by the API."""
     try:
@@ -250,7 +257,7 @@ def restart_live(orphan=False, act=None, mark=150):
     name = 'upgrade: live agent' if act else 'command outlives its agent' if orphan else 'live agent'
     c = new_chat('one'); t = bg(lambda: send('one', c, 'RUN<<sleep %d; echo LATE>>' % mark))
     if wait(lambda: alive(mark), 60) is None: result(name + ' after restart', False, 'work never started'); t.join(); return
-    time.sleep(3); log('record before restart', *captured(c)); helpers('before the restart'); act() if act else sh('sudo systemctl restart crewship', 120); log('ready after', ready(), 'work alive', alive(mark), 'agent', agents()); helpers('after the restart'); own_group()
+    time.sleep(3); log('record before restart', *captured(c)); helpers('before the restart'); processes('before', mark); act() if act else sh('sudo systemctl restart crewship', 120); log('ready after', ready(), 'work alive', alive(mark), 'run', last_run(c).get('status')); processes('after', mark); helpers('after the restart'); own_group()
     if not alive(mark): result(name + ' after restart', None, 'the restart itself ended the work'); t.join(); return
     if orphan: log('agent killed', sh("sudo pkill -KILL -f '[o]pencode'"), 'work alive', alive(mark), 'agent', agents() or 'none')
     # nobody writes to this agent until the run is over: a message could free it
@@ -272,7 +279,7 @@ def restart_issue():
     out = must('issue', 'create', '--crew', 'first', '--title', 'Restart in the middle', '--description', 'RUN<<pwd | tee -a /tmp/count-i; sleep 97; echo ISSUE-DONE>>', '--assignee', 'one'); n = re.search(r'[A-Z][A-Z0-9]*-+\d+', out).group(0); must('issue', 'start', n)
     status = lambda: js('issue', 'get', n).get('status'); runs = lambda: cli('issue', 'runs', n, js=False)[1][-700:]
     if wait(lambda: alive(97), 90) is None: result('issue: work started', False, '%s %s' % (status(), runs())); return
-    time.sleep(3); sh('sudo systemctl restart crewship', 120); log('ready after', ready(), 'work alive', alive(97), 'issue', status()); was = alive(97); own_group()
+    time.sleep(3); processes('before', 97); sh('sudo systemctl restart crewship', 120); log('ready after', ready(), 'work alive', alive(97), 'issue', status()); was = alive(97); processes('after', 97); own_group()
     running = lambda: [x for x in (js('run', 'list') if isinstance(js('run', 'list'), list) else []) if x.get('status') in ('RUNNING', 'PENDING')]
     at, ended, live = watch(lambda: not running(), 97, 780)
     result('issue: not released while it works', not (at is not None and live), 'work survived the restart: %s, runs over after %ss, work ended after %ss' % (was, at, ended)); time.sleep(5)
