@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"strings"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/provider"
@@ -63,12 +64,13 @@ var ErrEndedCaptureUnreadable = errors.New("the run has ended, but its result ca
 // confirmed then, and the agent works on until it ends by itself. So the end of
 // its execution counts as well, but only when a look finds nothing of the run.
 func (o *Orchestrator) RunEndedWithoutCapture(ctx context.Context, run RunState) (bool, error) {
-	ended, _, err := o.runEndedWithoutCapture(ctx, run)
+	ended, _, err := o.runEndedWithoutCapture(ctx, run, false)
 	return ended, err
 }
 
-// runEndedWithoutCapture also says why a run is not known to have ended.
-func (o *Orchestrator) runEndedWithoutCapture(ctx context.Context, run RunState) (ended bool, why string, err error) {
+// runEndedWithoutCapture also says why a run is not known to have ended. once is
+// for a caller that asks again later: what was just ended gets no time to go.
+func (o *Orchestrator) runEndedWithoutCapture(ctx context.Context, run RunState, once bool) (ended bool, why string, err error) {
 	directory, err := o.hostRunDirectoryInRoot(run)
 	if err != nil {
 		return false, "", err
@@ -96,7 +98,7 @@ func (o *Orchestrator) runEndedWithoutCapture(ctx context.Context, run RunState)
 		_ = closer.Close()
 	}
 	if errors.Is(err, provider.ErrExecNotFound) {
-		if gone, goneErr := o.forgottenRunEnded(ctx, run); !gone {
+		if gone, goneErr := o.forgottenRunEnded(ctx, run, once); !gone {
 			return false, "", errors.Join(err, goneErr)
 		}
 		err = nil
@@ -110,7 +112,7 @@ func (o *Orchestrator) runEndedWithoutCapture(ctx context.Context, run RunState)
 	if err != nil || confirmed || !requested {
 		return err == nil, "", err
 	}
-	if !ValidRunID(run.ID) || !o.runLookFindsNothing(ctx, run) {
+	if !ValidRunID(run.ID) || !o.runLookFindsNothing(ctx, run, once) {
 		return false, "its stop is not confirmed, and " + heldByLook, nil
 	}
 	return true, "", nil
@@ -129,10 +131,15 @@ const heldByLook = "a look into its container did not rule out that something of
 
 // runLookFindsNothing looks into the container of run for any process that could
 // be of it.
-func (o *Orchestrator) runLookFindsNothing(ctx context.Context, run RunState) bool {
+func (o *Orchestrator) runLookFindsNothing(ctx context.Context, run RunState, once bool) bool {
 	ctx, cancel := context.WithTimeout(ctx, leftoverLookTimeout)
 	defer cancel()
-	return o.lookFindsNothing(ctx, run.ContainerID, lookAtExecs+LeftProcessProbe(run.ID, "/proc"))
+	look := lookAtExecs + LeftProcessProbe(run.ID, "/proc")
+	if once {
+		out, err := o.probeExec(ctx, run.ContainerID, look)
+		return err == nil && strings.TrimSpace(out) == "NOTHING"
+	}
+	return o.lookFindsNothing(ctx, run.ContainerID, look)
 }
 
 // RunEndedLeavingNothing is RunEndedWithoutCapture for a run in a container that
@@ -142,10 +149,10 @@ func (o *Orchestrator) RunEndedLeavingNothing(ctx context.Context, run RunState)
 	if !ValidRunID(run.ID) {
 		return false, "its record names no run", nil
 	}
-	if ended, why, err := o.runEndedWithoutCapture(ctx, run); err != nil || !ended {
+	if ended, why, err := o.runEndedWithoutCapture(ctx, run, true); err != nil || !ended {
 		return false, why, err
 	}
-	if !o.runLookFindsNothing(ctx, run) {
+	if !o.runLookFindsNothing(ctx, run, true) {
 		return false, heldByLook, nil
 	}
 	return true, "", nil
@@ -155,7 +162,7 @@ func (o *Orchestrator) RunEndedLeavingNothing(ctx context.Context, run RunState)
 // runtime no longer knows. That alone proves nothing, as a restarted daemon may
 // forget one that still runs. So the start the run was launched into has to run
 // still, and a look into it must find no process that could be of the run.
-func (o *Orchestrator) forgottenRunEnded(ctx context.Context, run RunState) (bool, error) {
+func (o *Orchestrator) forgottenRunEnded(ctx context.Context, run RunState, once bool) (bool, error) {
 	starts, ok := o.container.(hostCaptureStarts)
 	if !ok || !ValidRunID(run.ID) {
 		return false, nil
@@ -167,7 +174,7 @@ func (o *Orchestrator) forgottenRunEnded(ctx context.Context, run RunState) (boo
 	if over, err := starts.HostCaptureStartEnded(ctx, run.Output.Authority, run.ContainerID); err != nil || over {
 		return false, err
 	}
-	return o.runLookFindsNothing(ctx, run), nil
+	return o.runLookFindsNothing(ctx, run, once), nil
 }
 
 // SettleLostCapture ends the record of a protected run whose result can never

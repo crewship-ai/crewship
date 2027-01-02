@@ -51,7 +51,7 @@ func (s *Server) parkedChatRuns(ctx context.Context) (map[string]bool, error) {
 // settleLostCapture closes the parked chat turn of run when its capture will
 // never give a reply that may be shown: nobody can verify whose it is, or the
 // result is missing or unreadable. Nothing of the output is used. The end must
-// be proven; asked is a stop, which needs only that of the agent itself and
+// be proven, with nothing of it left; asked is a stop, which needs only that of the agent itself and
 // waits only shortly for an unreadable result, and for a late one only while the
 // container runs on. The caller of a stop may have proven that already
 // (agentEnded). It holds retainedOutputMu and knows that the turn is parked. It
@@ -132,14 +132,22 @@ func (s *Server) settleLostCapture(ctx context.Context, run orchestrator.RunStat
 }
 
 // lostCaptureEnded reports whether run provably ended, and whether nothing of it
-// can be left. A stop (asked) accepts the end of the agent itself, as its
+// can be left. Without a stop it asks for the same proof as an interrupted
+// assignment. A stop (asked) accepts the end of the agent itself, as its
 // complete capture tells it or, without one, the runtime.
 func (s *Server) lostCaptureEnded(ctx context.Context, run orchestrator.RunState, snapshot runoutput.Snapshot, readErr error, asked, agentEnded bool) (ended, gone bool, err error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	gone, err = orchestrator.RunRuntimeEnded(ctx, s.container, run)
-	if !asked || err == nil && gone {
+	if !asked {
+		gone, why, err := s.noProcessLeft(ctx, run, true)
+		if err == nil && !gone {
+			s.heldChats = append(s.heldChats, fmt.Errorf("run %s: %s", run.ID, why))
+		}
 		return gone, gone, err
+	}
+	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	gone, err = orchestrator.RunRuntimeEnded(probe, s.container, run)
+	if err == nil && gone {
+		return true, true, nil
 	}
 	switch {
 	case readErr == nil && snapshot.Complete:
