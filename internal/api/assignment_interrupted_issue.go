@@ -10,6 +10,10 @@ import (
 	"github.com/crewship-ai/crewship/internal/work"
 )
 
+// interruptedCommandNote follows the reason when the run ended but a command it
+// had started did not.
+const interruptedCommandNote = " A command it had started may still be running. Wait for it to end, or stop the crew, before you start the work again."
+
 // interruptedIssueTx tells the issue of an interrupted assignment what happened
 // and, once no other agent works in the same round, sets it to Failed. That
 // happens in the transaction that closes the assignment, so that the lead does
@@ -18,7 +22,8 @@ import (
 //
 // An assignment can have waited for days. An issue that has moved on since, by
 // a person, an end or a newer round, is left alone and told nothing.
-func interruptedIssueTx(ctx context.Context, tx *sql.Tx, assignmentID, agentID, now string) (string, error) {
+// commandLeft says that a command of the run may still be running.
+func interruptedIssueTx(ctx context.Context, tx *sql.Tx, assignmentID, agentID, now string, commandLeft bool) (string, error) {
 	var issue, status, round, stage, routine, name string
 	var newer bool
 	err := tx.QueryRowContext(ctx, `SELECT m.id,m.status,COALESCE(a.issue_execution_id,''),COALESCE(x.stage,''),COALESCE(x.routine_run_id,''),ag.name,
@@ -43,6 +48,9 @@ func interruptedIssueTx(ctx context.Context, tx *sql.Tx, assignmentID, agentID, 
 	}
 	// The ids of any other result, so that it is told once.
 	body := fmt.Sprintf("**%s was interrupted.** %s", name, work.ReasonAssignmentInterrupted)
+	if commandLeft {
+		body += interruptedCommandNote
+	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO mission_comments(id,mission_id,author_type,author_id,body,created_at,updated_at) VALUES(?,?,'agent',?,?,?,?) ON CONFLICT(id) DO NOTHING`,
 		"assignment-comment:"+assignmentID, issue, agentID, body, now, now)
 	if err != nil {
