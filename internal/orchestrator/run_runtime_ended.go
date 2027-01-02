@@ -104,7 +104,7 @@ func (o *Orchestrator) runEndedWithoutCapture(ctx context.Context, run RunState,
 		err = nil
 	}
 	if err != nil || running {
-		return false, "its agent still runs", err
+		return false, agentStillRuns, err
 	}
 	// Read again: a stop that began meanwhile may have killed only the leader,
 	// like one that is not confirmed.
@@ -126,6 +126,8 @@ func hostStop(directory, execID string) (requested, confirmed bool, err error) {
 	confirmed, err = runoutput.HostStopConfirmed(directory, execID)
 	return true, confirmed, err
 }
+
+const agentStillRuns = "its agent still runs"
 
 const heldByLook = "a look into its container did not rule out that something of it still runs"
 

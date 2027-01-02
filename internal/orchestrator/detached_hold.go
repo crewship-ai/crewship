@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -222,7 +221,7 @@ func (o *Orchestrator) watchDetachedHold(h *detachedHold, poll time.Duration) {
 					// no later one can. This is the proof its work is settled by.
 					ended, why, err := o.RunEndedLeavingNothing(ctx, run)
 					terminal = err == nil && ended
-					if strings.HasSuffix(why, heldByLook) { // what it left may work for hours
+					if why != agentStillRuns { // what it left may work for hours
 						nextLook = time.Now().Add(lookGap)
 						if lookGap *= 2; lookGap > leftoverLookMaxGap {
 							lookGap = leftoverLookMaxGap

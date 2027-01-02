@@ -7,6 +7,8 @@
     {"name": "a service from before the run", "env": ["HOME=/home/service"], "before": true, "confirmed": true},
     {"name": "one from before the agent with the HOME of the run", "env": ["HOME=OWN"], "before": true, "confirmed": true},
     {"name": "the shared terminal server", "env": ["HOME=OWN"], "program": "tmux: server"},
+    {"name": "the shared terminal server another run started", "env": ["HOME=/crew/runs/bob/run_b2"], "program": "tmux: server"},
+    {"name": "the shared terminal server an earlier run started", "env": ["HOME=/crew/runs/eva/run_a0"], "program": "tmux: server"},
     {"name": "a session of the shared terminal server", "env": ["HOME=OWN", "TMUX=/tmp/tmux-1001/default,7,0"]},
     {"name": "one that says nothing", "env": ["A=1"]},
     {"name": "one without any environment", "env": []},

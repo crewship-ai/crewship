@@ -457,6 +457,14 @@ func runMarkOf(pid int, start uint64) (home, run, environment string) {
 	return home, run, string(raw)
 }
 
+// maybeTerminalServer reports whether the process is the shared terminal server,
+// or cannot be told from it. It keeps the environment of the run that started it
+// and serves the others too: it may hold a command of the stopped run.
+func maybeTerminalServer(pid int) bool {
+	name, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid))
+	return err != nil || strings.TrimSuffix(string(name), "\n") == "tmux: server"
+}
+
 // ofAnotherRun reports whether p is marked as a process of another run than the
 // stopped one, and nothing in its environment mentions that one. Whether the
 // other agent still works does not matter: what it left is its own. An agent that
@@ -464,7 +472,7 @@ func runMarkOf(pid int, start uint64) (home, run, environment string) {
 // other looks that go by this mark. It is no security boundary between agents,
 // which share a user.
 func ofAnotherRun(p processStat, stoppedHome, stoppedRun string) bool {
-	if stoppedHome == "" {
+	if stoppedHome == "" || maybeTerminalServer(p.pid) {
 		return false
 	}
 	home, _, environment := runMarkOf(p.pid, p.start)
@@ -473,8 +481,7 @@ func ofAnotherRun(p processStat, stoppedHome, stoppedRun string) bool {
 
 // withDetached adds to the tree of the stopped run what detached from it, with
 // all that descends from it. Only the exact HOME of the run tells it. The shared
-// terminal server keeps the environment of the run that started it and serves the
-// others too, so it is never ended.
+// terminal server is never ended.
 func withDetached(tree, procs []processStat, adopters map[int]bool, leaderStart uint64, home string) []processStat {
 	if home == "" {
 		return tree
@@ -491,8 +498,7 @@ func withDetached(tree, procs []processStat, adopters map[int]bool, leaderStart 
 		if in[p.pid] || processDead(p) || !mayBeOrphanOfTree(p, byPID, adopters, leaderStart) {
 			continue
 		}
-		name, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", p.pid))
-		if err != nil || strings.TrimSpace(string(name)) == "tmux: server" {
+		if maybeTerminalServer(p.pid) {
 			continue
 		}
 		if mark, _, _ := runMarkOf(p.pid, p.start); mark != home {
