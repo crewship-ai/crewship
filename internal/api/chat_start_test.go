@@ -338,6 +338,11 @@ func TestChatStart_ServerCapacityRefusesWith429(t *testing.T) {
 	if rr.Code != http.StatusTooManyRequests || out["code"] != ws.ServerCapacityCode || out["chat_id"] == "" {
 		t.Fatalf("server full: status=%d out=%v", rr.Code, out)
 	}
+	fake.err = fmt.Errorf("agent a1: %w: %w: %w", ws.ErrCrewCapacity, ws.ErrServerCapacity, ws.ErrAgentBusy)
+	rr, crew := doChatStart(t, h, wsID, chatStartReq{key: "key-crew-full", content: "Hi", send: true})
+	if text, _ := crew["error"].(string); rr.Code != http.StatusTooManyRequests || crew["code"] != ws.ServerCapacityCode || crew[ws.CapacityScopeKey] != ws.CapacityScopeCrew || !strings.Contains(text, "crew") {
+		t.Fatalf("crew full: status=%d out=%v", rr.Code, crew)
+	}
 	fake.err = nil
 	rr, again := doChatStart(t, h, wsID, req)
 	if rr.Code != http.StatusOK || again["chat_id"] != out["chat_id"] || again["state"] != "sent" {

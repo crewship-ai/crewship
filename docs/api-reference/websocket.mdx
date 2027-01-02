@@ -376,6 +376,11 @@ The server answers a refused or undeliverable client frame with a top-level
 `error` message (not a `chat_event`). The reason appears under both `message`
 and `error`; what tells a client where to *put* it is the channel:
 
+An error that answers a `send_message` also carries `code: send_refused`: the
+message was neither saved nor run, the connection stays open, and frames that
+follow belong to another run. Without the code the error is about something else,
+such as a denied subscription.
+
 - **Addressed** (`"channel": "session:chat_abc123"`) — the error is about that
   conversation: a denied or malformed `send_message`, a
   chat handler that is unavailable. A `send_message` refusal is addressed to
@@ -679,7 +684,7 @@ owner named and the workspace OWNER.
 | `thinking` | Agent thinking/reasoning |
 | `status` | Status update |
 | `done` | Agent finished responding — the terminal frame of a normal exchange. Its `metadata` carries the durable id of the reply: `message_id` (the persisted assistant message, which a live turn rendered under a client-generated id until now — reactions and feedback should target this one), `replied_at` (the persist timestamp, RFC3339 UTC with millisecond precision, e.g. `2026-09-15T22:41:07.123Z`), and `trace_id` when telemetry is on. A `done` with `no_reply: true` and no `message_id` closes a group-chat turn the agent was not @mentioned in: the user message was persisted, nothing replied, and this is not an error. |
-| `agent_busy` | **Sender-only, and terminal with no `done` after it.** The agent already had a live run, so this message was rejected and never reached it — nothing ran and nothing was persisted. Sent only to the socket that posted; not broadcast to other subscribers of the session. A client that waits for `done` after this frame waits forever: treat `agent_busy` as the end of the exchange and retry once the live run finishes (`crewship run` / `ask` exit non-zero on it). A send with `queue_if_busy` is queued instead and answered with `message_queued`; only a full queue still answers it with a refusal. Assignment dispatches do not bounce this way — an `/assign` or `@mention` of a busy agent is queued with `queued_reason: agent_busy` instead. `content` is the user-facing notice; `metadata.chat_id` names the session. When the agent itself was free but the server or its crew had no run place left (`max_concurrent_runs` or the crew limit was reached), `metadata.code` is `server_capacity` and the notice names the server, not the agent: waiting for the agent will not help, trying again in a moment will. A send with `queue_if_busy` is queued in that case too. In a private chat the refused message is kept as not run (`metadata.message_id`, `status: not_run`), its transcript note gives the same reason, and "Send again" replays it. When what holds the agent is a work item parked for reconciliation (its server lost track of the run), waiting will not help: `metadata.code` is `held_for_reconciliation`, `metadata.work_id` names the item, and the notice names `crewship work get <work-id>` and, for a chat turn, `crewship chat stop <chat-id>`, as far as the sender may run them (a restricted workflow's item names a workspace admin instead). |
+| `agent_busy` | **Sender-only, and terminal with no `done` after it.** The agent already had a live run, so this message was rejected and never reached it — nothing ran and nothing was persisted. Sent only to the socket that posted; not broadcast to other subscribers of the session. A client that waits for `done` after this frame waits forever: treat `agent_busy` as the end of the exchange and retry once the live run finishes (`crewship run` / `ask` exit non-zero on it). A send with `queue_if_busy` is queued instead and answered with `message_queued`; only a full queue still answers it with a refusal. Assignment dispatches do not bounce this way — an `/assign` or `@mention` of a busy agent is queued with `queued_reason: agent_busy` instead. `content` is the user-facing notice; `metadata.chat_id` names the session. When the agent itself was free but the server or its crew had no run place left (`max_concurrent_runs` or the crew limit was reached), `metadata.code` is `server_capacity` and the notice names the server, not the agent: waiting for the agent will not help, trying again in a moment will. When only the crew is full, `metadata.capacity_scope` is `crew`. A send with `queue_if_busy` is queued in that case too. In a private chat the refused message is kept as not run (`metadata.message_id`, `status: not_run`), its transcript note gives the same reason, and "Send again" replays it. When what holds the agent is a work item parked for reconciliation (its server lost track of the run), waiting will not help: `metadata.code` is `held_for_reconciliation`, `metadata.work_id` names the item, and the notice names `crewship work get <work-id>` and, for a chat turn, `crewship chat stop <chat-id>`, as far as the sender may run them (a restricted workflow's item names a workspace admin instead). |
 | `error` | Error occurred |
 | `result` | Final result (includes metadata: `total_cost_usd`, `num_turns`, `usage`) |
 | `system` | System message |
@@ -711,7 +716,9 @@ credential waits change, and as the answer to `queue_list`:
 - `held_reason` is present when `queued` messages do not start although
   nothing runs in the chat. They still start on their own once it clears.
   `model_credential_missing`: a message of this chat waits for a model
-  credential (see `credential_waits`) and the queue runs after it. Treat an
+  credential (see `credential_waits`) and the queue runs after it.
+  `crew_capacity` and `server_capacity`: the agent is free, but its crew or the
+  server has no free place to run it. Treat an
   unknown value as a generic wait for the agent.
 - The queue survives a server restart. A chat whose messages waited only for
   their agent (it worked elsewhere, or the chat's last run had ended

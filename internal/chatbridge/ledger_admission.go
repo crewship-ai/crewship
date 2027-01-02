@@ -2,11 +2,13 @@ package chatbridge
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/runauthority"
 	"github.com/crewship-ai/crewship/internal/work"
+	"github.com/crewship-ai/crewship/internal/ws"
 )
 
 // Ledger admission of chat turns (audit risk 2).
@@ -62,6 +64,7 @@ type ledgerGate struct {
 // drop that newer wait.
 type ledgerWait struct {
 	server     bool
+	crew       bool // the place it waits for is the crew's
 	starting   bool
 	agedPassed bool
 	seq        uint64
@@ -103,6 +106,8 @@ const (
 	// agent_busy, so the person learns that waiting for the agent will not
 	// help.
 	ledgerServerFull
+	// ledgerCrewFull: ledgerServerFull where only the crew is full.
+	ledgerCrewFull
 	// ledgerSessionBusy: the chat's own previous turn still occupies its
 	// session (finishing, or waiting for reconciliation). Capacity is not
 	// the reason, so the chat is not noted as waiting for a place.
@@ -162,13 +167,45 @@ func (b *Bridge) ledgerAdmission(ctx context.Context, agentID, chatID string, ca
 	b.ledger.seq++
 	b.ledger.waiting[agentID][chatID] = ledgerWait{
 		server:     !got.AgentBusy,
+		crew:       got.CrewFull,
 		agedPassed: got.AgedWork || (noted && w.agedPassed),
 		seq:        b.ledger.seq,
 	}
 	if got.AgentBusy {
 		return ledgerAgentBusy
 	}
+	if got.CrewFull {
+		return ledgerCrewFull
+	}
 	return ledgerServerFull
+}
+
+// capacityWait names the place chatID's queue waits for: "crew_capacity",
+// "server_capacity", or "" when it does not wait for one.
+func (b *Bridge) capacityWait(chatID string) string {
+	b.ledger.mu.Lock()
+	defer b.ledger.mu.Unlock()
+	for _, chats := range b.ledger.waiting {
+		if w, ok := chats[chatID]; ok && w.server && !w.starting {
+			if w.crew {
+				return heldCrewCapacity
+			}
+			return ws.ServerCapacityCode
+		}
+	}
+	return ""
+}
+
+// heldCrewCapacity is the queue's held_reason while it waits for its crew.
+const heldCrewCapacity = "crew_capacity"
+
+// capacityRefusal is a full server or a full crew: its error and the note kept
+// with the message.
+func capacityRefusal(verdict ledgerVerdict) (error, string) {
+	if verdict == ledgerCrewFull {
+		return fmt.Errorf("%w: %w", ws.ErrCrewCapacity, ws.ErrServerCapacity), notRunCrewCapacityReason
+	}
+	return ws.ErrServerCapacity, notRunServerCapacityReason
 }
 
 // ledgerTurnStarted forgets chatID's capacity wait once its turn holds a
