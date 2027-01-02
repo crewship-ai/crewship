@@ -55,6 +55,9 @@ func (s *RunStop) Request() error {
 	return nil
 }
 
+// Requested reports whether a person has asked for the stop. It asks for nothing.
+func (s *RunStop) Requested() bool { return StopRequested(s.ctx) }
+
 // OnStopRequest registers how a stop of the run behind ctx is stored. record
 // reports whether a record of the run exists that now carries the stop.
 func OnStopRequest(ctx context.Context, record func() (stored bool, err error)) {

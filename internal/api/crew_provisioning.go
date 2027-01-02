@@ -219,6 +219,7 @@ func NewProvisioningHandler(
 	}
 	if wsHub != nil {
 		wsHub.SetDeferredChatStopper(h.stopDeferredMessages)
+		wsHub.SetEnvironmentWaits(h.environmentWait)
 	}
 	if docker != nil {
 		h.gcClient = docker // *client.Client implements orphanGCClient
