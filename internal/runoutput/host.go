@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/scrubber"
@@ -207,6 +209,8 @@ func CaptureHost(ctx context.Context, input HostInput, executor HostExecutor) (R
 	var mu sync.Mutex
 	var outputErr error
 	var readers sync.WaitGroup
+	// closing: the streams are about to be closed here, after the stop.
+	var closing atomic.Bool
 	readers.Add(2)
 	copyStream := func(name string, reader io.Reader) {
 		defer readers.Done()
@@ -214,6 +218,9 @@ func CaptureHost(ctx context.Context, input HostInput, executor HostExecutor) (R
 		writer := hostStreamWriter{store: store, stream: name, scrub: scrubber.NewStreamScrubber(scrub)}
 		writer.scrub.AddSecretValues(input.Secrets...)
 		_, copyErr := io.Copy(writer, reader)
+		if closing.Load() && (errors.Is(copyErr, io.ErrClosedPipe) || errors.Is(copyErr, net.ErrClosed) || errors.Is(copyErr, os.ErrClosed)) {
+			copyErr = nil // a stopped run, not output that could not be kept
+		}
 		if copyErr == nil {
 			_, copyErr = store.Write(name, []byte(writer.scrub.Flush()))
 		}
@@ -239,6 +246,7 @@ func CaptureHost(ctx context.Context, input HostInput, executor HostExecutor) (R
 	case <-runCtx.Done():
 		forcedOutputClosure = true
 		err = stopExecution()
+		closing.Store(true)
 		_ = execution.Stdout.Close()
 		_ = execution.Stderr.Close()
 		<-drained
@@ -289,15 +297,10 @@ func CaptureHost(ctx context.Context, input HostInput, executor HostExecutor) (R
 		return result, stopReadErr
 	}
 	switch {
-	case errors.Is(captureErr, ErrLimit):
-		result.Reason = "output_limit"
 	case captureErr != nil:
 		result.Reason = "output_error"
 	case (runCtx.Err() != nil && (forcedOutputClosure || result.ExitCode != 0)) || (stopRequested && result.ExitCode != 0):
 		result.Reason = "execution_cancelled"
-	}
-	if errors.Is(captureErr, ErrLimit) {
-		captureErr = nil
 	}
 	completedAt := time.Now()
 	result.CompletedAt = tsformat.Format(completedAt)
@@ -633,7 +636,11 @@ func shrinkHostReservation(ctx context.Context, dir string) error {
 		return errors.New("cannot shrink incomplete host reservation")
 	}
 	bytes := hostReservationAllowance
-	for _, name := range []string{"events.jsonl", "checkpoint.json"} {
+	cp, err := readCheckpoint(filepath.Join(dir, "output"))
+	if err != nil {
+		return err
+	}
+	for _, name := range []string{eventsFile(cp.File), "checkpoint.json"} {
 		info, err := os.Lstat(filepath.Join(dir, "output", name))
 		if err != nil {
 			return err

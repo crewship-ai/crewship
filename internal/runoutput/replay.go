@@ -112,12 +112,20 @@ func replayHostLocked(ctx context.Context, dir string, maxLineBytes, batch int, 
 			return err
 		}
 		sequence = record.Sequence
-		data, err := json.Marshal(record)
-		if err != nil {
-			return err
+		if record.Kind == droppedKind {
+			if err := restoreFingerprint(hash, record); err != nil {
+				return err
+			}
+			// What was acknowledged before the cut is gone and cannot be compared.
+			verifiedAck = verifiedAck || ack.Sequence < record.Sequence
+		} else {
+			data, err := json.Marshal(record)
+			if err != nil {
+				return err
+			}
+			_, _ = hash.Write(data)
+			_, _ = hash.Write([]byte{'\n'})
 		}
-		_, _ = hash.Write(data)
-		_, _ = hash.Write([]byte{'\n'})
 		prefixHash = hex.EncodeToString(hash.Sum(nil))
 		if record.Sequence == ack.Sequence {
 			if prefixHash != ack.Hash {
@@ -130,10 +138,11 @@ func replayHostLocked(ctx context.Context, dir string, maxLineBytes, batch int, 
 		if record.Sequence > ack.Sequence && !verifiedAck {
 			return errors.New("retained acknowledgement beyond available prefix")
 		}
-		if err = decoder.Push(record); err != nil {
+		if err := decoder.Push(record); err != nil {
 			return err
 		}
 		if record.Kind == "exit" {
+			var err error
 			terminal = &Result{ExitCode: record.ExitCode, Reason: record.Reason, CompletedAt: record.CompletedAt}
 			snapshot := Snapshot{Version: 1, Sequence: record.Sequence, Complete: true, Result: terminal}
 			if ack.Terminal {
@@ -318,7 +327,7 @@ func CollectHost(ctx context.Context, dir string, cutoff time.Time) (bool, error
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if name != "events.jsonl" && name != "checkpoint.json" && name != "checkpoint.tmp" {
+		if !isEventsFile(name) && name != "checkpoint.json" && name != "checkpoint.tmp" {
 			return false, errors.New("unexpected retained output file")
 		}
 		info, err := entry.Info()

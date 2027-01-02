@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"math"
 )
 
 // Line is untrusted, unsanitized workload output. It must pass through the
@@ -33,6 +34,7 @@ type LineDecoder struct {
 	max      int
 	emit     func(Line) error
 	pending  map[string][]byte
+	skip     map[string]bool // streams whose next bytes end a line that was dropped
 	sequence uint64
 	complete bool
 	failure  error
@@ -56,6 +58,9 @@ func (d *LineDecoder) Push(record Record) (err error) {
 			d.failure = err
 		}
 	}()
+	if record.Kind == droppedKind && !d.complete && record.Sequence > d.sequence {
+		return d.pushDropped(record)
+	}
 	if d.complete || record.Sequence != d.sequence+1 {
 		return errors.New("retained record out of sequence")
 	}
@@ -80,6 +85,11 @@ func (d *LineDecoder) Push(record Record) (err error) {
 		// Scan each bounded input fragment before copying; a long line cannot
 		// allocate an unbounded buffer even when its newline is far away.
 		remaining := record.Data
+		if d.skip[record.Stream] {
+			_, rest, ended := bytes.Cut(remaining, []byte{'\n'})
+			d.skip[record.Stream] = !ended
+			remaining = rest
+		}
 		for len(remaining) > 0 {
 			n := bytes.IndexByte(remaining, '\n')
 			end := len(remaining)
@@ -121,4 +131,20 @@ func (d *LineDecoder) Push(record Record) (err error) {
 	}
 	d.sequence = record.Sequence
 	return nil
+}
+
+// pushDropped goes on after output that was dropped before this reader saw it.
+// The note goes out as stderr, which no parser takes for the agent's words. Its
+// index is one that no line of the dropped record had.
+func (d *LineDecoder) pushDropped(record Record) error {
+	if !validDropped(record) {
+		return errors.New("invalid retained cut")
+	}
+	d.pending = map[string][]byte{"stdout": nil, "stderr": nil}
+	d.skip = map[string]bool{}
+	for _, stream := range tornStreams(record) {
+		d.skip[stream] = true
+	}
+	d.sequence = record.Sequence
+	return d.emit(Line{Sequence: record.Sequence, Index: math.MaxUint32, Stream: "stderr", Data: []byte(droppedNote)})
 }

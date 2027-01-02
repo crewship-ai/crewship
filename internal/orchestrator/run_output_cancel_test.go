@@ -149,13 +149,12 @@ func TestHostRunAgentLimitOfTheHelperIsTheRunsLimit(t *testing.T) {
 // stayed open then, and its chat blocked, although the end was confirmed.
 func TestHostRunAgentEndedForItsOutputIsSettled(t *testing.T) {
 	for _, tc := range []struct{ output, reason, text string }{
-		{"floods", RunOutputLimit, "64 MB"},
 		{"breaks", RunOutputCapture, "could not be recorded"},
 	} {
 		t.Run(tc.output, func(t *testing.T) {
 			r := newProtectedCancelRun(t, "host-output-"+tc.output)
 			r.p.output = tc.output
-			r.req.TimeoutSecs = 300 // a slow disk needs most of a minute for 64 MB
+			r.req.TimeoutSecs = 300
 			var exits []int
 			r.req.OnExecTerminal = func(code int) { exits = append(exits, code) }
 			var text strings.Builder
@@ -172,6 +171,25 @@ func TestHostRunAgentEndedForItsOutputIsSettled(t *testing.T) {
 				t.Fatalf("stopped=%v held=%v status=%s exits=%v text=%d %.80q", r.stopped(), r.held(), r.status(t), exits, text.Len(), text.String())
 			}
 		})
+	}
+}
+
+// An agent may write more than a run keeps. It finishes its work, and its result
+// is read.
+func TestHostRunAgentMayWriteMoreThanIsKept(t *testing.T) {
+	r := newProtectedCancelRun(t, "host-output-long")
+	r.p.output = "floods"
+	r.req.TimeoutSecs = 0
+	results := 0
+	if err := r.o.RunAgent(t.Context(), r.req, func(e AgentEvent) {
+		if e.Type == "result" {
+			results++
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if r.stopped() || r.held() || r.status(t) != "completed" || results != 1 {
+		t.Fatalf("stopped=%v held=%v status=%s results=%d", r.stopped(), r.held(), r.status(t), results)
 	}
 }
 

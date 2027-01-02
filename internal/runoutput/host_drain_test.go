@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -68,20 +70,41 @@ func (e *unreadExecutor) Stop(ctx context.Context, _ string) error {
 	return e.stopErr
 }
 
-// A run over its output limit is stopped with proof of its end, so that its
-// chat does not wait for the whole container.
-func TestHostCaptureOverflowIsReadToItsEnd(t *testing.T) {
+// A run that writes more than is kept goes on until it is stopped, and a stop in
+// the middle of its output is recorded as a stop, with proof of its end.
+func TestHostCaptureOverflowEndsOnlyWithAStop(t *testing.T) {
+	input := hostFixtureInput(t)
+	createHostFixtureDir(t, input)
+	input.Deadline = time.Now().Add(time.Second)
+	input.MaxBytes = terminalReserve + chunkBytes*2
+	started := time.Now()
+	result, err := CaptureHost(t.Context(), input, &unreadExecutor{})
+	if err != nil || result.Reason != "execution_cancelled" || result.ExitCode != 137 {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	if took := time.Since(started); took < time.Second || took > 4*time.Second {
+		t.Fatalf("the end took %s", took)
+	}
+}
+
+// Output that cannot be stored any more stops the run with proof of its end, so
+// that its chat does not wait for the whole container.
+func TestHostCaptureThatCannotBeStoredIsReadToItsEnd(t *testing.T) {
 	input := hostFixtureInput(t)
 	createHostFixtureDir(t, input)
 	input.Deadline = time.Now().Add(30 * time.Second)
 	input.MaxBytes = terminalReserve + chunkBytes*2
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		_ = os.RemoveAll(filepath.Join(input.Directory, "output"))
+	}()
 	executor := &unreadExecutor{}
 	started := time.Now()
 	result, err := CaptureHost(t.Context(), input, executor)
-	if err != nil || result.Reason != "output_limit" || result.ExitCode != 137 {
-		t.Fatalf("result=%+v err=%v", result, err)
+	if err == nil || result.Reason != "output_error" || result.ExitCode != 137 || executor.stopErr != nil {
+		t.Fatalf("result=%+v err=%v stop=%v", result, err, executor.stopErr)
 	}
-	if took := time.Since(started); took > 3*time.Second {
+	if took := time.Since(started); took > 4*time.Second {
 		t.Fatalf("the end took %s", took)
 	}
 }

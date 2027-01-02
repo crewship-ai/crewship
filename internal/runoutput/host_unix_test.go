@@ -142,21 +142,25 @@ func TestHostCaptureStreamErrorStopsOwnedExecutionBeforeOutputError(t *testing.T
 	}
 }
 
-func TestHostCaptureOverflowStopsOnlyOwnedExecutionAndRetainsTerminal(t *testing.T) {
+func TestHostCaptureOverflowKeepsTheAgentAtWork(t *testing.T) {
 	input := hostFixtureInput(t)
 	createHostFixtureDir(t, input)
 	input.MaxBytes = terminalReserve + chunkBytes*2
-	executor := &hostFixtureExecutor{running: true, stdout: strings.Repeat("x", chunkBytes*8)}
+	executor := &hostFixtureExecutor{stdout: strings.Repeat("x", chunkBytes*8) + "\nend\n"}
 	result, err := CaptureHost(t.Context(), input, executor)
-	if err != nil || result.Reason != "output_limit" || executor.stops != 1 {
+	if err != nil || result.Reason != "exited" || executor.stops != 0 {
 		t.Fatalf("result=%+v stops=%d err=%v", result, executor.stops, err)
 	}
-	snapshot, err := Inspect(t.Context(), filepath.Join(input.Directory, "output"))
-	if err != nil || !snapshot.Complete || snapshot.Result.Reason != "output_limit" {
+	output := filepath.Join(input.Directory, "output")
+	snapshot, err := Inspect(t.Context(), output)
+	if err != nil || !snapshot.Complete || snapshot.Result.Reason != "exited" {
 		t.Fatalf("snapshot=%+v %v", snapshot, err)
 	}
-	info, err := os.Stat(filepath.Join(input.Directory, "output", "events.jsonl"))
-	if err != nil || info.Size() > input.MaxBytes {
+	logs, err := filepath.Glob(filepath.Join(output, "events*.jsonl"))
+	if err != nil || len(logs) != 1 {
+		t.Fatalf("logs=%v %v", logs, err)
+	}
+	if info, err := os.Stat(logs[0]); err != nil || info.Size() > input.MaxBytes {
 		t.Fatalf("spool exceeds limit: %v %v", info, err)
 	}
 }

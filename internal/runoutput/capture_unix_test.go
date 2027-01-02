@@ -43,13 +43,11 @@ func TestCaptureCompletesWithoutAnyReader(t *testing.T) {
 		t.Fatal("duplicate command executed")
 	}
 }
-func TestCaptureStopsOnOutputLimit(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
+func TestCaptureGoesOnPastItsLimit(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "run")
-	result, err := Capture(ctx, dir, []string{"sh", "-c", "while :; do printf 0123456789012345678901234567890123456789; done"}, terminalReserve+chunkBytes*2)
-	if err != nil || result.Reason != "output_limit" || ctx.Err() != nil {
-		t.Fatalf("result=%+v err=%v ctx=%v", result, err, ctx.Err())
+	result, err := Capture(t.Context(), dir, []string{"sh", "-c", "head -c 400000 /dev/zero; printf '\\nend\\n'; exit 3"}, terminalReserve+chunkBytes*2)
+	if err != nil || result.Reason != "exited" || result.ExitCode != 3 {
+		t.Fatalf("result=%+v err=%v", result, err)
 	}
 }
 

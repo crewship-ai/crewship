@@ -41,7 +41,15 @@ aggregate limits; zero selects the defaults. Admission
 reserves capacity under a process-shared root lock, so concurrent launches cannot
 overcommit. After a verified terminal checkpoint is synced, its reservation
 shrinks to the committed source size plus metadata; incomplete captures retain
-the full reservation. Capacity exhaustion refuses launch. Output limits, the original
+the full reservation. Capacity exhaustion refuses launch.
+
+An agent is never ended for the amount of its output. When a log reaches its limit,
+the helper keeps the newest half in a new file, moves the checkpoint to it (version 2)
+and removes the old file. For that moment the run takes up to half of its limit more
+than it reserved. The first record of the new file marks the cut and carries the
+fingerprint state of what was dropped, so acknowledged prefixes still verify. History
+that lacks the dropped output says so in a line of its own. A log below its limit keeps
+the version 1 format. Older versions ended such runs as `output_limit`. The original
 absolute deadline and read failures request a stop and retain their specific
 reason. Observer cancellation does not change the original deadline.
 

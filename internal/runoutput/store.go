@@ -24,7 +24,6 @@ const terminalReserve = 4096
 const DefaultLimit = 64 * 1024 * 1024
 const MaxLimit = 1024 * 1024 * 1024
 
-var ErrLimit = errors.New("run output limit reached")
 var ErrClaimed = errors.New("run output directory already claimed")
 
 type Record struct {
@@ -41,6 +40,7 @@ type checkpoint struct {
 	Bytes    int64  `json:"bytes"`
 	Sequence uint64 `json:"sequence"`
 	Terminal bool   `json:"terminal"`
+	File     int    `json:"file,omitempty"`
 }
 
 type Store struct {
@@ -102,7 +102,10 @@ func (s *Store) appendLocked(record Record, terminal bool) error {
 		ceiling = s.limit
 	}
 	if s.checkpoint.Bytes+int64(len(data)) > ceiling {
-		return ErrLimit
+		// The agent is not ended for what it writes: its oldest output goes.
+		if err = s.trimLocked(int64(len(data))); err != nil {
+			return err
+		}
 	}
 	if _, err = s.file.Write(data); err != nil {
 		return err
@@ -110,7 +113,12 @@ func (s *Store) appendLocked(record Record, terminal bool) error {
 	if err = s.file.Sync(); err != nil {
 		return err
 	}
-	next := checkpoint{Version: 1, Bytes: s.checkpoint.Bytes + int64(len(data)), Sequence: record.Sequence, Terminal: terminal}
+	next := s.checkpoint
+	next.Bytes, next.Sequence, next.Terminal = next.Bytes+int64(len(data)), record.Sequence, terminal
+	return s.writeCheckpoint(next)
+}
+
+func (s *Store) writeCheckpoint(next checkpoint) error {
 	encoded, err := json.Marshal(next)
 	if err != nil {
 		return err
@@ -176,10 +184,9 @@ func (s *Store) FinishAt(code int, reason string, completedAt time.Time) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// A quota refusal has not modified the file; its reserved terminal record
-	// remains writable. An I/O/commit failure has uncertain durability and must
+	// An I/O/commit failure has uncertain durability and must
 	// not be repaired by inventing a terminal record over an ambiguous tail.
-	if s.failed != nil && !errors.Is(s.failed, ErrLimit) {
+	if s.failed != nil {
 		return s.failed
 	}
 	err := s.appendLocked(Record{Kind: "exit", ExitCode: code, Reason: reason, CompletedAt: tsformat.Format(completedAt)}, true)
@@ -194,6 +201,7 @@ func (s *Store) Close() error { return s.file.Close() }
 // callback may receive a record again after a reader crash; consumers persist
 // their own cursor and must make their downstream projection idempotent.
 type readCursor struct {
+	file     int
 	sequence uint64
 	offset   int64
 	terminal bool
@@ -205,25 +213,62 @@ func ReadCommitted(dir string, after uint64, visit func(Record) error) (uint64, 
 	return last, done, err
 }
 
+// readCommitted tries again when the writer replaced the log between the two
+// opens. An open log stays readable.
 func readCommitted(dir string, after uint64, cursor *readCursor, visit func(Record) error) (uint64, bool, error) {
+	for attempt := 0; ; attempt++ {
+		cp, events, err := openCommitted(dir)
+		if errors.Is(err, errLogReplaced) && attempt < 10 {
+			continue
+		}
+		if err != nil {
+			return after, false, err
+		}
+		defer events.Close()
+		return readLog(cp, events, after, cursor, visit)
+	}
+}
+
+var errLogReplaced = errors.New("run output was trimmed meanwhile")
+
+func openCommitted(dir string) (checkpoint, *os.File, error) {
+	cp, err := readCheckpoint(dir)
+	if err != nil {
+		return cp, nil, err
+	}
+	if cp.File < 0 || cp.Version != 1+min(cp.File, 1) {
+		return cp, nil, errors.New("invalid run output checkpoint")
+	}
+	events, err := os.Open(filepath.Join(dir, eventsFile(cp.File)))
+	if errors.Is(err, os.ErrNotExist) {
+		if again, readErr := readCheckpoint(dir); readErr == nil && again.File != cp.File {
+			return cp, nil, errLogReplaced
+		}
+	}
+	return cp, events, err
+}
+
+func readCheckpoint(dir string) (checkpoint, error) {
+	var cp checkpoint
 	f, err := os.Open(filepath.Join(dir, "checkpoint.json"))
 	if err != nil {
-		return after, false, err
+		return cp, err
 	}
-	var cp checkpoint
+	defer f.Close()
 	err = json.NewDecoder(io.LimitReader(f, 4096)).Decode(&cp)
-	f.Close()
-	if err != nil {
-		return after, false, err
+	return cp, err
+}
+
+func readLog(cp checkpoint, events *os.File, after uint64, cursor *readCursor, visit func(Record) error) (uint64, bool, error) {
+	if cp.File != cursor.file {
+		if cp.File < cursor.file || cp.Sequence < cursor.sequence {
+			return after, false, errors.New("invalid run output checkpoint")
+		}
+		*cursor = readCursor{file: cp.File}
 	}
-	if cp.Version != 1 || cp.Sequence == 0 || cp.Bytes <= 0 || cp.Bytes > MaxLimit || cp.Sequence < after || cp.Sequence < cursor.sequence || cp.Bytes < cursor.offset {
+	if cp.Sequence == 0 || cp.Bytes <= 0 || cp.Bytes > MaxLimit || cp.Sequence < after || cp.Sequence < cursor.sequence || cp.Bytes < cursor.offset {
 		return after, false, errors.New("invalid run output checkpoint")
 	}
-	events, err := os.Open(filepath.Join(dir, "events.jsonl"))
-	if err != nil {
-		return after, false, err
-	}
-	defer events.Close()
 	info, err := events.Stat()
 	if err != nil {
 		return after, false, err
@@ -249,10 +294,22 @@ func readCommitted(dir string, after uint64, cursor *readCursor, visit func(Reco
 			return last, false, err
 		}
 		seq++
-		if record.Sequence != seq || terminal || (seq == 1 && record.Kind != "accepted") {
+		if record.Kind == droppedKind && cursor.file > 0 && seq == 1 {
+			if !validDropped(record) {
+				return last, false, errors.New("invalid run output cut")
+			}
+			seq = record.Sequence
+		} else if cursor.file > 0 && seq == 1 {
+			return last, false, errors.New("trimmed run output lacks its cut")
+		}
+		if record.Sequence != seq || terminal || (seq == 1 && record.Kind != "accepted" && record.Kind != droppedKind) {
 			return last, false, errors.New("invalid run output sequence")
 		}
 		switch record.Kind {
+		case droppedKind:
+			if cursor.offset != 0 {
+				return last, false, errors.New("cut inside run output")
+			}
 		case "accepted":
 			if seq != 1 {
 				return last, false, errors.New("accepted record is not first")
