@@ -855,6 +855,8 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
   }, [unconfirmed])
   const runStateRef = useRef<ChatRunState | null>(null)
   const [runState, setRunStateValue] = useState<ChatRunState | null>(null)
+  // The run whose done arrived last (see loadHistory).
+  const endedRunRef = useRef<string | undefined>(undefined)
   // Chat v5 (B3): the runtime is retrying the model call. Live only; any other event of the run clears it.
   const [modelRetry, setModelRetry] = useState<ModelRetry | null>(null)
   // B5: the newest context report of this chat (history context, then each run's context_report).
@@ -972,6 +974,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     reloadAfterRunRef.current = false
     runStateRef.current = null
     currentRunRef.current = { begun: false }
+    endedRunRef.current = undefined
     setRunStateValue(null)
     setModelRetry(null)
     setContextReport(null)
@@ -1704,7 +1707,10 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     // Stop can race this terminal event before React publishes the new state.
     isStreamingRef.current = false
     setIsStreaming(false)
-    if (!noReply) patchRunStatus("completed")
+    if (!noReply) {
+      patchRunStatus("completed")
+      if (typeof metadata?.run_id === "string" && metadata.run_id) endedRunRef.current = metadata.run_id
+    }
     if (reloadAfterRunRef.current) {
       reloadAfterRunRef.current = false
       onStreamResetRef.current?.()
@@ -3377,7 +3383,11 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       return
     }
     if (options.revision !== undefined) renderedRevisionRef.current = options.revision
-    if (options.runState) adoptRunState(options.runState)
+    // The reload a finished reply asks for can be answered before the server has closed that run. Its done has
+    // arrived, so it is not working again. What the server says it holds, or could not stop, still counts.
+    const state = options.runState
+    const justEnded = state?.status === "running" && !state.held && !state.stopState && !!state.runId && state.runId === endedRunRef.current
+    if (state && !justEnded) adoptRunState(state)
     if (options.context !== undefined) setContextReport(options.context)
     const loaded = messagesToTurns(history).map(turn => {
       const controls = turn.runId ? pendingControlsRef.current.get(turn.runId) : undefined

@@ -335,6 +335,28 @@ describe("ChatPanel — the first send of a draft (#2898)", () => {
       expect(box()).toHaveValue(text)
     })
 
+    it("keeps a message for an open Sheet while V5 is running, says so, and sends it on the next Enter after the run", async () => {
+      const view = await attach(false, undefined, "v5")
+      open()
+      await screen.findByTestId("opened-sheet")
+      run.active = true
+      view.rerender(<ChatPanel {...props} design="v5" />)
+      const box = () => screen.getByRole<HTMLTextAreaElement>("textbox")
+      fireEvent.change(box(), { target: { value: "Fill in the first row" } })
+      toastError.mockClear()
+      fireEvent.keyDown(box(), { key: "Enter" })
+      await waitFor(() => expect(toastError).toHaveBeenCalledWith(expect.stringContaining("cannot be queued")))
+      expect(run.enqueue).not.toHaveBeenCalled()
+      expect(sendMessage).not.toHaveBeenCalled()
+      expect(box()).toHaveValue("Fill in the first row")
+      run.active = false
+      view.rerender(<ChatPanel {...props} design="v5" />)
+      expect(sendMessage).not.toHaveBeenCalled()
+      fireEvent.keyDown(box(), { key: "Enter" })
+      await waitFor(() => expect(sendMessage).toHaveBeenCalledOnce())
+      expect(sendMessage.mock.calls[0][0]).toContain("Fill in the first row")
+    })
+
     it("does not queue an interrupted import after returning to a running V5 chat", async () => {
       check.mockResolvedValueOnce(Response.json([]))
       const view = await attach()
