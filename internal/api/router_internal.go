@@ -318,6 +318,9 @@ func (r *Router) registerInternalRoutes(pipes *PipelineHandler, oh orchestration
 	if oh.assign != nil {
 		internalIssues.SetMentionDispatcher(oh.assign)
 	}
+	if missionEngineForInternal != nil {
+		internalIssues.SetMissionStarter(missionEngineForInternal)
+	}
 	r.mux.Handle("GET /api/v1/internal/issues", internalAuth(http.HandlerFunc(internalIssues.List)))
 	r.mux.Handle("GET /api/v1/internal/issues/{identifier}", internalAuth(http.HandlerFunc(internalIssues.Get)))
 	r.mux.Handle("PATCH /api/v1/internal/chat-proposals/{sourceId}", internalAuth(http.HandlerFunc(r.internalProposalEdit)))
@@ -325,6 +328,7 @@ func (r *Router) registerInternalRoutes(pipes *PipelineHandler, oh orchestration
 	r.mux.Handle("POST /api/v1/internal/issues", internalAuth(withRoutineStepEffect(r.db, "issue.create", http.HandlerFunc(internalIssues.Create))))
 	r.mux.Handle("POST /api/v1/internal/issues/authority", internalAuth(http.HandlerFunc(internalIssues.ClassifyRun)))
 	r.mux.Handle("POST /api/v1/internal/issues/{identifier}/show", internalAuth(http.HandlerFunc(internalIssues.Show)))
+	r.mux.Handle("POST /api/v1/internal/issues/{identifier}/start", internalAuth(http.HandlerFunc(internalIssues.StartWork)))
 	r.mux.Handle("PATCH /api/v1/internal/issues/{identifier}", internalAuth(withRoutineStepEffect(r.db, "issue.update", http.HandlerFunc(internalIssues.UpdateStatus))))
 	r.mux.Handle("POST /api/v1/internal/issues/{identifier}/work", internalAuth(http.HandlerFunc(internalIssues.Work)))
 	r.mux.Handle("POST /api/v1/internal/issues/{identifier}/comments", internalAuth(withRoutineStepEffect(r.db, "issue.comment", http.HandlerFunc(internalIssues.CreateComment))))

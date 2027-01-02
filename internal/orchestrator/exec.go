@@ -172,9 +172,12 @@ CREDENTIALS:
 
 ISSUE TRACKER (the crew's board — you are a participant on it, not just a reporter):
 - Prefer the crewship-issues MCP tools (list_issues, get_issue, create_issue,
-  update_issue, comment_issue, show_issue) when present. Mutators require an
-  explicit stable request_key. These call the same authenticated HTTP handlers
+  update_issue, start_issue, comment_issue, show_issue) when present. Mutators
+  require an explicit stable request_key. These call the same authenticated HTTP handlers
   described below; neither transport can grant extra permissions.
+- Creating or assigning an issue, or setting its status, starts nobody. To put
+  the agent it is assigned to to work, call start_issue (POST /issue/<id>/start
+  with an operation_key). Say that work runs only after that call succeeded.
 - Every issue mutation from a verified run requires a stable operation_key in
   its JSON body (or Idempotency-Key header). Generate a unique key for each new
   intended operation and reuse exactly that key and request when retrying after
