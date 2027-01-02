@@ -91,7 +91,8 @@ If it contains `//&crun` and the profile lacks a rule for it:
 - The helper on the host that keeps an agent's output through a restart of the
   server is not used, because it could not stop the agent. When the Crewship
   service restarts or is upgraded while an agent is at work, the reply is lost,
-  the agent's process goes on, and the agent stays busy. Let agents finish, or
+  the agent's process goes on, and the agent can stay busy until that process and
+  everything it started have ended. Let agents finish, or
   stop them, before you restart or upgrade Crewship. If a chat keeps its agent
   busy afterwards, run `crewship chat stop` with the ID of that chat; the agent is
   then free, also when the command reports that the run had already ended. This
@@ -124,8 +125,10 @@ upgrade that interrupted its work:
 4. Start the crew: `crewship crew start <crew>`. The agent is then free.
 
 An issue becomes Failed, with a comment that its agent was interrupted. When a
-command of the agent may still be running, the comment says so: wait for the
-command to end, or stop the crew, before you start the issue again. Crewship
+command of the agent may still be running, as can happen on rootful Podman with
+AppArmor, the comment says so: wait for the command to end, or stop the crew,
+before you start the issue again. After a crash of the server the comment cannot
+say it, so check first. Crewship
 does not run the interrupted work again by itself: start the issue again when you
 know what is left to do.
 
