@@ -135,7 +135,7 @@ func TestAcceptance_ChatStop_NothingWasRunning(t *testing.T) {
 	}{
 		{"never ran", `{"messages":[],"run_state":{"status":"idle"}}`, 0, "Nothing was running in chat " + parityChatID},
 		{"finished", `{"messages":[],"run_state":{"status":"completed"}}`, 0, "Nothing was running in chat " + parityChatID},
-		{"another member's run", `{"messages":[],"run_state":{"status":"running"}}`, 1, "nothing was stopped: the run in progress on this chat is not yours"},
+		{"another member's run", `{"messages":[],"run_state":{"status":"running"}}`, 1, "nothing was stopped: a run is in progress on this chat, but the server found no run of yours to stop"},
 		{"held run", `{"messages":[],"run_state":{"status":"running","held_reason":"needs_reconciliation","work_id":"w_1"}}`, 1, "none that you can stop"},
 		{"older server", `{"messages":[]}`, 1, "did not say whether another one is in progress"},
 		{"unreadable", `not json`, 1, "the state of the chat could not be read"},

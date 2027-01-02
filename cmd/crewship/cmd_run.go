@@ -360,6 +360,7 @@ func runStream(serverURL, wsToken, agentID, agentSlug, chatID, prompt string, qu
 
 	defer func() { activeRunStop = nil }()
 	if runQueueIfBusy || runClientMessageID != "" || runExistingChat {
+		defer nameThisSend()()
 		// A queued message is not this command's run until its turn
 		// starts, so the stop handler is installed only then (run_queue.go).
 		// A send with a client message id may be answered as already
@@ -430,6 +431,7 @@ func runNoStream(serverURL, wsToken, agentID, chatID, prompt string, quiet bool,
 	var stop *runStop
 	var qw *queueWait
 	if runQueueIfBusy || runClientMessageID != "" || runExistingChat {
+		defer nameThisSend()()
 		// The stop handler waits for the queued message's own turn
 		// (run_queue.go).
 		qw = newQueueWait(ws, chatID, runQueueTimeout, quiet)

@@ -321,9 +321,10 @@ const chatStopNotRunning = "not_running"
 // Somebody else's run may still be going.
 var errStopNoRun = errors.New("no run of yours is active on this chat")
 
-// errStopNotYours is a stop of somebody else's run. Owners and administrators
+// errStopNotYours is mostly a stop of somebody else's run. It does not say so:
+// the caller's own message may have started right after the stop. Owners and administrators
 // get it too: their role ends only a reply that a restart left behind.
-var errStopNotYours = errors.New("nothing was stopped: the run in progress on this chat is not yours. While an agent works, only the person who started it can stop it")
+var errStopNotYours = errors.New("nothing was stopped: a run is in progress on this chat, but the server found no run of yours to stop. Only the person who started a run can stop it while the agent works")
 
 // confirmNothingRuns returns nil only when the server says that the chat has no
 // run in progress at all. Then there was nothing to stop, which is no failure.

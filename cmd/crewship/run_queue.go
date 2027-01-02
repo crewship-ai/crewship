@@ -36,6 +36,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/crewship-ai/crewship/internal/cli"
 	wsproto "github.com/crewship-ai/crewship/internal/ws"
 )
@@ -115,6 +117,10 @@ type queueWait struct {
 	chatID  string
 	timeout time.Duration
 	quiet   bool
+	// sendID is the client message id this send carries. The server names it
+	// in the saved echo, and in an error that came before the message was
+	// saved, which tells this send from another one in the same chat.
+	sendID string
 	// interrupt ends the wait; nil installs a SIGINT/SIGTERM handler for
 	// the duration of awaitTurn.
 	interrupt <-chan os.Signal
@@ -135,7 +141,17 @@ type queueWait struct {
 }
 
 func newQueueWait(src chatEventSource, chatID string, timeout time.Duration, quiet bool) *queueWait {
-	return &queueWait{src: src, chatID: chatID, timeout: timeout, quiet: quiet, done: make(chan struct{})}
+	return &queueWait{src: src, chatID: chatID, timeout: timeout, quiet: quiet, sendID: runClientMessageID, done: make(chan struct{})}
+}
+
+// nameThisSend gives the send its own id unless the person chose one. The
+// returned func takes it back.
+func nameThisSend() func() {
+	if runClientMessageID != "" {
+		return func() {}
+	}
+	runClientMessageID = "cli-" + uuid.NewString()
+	return func() { runClientMessageID = "" }
 }
 
 // close stops the reader goroutine (it exits after its current read).
@@ -397,6 +413,15 @@ func (w *queueWait) decidedDirect(msg *cli.WSMessage) bool {
 	if err != nil || event == nil {
 		return false
 	}
+	if id := metaStr(eventMeta(event.Metadata), "client_message_id"); id != "" && w.sendID != "" {
+		if id != w.sendID {
+			// Another send in this chat: its run is not this command's.
+			w.runBegun = false
+			return false
+		}
+		w.dropEarlierRuns()
+		return true
+	}
 	switch event.Type {
 	case "user_message":
 		// Another queued item starting carries its own queue_item_id.
@@ -411,6 +436,17 @@ func (w *queueWait) decidedDirect(msg *cli.WSMessage) bool {
 		return w.runBegun
 	}
 	return false
+}
+
+// dropEarlierRuns forgets what was held back before the run that this send
+// opened: it is the end of another run.
+func (w *queueWait) dropEarlierRuns() {
+	for i := len(w.pending) - 1; i >= 0; i-- {
+		if msg := w.pending[i].msg; msg != nil && msg.Type == "run_begin" {
+			w.pending = w.pending[i:]
+			return
+		}
+	}
 }
 
 // isOwnTurn is the saved echo of this queue item: its run starts now.
