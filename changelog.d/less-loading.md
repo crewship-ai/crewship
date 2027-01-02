@@ -1,0 +1,1 @@
+- Live team document previews keep the previous version visible and labeled while the next version opens, for documents up to 8 MiB.

@@ -1,0 +1,1 @@
+- **A downloaded presentation has the name of the document.** **Download as .pptx** always saved `document.pptx`, whatever the presentation was called. A presentation, PDF, CAD drawing or FigCraft design now downloads under the document's own name (a chat file under its file name), **Download the original** adds "(original)", and the editor gets the same name.

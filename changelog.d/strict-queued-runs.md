@@ -1,0 +1,1 @@
+- **An agent in a strict crew no longer changes a run that is already queued.** A run queued by an automation, a webhook, a page or a person now keeps the version of the routine it was queued with, as scheduled runs already did. If that version cannot be kept, for example in a routine that the queued one calls, the agent's save is refused and a person has to publish the change.

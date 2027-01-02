@@ -1,0 +1,1 @@
+- **Provisioning verifies a fixed mise installer and release.** Fresh builds that install mise tools check the installer and platform archive before installation, then verify the installed mise version. Tool selectors and lockfiles continue to determine tool versions.

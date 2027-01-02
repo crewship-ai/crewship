@@ -1,0 +1,1 @@
+- **What a routine's script prints is data for the next agent.** The output of a script step now reaches later agent steps marked as untrusted, in every run. A routine whose script prints instructions for an agent should put them in the agent step instead.

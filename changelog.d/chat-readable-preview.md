@@ -1,0 +1,1 @@
+- **PDFs, drawings and designs open readable beside the chat.** They opened in their editor, whose panels left the document a small part of a narrow panel. The last saved version now shows first and follows what an agent saves; **Edit** opens the editor. A file that has no such view opens in the editor as before.

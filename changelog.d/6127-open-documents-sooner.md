@@ -1,0 +1,1 @@
+- **Sheet and Word documents open with less waiting.** The editor's code starts loading as soon as access to the document is confirmed, and the first person to open an editor no longer waits for the server to compress it. (#6127)

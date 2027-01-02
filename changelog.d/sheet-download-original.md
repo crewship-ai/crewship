@@ -1,0 +1,1 @@
+- **Download original works in every workspace.** The Sheet menu's **Download original** answered that the version was no longer available unless version history was turned on. The file a Sheet was started from can now always be downloaded by anyone who may download the Sheet, also while its totals are being calculated or when that failed.

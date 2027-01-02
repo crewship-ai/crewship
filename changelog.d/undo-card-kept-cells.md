@@ -1,0 +1,2 @@
+- **Undoing an agent change of a Sheet says how many cells it left unchanged.** The card said "later edits kept", but the number counts cells.
+- **A Sheet undo that puts nothing back says so.** The card said "Undone" even when every cell was left unchanged.

@@ -1,0 +1,1 @@
+- **Upgrade checks and doctor warn when no instance administrator can sign in, even if the upgrade suspends nobody.** Recovery instructions remain visible after migration until access is available.

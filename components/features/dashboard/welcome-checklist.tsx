@@ -1,0 +1,186 @@
+"use client"
+
+import { writeClipboard } from "@/lib/clipboard"
+import { useEffect, useState } from "react"
+import Link from "next/link"
+import { CheckCircle2, Circle } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { toast } from "@/lib/toast"
+import { DashCard, DashLine } from "./dash-card"
+
+/**
+ * localStorage flag set on successful onboarding completion. Presence
+ * means "show the welcome checklist on the next dashboard mount."
+ * Cleared on first explicit dismiss or by the user opting out via
+ * "Got it" — never auto-cleared, so a refresh inside the dashboard
+ * doesn't surprise-hide the checklist before they actually saw it.
+ */
+export const WELCOME_FLAG = "crewship.justOnboarded"
+
+/**
+ * Persistent flag set when the user dismisses the checklist. Future
+ * sessions read this and skip rendering even if WELCOME_FLAG somehow
+ * gets re-set (e.g. running onboarding twice). The two-flag design
+ * intentionally separates "just landed" from "explicitly opted out."
+ */
+const DISMISSED_FLAG = "crewship.welcomeChecklistDismissed"
+
+/**
+ * Breadcrumb the wizard leaves alongside `crewship.firstAgentId`.
+ *
+ * Chat is addressed by slug (`/chat/<agentSlug>`), and the id is all the
+ * setup response carries, so onboarding resolves the slug once and stores it
+ * here rather than every reader of the breadcrumb doing its own lookup.
+ */
+const FIRST_AGENT_SLUG = "crewship.firstAgentSlug"
+
+interface ChecklistItem {
+  id: string
+  done: boolean
+  title: string
+  description: string
+  cta?: { label: string; href: string } | { label: string; copy: string }
+}
+
+/**
+ * Post-onboarding welcome banner. Renders only on first dashboard
+ * visit after onboarding completes, and only until the user dismisses
+ * it. Anonymous beta testers shouldn't have to read README.md to find
+ * `crewship doctor` and the CLI pairing flow — the checklist surfaces
+ * the three things they'll actually do in their first 10 minutes.
+ *
+ * Empty dashboard without this banner = "blank screen, what now?";
+ * with it = a clear three-step path that maps to the README's "Beta
+ * status & limitations" guidance.
+ */
+export function WelcomeChecklist({ firstAgentId }: { firstAgentId?: string | null }) {
+  // Render-gate state — null while we're consulting localStorage so we
+  // don't briefly flash the banner on a session that already dismissed.
+  const [visible, setVisible] = useState<boolean | null>(null)
+  const [firstAgentSlug, setFirstAgentSlug] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      setVisible(false)
+      return
+    }
+    try {
+      const dismissed = window.localStorage.getItem(DISMISSED_FLAG) === "1"
+      const justOnboarded = window.localStorage.getItem(WELCOME_FLAG) === "1"
+      setFirstAgentSlug(window.localStorage.getItem(FIRST_AGENT_SLUG))
+      setVisible(justOnboarded && !dismissed)
+    } catch {
+      // localStorage may throw in private-browsing modes — fail closed
+      // (no banner) rather than break the whole dashboard render.
+      setVisible(false)
+    }
+  }, [])
+
+  function dismiss() {
+    try {
+      window.localStorage.setItem(DISMISSED_FLAG, "1")
+      window.localStorage.removeItem(WELCOME_FLAG)
+    } catch {
+      // ignore — banner will re-appear next mount if the write failed,
+      // which is the right behaviour (user hasn't actually opted out).
+    }
+    setVisible(false)
+  }
+
+  if (!visible) return null
+
+  const items: ChecklistItem[] = [
+    {
+      id: "first-chat",
+      done: false,
+      title: "Talk to your first agent",
+      description: "Open the chat surface for the agent the wizard just created.",
+      // /crews/agents/<id>/chat is gone — that subtree was deleted with the
+      // selection-driven /crews redesign, and this CTA 404'd for every user
+      // who reached it. Chat is /chat/<slug>; without a slug the roster is
+      // the honest destination, since a link that lands somewhere beats one
+      // that lands nowhere.
+      cta: firstAgentId && firstAgentSlug
+        ? { label: "Open chat", href: `/chat/${encodeURIComponent(firstAgentSlug)}` }
+        : { label: "Browse agents", href: "/crews" },
+    },
+    {
+      id: "doctor",
+      done: false,
+      title: "Run `crewship doctor`",
+      description:
+        "Verifies Docker, the embedded UI, the DB, and your API key wiring. First thing to try if anything goes wrong.",
+      cta: { label: "Copy command", copy: "crewship doctor" },
+    },
+    {
+      id: "cli-pair",
+      done: false,
+      title: "Pair the CLI (optional)",
+      description:
+        "Drive Crewship from your terminal too: `crewship login --pair` walks you through linking this workspace to your shell.",
+      cta: { label: "Copy command", copy: "crewship login --pair" },
+    },
+  ]
+
+  // Harbor 2: one card above the attention tiles, three rows, a ghost
+  // Dismiss in the header. It goes away when dismissed.
+  return (
+    <DashCard
+      title="Get started"
+      concept="dashboard"
+      className="mb-4"
+      action={
+        <Button variant="ghost" size="sm" onClick={dismiss} aria-label="Dismiss welcome checklist" className="coarse:min-h-[44px]">
+          Dismiss
+        </Button>
+      }
+    >
+      <ul>
+        {items.map((item) => (
+          <li key={item.id}>
+            <DashLine
+              lead={item.done
+                ? <CheckCircle2 className="h-5 w-5 shrink-0 text-chip-ok-fg" aria-label="Done" />
+                : <Circle className="h-5 w-5 shrink-0 text-muted-foreground-soft" aria-label="Not done" />}
+              title={item.title}
+              sub={item.description}
+              right={
+                item.cta && "href" in item.cta ? (
+                  <Button asChild size="sm" variant="outline" className="coarse:min-h-[44px]">
+                    <Link href={item.cta.href}>{item.cta.label}</Link>
+                  </Button>
+                ) : item.cta && "copy" in item.cta ? (
+                  <CopyButton text={item.cta.copy} label={item.cta.label} />
+                ) : undefined
+              }
+            />
+          </li>
+        ))}
+      </ul>
+    </DashCard>
+  )
+}
+
+/**
+ * Tiny copy-to-clipboard button. Stays inline because the checklist is
+ * the only place using it — a future second consumer would graduate
+ * this into a shared component.
+ */
+function CopyButton({ text, label }: { text: string; label: string }) {
+  const [copied, setCopied] = useState(false)
+  async function handleCopy() {
+    try {
+      await writeClipboard(text)
+      setCopied(true)
+      toast.success("Copied", { description: text })
+      window.setTimeout(() => setCopied(false), 1500)
+    } catch {
+      toast.error("Couldn’t copy. Select the text and copy it by hand.")
+    }
+  }
+  return (
+    <Button type="button" size="sm" variant="outline" className="coarse:min-h-[44px]" onClick={handleCopy}>
+      {copied ? "Copied" : label}
+    </Button>
+  )
+}

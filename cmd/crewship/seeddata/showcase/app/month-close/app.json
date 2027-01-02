@@ -1,0 +1,309 @@
+{
+  "schema_version": 1,
+  "lang": "en",
+  "title": "Month close",
+  "logo": {
+    "file": "brand/crewship.png",
+    "alt": "Crewship"
+  },
+  "theme": {
+    "style": "crewship",
+    "accent": "#12805F"
+  },
+  "screens": [
+    {
+      "id": "month",
+      "title": "Last month",
+      "blocks": [
+        {
+          "id": "cover",
+          "type": "hero",
+          "title": "Last month, five clients, one page.",
+          "subtitle": "What is done, what is missing and whose turn it is. The crew updates it every morning."
+        },
+        {
+          "id": "numbers",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "received",
+                  "type": "metric",
+                  "label": "Papers received",
+                  "source": {
+                    "collection": "month",
+                    "document": "last"
+                  },
+                  "fields": {
+                    "value": "received",
+                    "target": "expected"
+                  },
+                  "good": "up"
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "matched",
+                  "type": "metric",
+                  "label": "Payments matched",
+                  "source": {
+                    "collection": "month",
+                    "document": "last"
+                  },
+                  "fields": {
+                    "value": "matched"
+                  },
+                  "format": "percent"
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "closed",
+                  "type": "metric",
+                  "label": "Clients closed",
+                  "source": {
+                    "collection": "month",
+                    "document": "last"
+                  },
+                  "fields": {
+                    "value": "closed",
+                    "target": "clients"
+                  },
+                  "good": "up"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "clients",
+          "type": "cards",
+          "title": "Clients",
+          "source": {
+            "collection": "clients",
+            "sort": "order"
+          },
+          "fields": {
+            "title": "name",
+            "subtitle": "papers",
+            "text": "next",
+            "status": "status",
+            "state": "state"
+          }
+        }
+      ]
+    },
+    {
+      "id": "missing",
+      "title": "Missing papers",
+      "blocks": [
+        {
+          "id": "missing-head",
+          "type": "heading",
+          "level": 1,
+          "text": "Ten papers are missing"
+        },
+        {
+          "id": "missing-list",
+          "type": "table",
+          "title": "Payments without a receipt",
+          "source": {
+            "collection": "missing",
+            "sort": "order"
+          },
+          "columns": [
+            {
+              "field": "client",
+              "label": "Client"
+            },
+            {
+              "field": "day",
+              "label": "Paid on"
+            },
+            {
+              "field": "supplier",
+              "label": "Supplier"
+            },
+            {
+              "field": "amount",
+              "label": "Amount in €",
+              "format": "number",
+              "align": "right"
+            },
+            {
+              "field": "asked",
+              "label": "Asked",
+              "format": "date"
+            }
+          ]
+        },
+        {
+          "id": "missing-next",
+          "type": "section",
+          "title": "What happens next",
+          "blocks": [
+            {
+              "id": "missing-next-text",
+              "type": "text",
+              "content": [
+                {
+                  "paragraph": "The agent has written one short message for each client. Nothing is sent before an accountant approves it."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "steps",
+      "title": "Closing steps",
+      "blocks": [
+        {
+          "id": "steps-head",
+          "type": "heading",
+          "level": 1,
+          "text": "Before the return goes out"
+        },
+        {
+          "id": "close",
+          "type": "tasks",
+          "title": "Checklist",
+          "source": {
+            "collection": "close",
+            "sort": "order"
+          },
+          "fields": {
+            "title": "task",
+            "note": "note",
+            "due": "due"
+          },
+          "done": "close-done"
+        },
+        {
+          "id": "speed",
+          "type": "chart",
+          "kind": "bar",
+          "title": "Days to closed books, month before last",
+          "source": {
+            "collection": "speed",
+            "sort": "order"
+          },
+          "label": "client",
+          "series": [
+            {
+              "field": "days",
+              "name": "Days"
+            }
+          ],
+          "unit": "days"
+        }
+      ]
+    },
+    {
+      "id": "about",
+      "title": "How it is done",
+      "blocks": [
+        {
+          "id": "about-head",
+          "type": "heading",
+          "level": 1,
+          "text": "Who does what"
+        },
+        {
+          "id": "about-columns",
+          "type": "columns",
+          "columns": [
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "crew",
+                  "type": "section",
+                  "title": "The crew",
+                  "blocks": [
+                    {
+                      "id": "crew-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "Collects papers, matches them with payments and lists what does not fit."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "person",
+                  "type": "section",
+                  "title": "The accountant",
+                  "blocks": [
+                    {
+                      "id": "person-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "Decides on every unclear item and approves each message and each return."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "width": 1,
+              "blocks": [
+                {
+                  "id": "client",
+                  "type": "section",
+                  "title": "The client",
+                  "blocks": [
+                    {
+                      "id": "client-text",
+                      "type": "text",
+                      "content": [
+                        {
+                          "paragraph": "Gets one short list instead of ten e-mails."
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "sample",
+          "type": "section",
+          "title": "Good to know",
+          "blocks": [
+            {
+              "id": "sample-text",
+              "type": "text",
+              "content": [
+                {
+                  "paragraph": "The company, the people and all numbers on this page are made up. The samples Payment matching, Client summary and Request for documents belong to the same story."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

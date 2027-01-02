@@ -1,0 +1,50 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "monday",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "task": "Ask an agent for one real report",
+        "note": "Monday · Open Chat, attach a file and say what you need"
+      }
+    },
+    {
+      "id": "tuesday",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "task": "Check that its memory is on",
+        "note": "Tuesday · Correct the format once and ask it to remember"
+      }
+    },
+    {
+      "id": "wednesday",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "task": "Make it a routine",
+        "note": "Wednesday · Describe it in chat or open Routines"
+      }
+    },
+    {
+      "id": "thursday",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "task": "Add an approval step",
+        "note": "Thursday · The routine waits in the Inbox until a manager approves"
+      }
+    },
+    {
+      "id": "friday",
+      "ifVersion": 0,
+      "value": {
+        "order": 5,
+        "task": "Share the result",
+        "note": "Friday · Open it in Artifacts and choose Share"
+      }
+    }
+  ]
+}

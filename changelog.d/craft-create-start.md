@@ -1,0 +1,2 @@
+- **An agent starts filling a new document sooner.** Creating a document now answers with its content, the names of its tools and the schemas that fill it, so the agent no longer looks these up in separate steps first.
+- **The server log says why an agent could not change a document somebody is editing.** One line names the document, whether a person or an agent holds it and for how long, whether the editor was asked, and what it answered. It names no person and nothing from the document.

@@ -1,0 +1,1 @@
+- **An agent gets clearer instructions for Word and Sheet.** They now say whose text to quote when a row is added to a Word table, how to name the fields of a template and that parts you don't want go before the rest is filled in. For a workbook made in another program they say first what can be changed there. What the tools do has not changed.

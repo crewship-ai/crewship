@@ -1,0 +1,38 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "r01",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "version": "A",
+        "day": "2027-01-25",
+        "change": "First drawing",
+        "who": "Martin"
+      }
+    },
+    {
+      "id": "r02",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "version": "B",
+        "day": "2027-03-01",
+        "change": "Hole spacing 90 changed to 95 mm",
+        "who": "Martin"
+      }
+    },
+    {
+      "id": "r03",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "version": "C",
+        "day": "2027-03-29",
+        "change": "Bearing seat Ø30 changed to Ø32 H7",
+        "who": "Jana"
+      }
+    }
+  ]
+}

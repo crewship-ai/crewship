@@ -1,0 +1,1 @@
+- **A private artifact stays private after a restore.** Its earlier public links stay off. Create new ones if you share it again.

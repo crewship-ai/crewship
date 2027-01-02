@@ -1,0 +1,227 @@
+---
+title: "Schedules"
+description: "Cron triggers for saved pipelines."
+icon: "calendar-clock"
+stability: stable
+tag: Stable
+---
+
+Schedules are workspace-scoped cron triggers for saved pipelines. The API path
+uses `pipeline-schedules`; the product UI may call these triggers routines.
+All routes require an authenticated workspace member. Error responses use the
+API Problem Details shape with an `error` message.
+
+## Endpoints
+
+| Method | Path | Authorization | Success |
+|---|---|---|---|
+| GET | `/api/v1/workspaces/{workspaceId}/pipeline-schedules` | member | `200` and a JSON array; optional `limit` (1–500) and `offset` (0–1000000) |
+| GET | `/api/v1/workspaces/{workspaceId}/pipeline-schedules/preview` | member | `200` and a fire-time preview |
+| POST | `/api/v1/workspaces/{workspaceId}/pipeline-schedules` | `create` or `routine.create` capability | `201` and a schedule object |
+| PATCH | `/api/v1/workspaces/{workspaceId}/pipeline-schedules/{scheduleId}` | `manage` | `200` and a schedule object |
+| DELETE | `/api/v1/workspaces/{workspaceId}/pipeline-schedules/{scheduleId}` | `manage` | `204 No Content` |
+| POST | `/api/v1/workspaces/{workspaceId}/pipeline-schedules/{scheduleId}/run` | `create` | `200` and a run result |
+| POST | `/api/v1/workspaces/{workspaceId}/pipeline-schedules/{scheduleId}/activate` | `create` | `200` and a schedule object |
+
+Workspace membership failures are `401` or `403`. An unwired schedule store or
+runner is `503`; unexpected persistence failures are `500`.
+
+## Preview fire times
+
+`GET .../pipeline-schedules/preview` (B9, #2362) computes upcoming fire times
+for a cron expression and timezone WITHOUT requiring a saved schedule — the
+reliability editor calls it on every keystroke while a cron/timezone pair is
+still being drafted, and it is what backs `crewship routine schedules
+preview`.
+
+Query parameters:
+
+| Parameter | Required | Contract |
+|---|---|---|
+| `cron_expr` | one of | Five-field cron expression. |
+| `phrase` | one of | The schedule in words ("every weekday at 8:30"). The server derives the cron with the same parser as `routine schedules create --when`; the response adds `phrase` and the derived `cron_expr`. Not together with `cron_expr`; an unrecognised phrase is `400`. |
+| `timezone` | no | IANA timezone; defaults to `UTC`. |
+| `count` | no | How many fire times to return; defaults to `5`, capped at `20`. |
+
+```
+GET /api/v1/workspaces/{workspaceId}/pipeline-schedules/preview?cron_expr=30+2+*+*+*&timezone=Europe%2FPrague&count=5
+```
+
+```json
+{
+  "cron_expr": "30 2 * * *",
+  "timezone": "Europe/Prague",
+  "occurrences": [
+    "2026-03-27T02:30:00+01:00",
+    "2026-03-28T02:30:00+01:00",
+    "2026-03-30T02:30:00+02:00",
+    "2026-03-31T02:30:00+02:00",
+    "2026-04-01T02:30:00+02:00"
+  ]
+}
+```
+
+The computation uses real IANA tzdata, so it reflects DST transitions exactly
+as the scheduler will: a spring-forward gap (as above, 2026-03-29 has no
+02:30 in `Europe/Prague` and is skipped) and a fall-back fold (an ambiguous
+local time occurs twice, one hour apart in UTC) are both real answers, not
+approximations. An invalid `cron_expr` or `timezone`, a missing `cron_expr` and
+`phrase`, or both together, returns `400`.
+
+## Create and update
+
+`POST` requires `cron_expr` and one of `target_pipeline_slug` or
+`target_pipeline_id`. The target must be in the caller's workspace. `timezone`
+defaults to `UTC`; `enabled` defaults to `true`; `name` defaults to the target
+slug when omitted or blank. `target_pipeline_version` pins execution to an
+immutable version; omit it to follow the pipeline head.
+
+```json
+{
+  "name": "Every night",
+  "target_pipeline_slug": "nightly-report",
+  "target_pipeline_version": 4,
+  "cron_expr": "0 2 * * *",
+  "timezone": "Europe/Prague",
+  "inputs": {"region": "eu"},
+  "enabled": true,
+  "catchup_policy": "once",
+  "max_consecutive_failures": 5,
+  "wake_pipeline_slug": "is-ready",
+  "wake_inputs": {},
+  "wake_fail_closed": true
+}
+```
+
+The request fields are:
+
+| Field | Type | Contract |
+|---|---|---|
+| `name` | string | Display name; blank uses the target slug. |
+| `target_pipeline_slug` / `target_pipeline_id` | string | Supply at least one. The ID form is accepted for callers that already have the ID. |
+| `target_pipeline_version` | integer or `null` | Optional version pin. On PATCH, omission retains the existing pin; explicit `null` clears it. |
+| `cron_expr` | string | Five-field cron expression with minute, hour, day-of-month, month, and weekday fields. |
+| `timezone` | string | IANA timezone; defaults to `UTC`. |
+| `inputs` | object | JSON inputs passed to the pipeline; on PATCH, omission retains existing inputs. |
+| `enabled` | boolean | Defaults to `true` on create; omission retains the current value on PATCH. |
+| `catchup_policy` | string | `skip`, `once` (default), or `all`. Affects ungated schedules when multiple occurrences were missed. |
+| `max_consecutive_failures` | integer | Optional circuit-breaker threshold; non-positive create values use the default of `5`. |
+| `wake_pipeline_slug` / `wake_pipeline_id` | string or `null` | Optional wake gate. Supply a different pipeline that declares `agentless: true`; an explicit empty reference clears it on PATCH. |
+| `wake_inputs` | object | Inputs for the wake pipeline. |
+| `wake_fail_closed` | boolean | When true, a failed/non-affirmative wake check holds the scheduled run; the default is fail-open. |
+
+JSON field names match without regard to letter case, including PATCH
+presence checks for version pins and wake references. For example,
+`Target_Pipeline_Version: null` clears the pin just like
+`target_pipeline_version: null`; naming a wake reference validates its preset
+even while the schedule is disabled. Use the canonical field names above.
+
+PATCH uses merge semantics for omitted fields: omitted name, target, cron,
+timezone, inputs, enabled, wake, catch-up, and breaker settings are retained.
+Invalid JSON, an invalid cron or timezone, a missing target, an invalid
+`catchup_policy`, or an invalid wake reference returns `400`. A missing or
+foreign schedule is `404`.
+
+The plan's preset is judged against the recipe it will actually run. On
+create, and on a PATCH that sends `inputs`, changes the target or the version
+pin, or enables a disabled plan, the effective `inputs` are validated against
+the target's current definition (or the pinned version's), and the wake
+preset against the wake routine: a required input that is missing, or a value
+of the wrong type or outside its choices, is `400` naming the input. Pinning
+`target_pipeline_version` to a version the routine never archived is `400`
+too. The check is repeated inside the write transaction, so a recipe replaced
+between preflight and commit cannot slip a bad preset through. A PATCH that
+touches none of those fields -- `{"enabled": false}`, a new cron, a rename --
+is never judged, so switching a broken plan off always works. The mirror-image
+gate on the recipe side (a publish, import or rollback that would strand an
+enabled unpinned plan) answers `409 schedule_conflict` on the
+[save door](/api-reference/workspaces#save-pipeline).
+
+## Schedule representation
+
+Each successful list/create/update response contains an object with these
+fields (nullable/empty telemetry fields are omitted when unset):
+
+`id`, `workspace_id`, `name`, `target_pipeline_id`, `target_pipeline_slug`,
+`target_pipeline_version`, `effective_version`, `version_pinned`, `cron_expr`,
+`timezone`, `inputs`, `enabled`,
+`last_run_at`, `last_status`, `last_skip_reason`, `last_run_id`, `next_run_at`, `wake_pipeline_id`,
+`wake_pipeline_slug`, `wake_inputs`, `wake_fail_closed`, `wake_check_count`,
+`wake_fire_count`, `last_wake_at`, `last_wake_status`, `catchup_policy`,
+`last_missed_count`, `consecutive_failures`, `max_consecutive_failures`,
+`disabled_reason`, `activation`, `created_at`, and `updated_at`.
+
+`version_pinned` is `true` when `target_pipeline_version` is set.
+`effective_version` is the version a fire would run right now — the pin when
+there is one, otherwise the target routine's current head — and `null` when
+the target routine no longer exists. Both are always present, so a client can
+say "Uses latest (now v3)" or "Pinned to v2" without a second request.
+
+`last_status` can be `COMPLETED`, `FAILED`, `SKIPPED`, `QUEUED`, `WAITING`, `NEEDS_APPROVAL`, `CHECK_FAILED`, or
+`DEDUPED`. `last_skip_reason` is read-only history for the last `SKIPPED` fire:
+
+| Value | Why that occurrence was skipped |
+|---|---|
+| `capacity` | A capacity-queued occurrence was already waiting; this later occurrence was not added. |
+| `catchup` | Missed occurrences were dropped by the schedule's `skip` catch-up policy. |
+| `inactive` | The target routine was inactive when the occurrence was considered. |
+| `busy` | The previous run occupied the concurrency slot and the routine's policy was `skip`. |
+
+The reason is recorded with that fire's `last_run_at`; a catch-up skip records
+the time the scheduler observed the skip. Later non-skipped outcomes clear
+the reason. Renaming or enabling a schedule does not rewrite its history,
+and the target's current lifecycle does not describe its earlier skip.
+Older rows can omit the reason; clients show a neutral fallback for missing,
+empty or unrecognized values rather than infer one from `last_missed_count`.
+`QUEUED` describes admission at that fire, not whether the queued start is still
+waiting now.
+Wake telemetry uses `WOKE`, `SKIPPED`, `ERROR`, or `HELD`. A circuit breaker
+disables the schedule after its threshold and sets `disabled_reason` to
+`circuit_breaker`; operator-disabled schedules have an empty reason.
+
+`activation` is `"draft"` for a trigger atomic routine authoring created
+with `activation="draft"` (see [Pipelines § Atomic trigger
+authoring](/api-reference/pipelines#atomic-trigger-authoring)) and still
+awaiting a MANAGER's sign-off, and omitted for every ordinary schedule —
+including one that is `enabled: false` for an operator disable or a tripped
+circuit breaker. Editing a draft through `PATCH` cannot set `enabled: true`
+(it answers `400`, naming the `.../activate` route instead); only
+`POST .../activate` may turn one on.
+
+## Force-fire, activate, and delete
+
+`POST .../pipeline-schedules/{scheduleId}/run` takes an empty JSON body and
+executes the stored inputs immediately without advancing the cron cadence. It
+honors `target_pipeline_version` and returns the normal run result with `200`.
+It returns `404` for a missing/foreign schedule or target, `409` when a pinned
+version no longer exists, and `429` with `Retry-After: 5` when the pipeline's
+concurrency key is already running.
+
+`POST .../pipeline-schedules/{scheduleId}/activate` takes
+`{"revision": "..."}` and turns on a trigger atomic routine authoring created with
+`"activation": "draft"` (see [Pipelines § Atomic trigger authoring](/api-reference/pipelines#atomic-trigger-authoring)):
+`enabled` becomes `true`, `next_run_at` is recomputed from the current time,
+and the trigger's approval item in the workspace inbox is resolved as
+approved. Request auth is `create`, the same threshold as an ordinary
+schedule create. `revision` is the `activation_revision` that the schedule list
+shows for a draft, also in the `payload.revision` of its inbox item. When the
+schedule or the routine it runs changed since, or `revision` is missing, the
+answer is `409` with the code `draft_changed`, nothing is switched on and the
+inbox item shows the present state. Activation re-validates the draft's stored inputs against
+the recipe it would run at that moment (the routine may have been published
+since the draft was created); a preset the recipe now rejects, or a recipe or
+pinned version that no longer exists, is `400` and the draft stays off. A
+schedule that was never created as a draft, or was already activated, answers
+`409`; a missing or foreign schedule is `404`. Re-enabling an ordinary
+disabled plan through `PATCH {"enabled": true}` runs the same re-validation.
+
+Deleting this schedule stops future scheduling. Runs already queued may still start. Runs in progress will continue.
+
+`DELETE` retains the schedule row. The successful response is empty
+(`204`). A missing or foreign schedule is `404`. Deleting a schedule still
+awaiting activation also resolves its approval item (as dismissed).
+
+## Related
+
+- [Pipelines](/api-reference/pipelines) — pipeline definitions and execution.
+- [Routines](/api-reference/routines) — governance and webhook controls.

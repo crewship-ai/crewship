@@ -1,0 +1,16 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "yesterday",
+      "ifVersion": 0,
+      "value": {
+        "orders": 62,
+        "change": 10,
+        "revenue": 2240,
+        "returns": 3,
+        "returns_change": -2
+      }
+    }
+  ]
+}

@@ -1,0 +1,1 @@
+- **Run now in the Schedule panel remembers an unconfirmed start.** Retry in the same tab to check the original run.

@@ -1,0 +1,107 @@
+name: Migration Lint
+
+# Catches the classic two-branch-merge collision: a PR rebased onto main keeps
+# a version number that another PR has already shipped with different SQL. The
+# runtime collision check in internal/database/migrate.go would catch this at
+# customer boot — which is far too late once we're in beta with real data.
+#
+# Runs on every PR that touches the migrations file or the lint tooling, plus
+# on push to main as a safety net.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      # migrate*.go, not an enumeration: the previous list named migrate.go
+      # and migrate_consts_*.go and so never fired for a PR touching only
+      # migrate_backfill_timestamps.go (v45), migrate_v141_*.go or
+      # migrate_v144_*.go — three files that hold shipped migration bodies,
+      # including the rewriteTableDefaultLiteral helper that v144, v148 and
+      # v161 all share. A guard that does not run is not a guard.
+      - 'internal/database/migrate*.go'
+      # The registry moved out of migrate.go: new migrations are .sql files
+      # here. A PR that only edits one of those must still trip this guard —
+      # editing a shipped migration is the violation, whichever form it takes.
+      - 'internal/database/migrations/**'
+      - 'scripts/lint-migrations/**'
+      - '.github/workflows/migration-lint.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'internal/database/migrate*.go'
+      - 'internal/database/migrations/**'
+      - 'scripts/lint-migrations/**'
+      - '.github/workflows/migration-lint.yml'
+
+permissions:
+  contents: read
+
+# PR runs supersede each other; `main` runs never do. `github.ref` is the
+# constant `refs/heads/main` on a merge, so one shared group meant each merge
+# cancelled the previous merge's run (#1998). Keying `main` on the SHA gives
+# every commit its own group — necessary because merely turning cancellation
+# off would queue the newcomer and cancel the previously PENDING run instead.
+# See the long-form note in ci.yml.
+concurrency:
+  group: migration-lint-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  GO_VERSION: "1.27.5"
+
+jobs:
+  lint:
+    name: Lint migrations
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # fetch-depth: 0 so the cross-branch comparison can read origin/main.
+      # The lint tool runs `git show origin/main:internal/database/migrate.go`
+      # which needs the full ref tree.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: ./.github/actions/setup-go-embed
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-embed: 'false'
+
+      # Determine the base ref to compare against. For PRs this is the merge
+      # target (typically main); for push events on main there's nothing to
+      # diff against, so we just run the in-tree invariants.
+      #
+      # github.event_name + github.base_ref pass through `env:` and are
+      # quoted in the shell -- direct ${{ ... }} interpolation into a shell
+      # script is a CodeQL js/actions/code-injection pattern (semgrep
+      # github-actions.security.run-shell-injection). The PR-target filter
+      # (`branches: [main]`) constrains base_ref today, but the principle
+      # is to never trust a Github expression as shell.
+      - name: Resolve base ref
+        id: base
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            echo "ref=origin/$BASE_REF" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=" >> "$GITHUB_OUTPUT"
+          fi
+
+      # In-tree invariants: monotonic versions, unique names, every migration
+      # has a body. Runs on every event — these are cheap and catch the
+      # majority of mistakes.
+      - name: In-tree migration invariants
+        run: |
+          go test ./internal/database/ \
+            -run 'TestMigrationsAreStrictlyIncreasing|TestMigrationNamesAreUnique|TestMigrationsHaveBody' \
+            -count=1 -v
+
+      # Cross-branch check: catches version renumbering / removal against the
+      # base ref. Only meaningful for PRs.
+      - name: Cross-branch lint (PR only)
+        if: steps.base.outputs.ref != ''
+        env:
+          BASE_REF: ${{ steps.base.outputs.ref }}
+        run: go run ./scripts/lint-migrations "$BASE_REF"
