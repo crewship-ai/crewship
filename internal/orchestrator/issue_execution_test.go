@@ -194,6 +194,15 @@ func TestIssueExecutionNeverRepeatsInterruptedWork(t *testing.T) {
 			t.Fatalf("interrupted %d assignments", n)
 		}
 	}
+	t.Run("a failure of the agent goes to the lead", func(t *testing.T) {
+		e, ms, db := executionFixture(t)
+		interrupt(t, db)
+		mustExec(t, db, `UPDATE assignments SET error_message='exit status 1' WHERE status='FAILED'`)
+		check(t, e, ms)
+		if count(t, db, `SELECT count(*) FROM mission_tasks WHERE title LIKE 'Lead review:%'`) != 1 || count(t, db, `SELECT count(*) FROM missions WHERE status='IN_PROGRESS'`) != 1 {
+			t.Error("the lead does not review the failed work")
+		}
+	})
 	t.Run("before the review", func(t *testing.T) {
 		e, ms, db := executionFixture(t)
 		interrupt(t, db)
