@@ -256,6 +256,22 @@ sudo systemctl enable --now crewship
 sudo -u crewship CREWSHIP_DATA_DIR=/var/lib/crewship crewship start --no-docker
 ```
 
+Then create the first admin. The server asks for a one-time code, which it
+writes to `/var/lib/crewship/bootstrap-token` on its first start. Only the
+service account and root can read that file, so use `sudo`:
+
+```bash
+# From the terminal: reads the code from the file, asks for a password
+sudo crewship init --server http://localhost:8080 \
+  --email you@example.com --name "Your Name" \
+  --setup-token-file /var/lib/crewship/bootstrap-token
+
+# For the setup page in the browser: show the code once
+sudo cat /var/lib/crewship/bootstrap-token
+```
+
+The code stops working once the first admin exists.
+
 | Path | Purpose |
 |---|---|
 | `/usr/bin/crewship`, `/usr/bin/crewship-sidecar` | the binaries (on `PATH`) |
@@ -287,6 +303,13 @@ Until the certificate is in place, verify the macOS download against
 xattr -d com.apple.quarantine ./crewship
 ```
 </Note>
+
+### Ubuntu or Debian with rootful Podman
+
+Use Docker with the DEB package if you can. With rootful Podman on a system that
+runs AppArmor, Stop and an agent's time limit may not end the agent. Upgrading
+Podman does not help. See
+[Stop on rootful Podman with AppArmor](/configuration/providers#stop-on-rootful-podman-with-apparmor).
 
 ### Fedora RPM with rootless Podman
 
