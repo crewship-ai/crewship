@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"math"
 )
 
 // Line is untrusted, unsanitized workload output. It must pass through the
@@ -16,6 +15,32 @@ type Line struct {
 	Stream   string
 	Data     []byte
 	cut      bool // the capture ended the workload before this line was whole
+	// of a note about dropped output: the last whole line that is missing
+	missing *lineKey
+}
+
+// lineKey orders the lines of a run. No record has as many lines as noteIndex,
+// so a note never shares the key of a line: a history that holds the line already
+// would refuse the note as changed content.
+type lineKey struct {
+	sequence uint64
+	index    uint32
+}
+
+const noteIndex = 1 << 31
+
+func (k lineKey) reaches(other lineKey) bool {
+	return k.sequence > other.sequence || k.sequence == other.sequence && k.index >= other.index
+}
+
+func (l Line) key() lineKey { return lineKey{l.Sequence, l.Index} }
+
+// needed reports whether a reader that has everything up to last lacks the line.
+func (l Line) needed(last lineKey) bool {
+	if l.missing != nil {
+		return !last.reaches(*l.missing)
+	}
+	return !last.reaches(l.key())
 }
 
 // TornJSON reports the beginning of a structured message whose rest was never
@@ -36,6 +61,7 @@ type LineDecoder struct {
 	pending  map[string][]byte
 	skip     map[string]bool // streams whose next bytes end a line that was dropped
 	sequence uint64
+	last     lineKey // of the newest line that was emitted
 	complete bool
 	failure  error
 }
@@ -71,7 +97,19 @@ func (d *LineDecoder) Push(record Record) (err error) {
 	emit := func(stream string, data []byte) error {
 		line := Line{Sequence: record.Sequence, Index: index, Stream: stream, Data: bytes.Clone(data), cut: record.Kind == "exit" && record.Reason != "exited"}
 		index++
+		d.last = line.key()
 		return d.emit(line)
+	}
+	// The line began in dropped output. It keeps its number, and the note stands
+	// before the record, so that the lines after it keep theirs.
+	torn := func(stream string) error {
+		d.skip[stream] = false
+		index++
+		note := uint32(noteIndex + 1)
+		if stream == "stderr" {
+			note++
+		}
+		return d.emit(Line{Sequence: record.Sequence - 1, Index: note, Stream: "stderr", Data: []byte(tornNote)})
 	}
 	switch record.Kind {
 	case "accepted":
@@ -87,8 +125,12 @@ func (d *LineDecoder) Push(record Record) (err error) {
 		remaining := record.Data
 		if d.skip[record.Stream] {
 			_, rest, ended := bytes.Cut(remaining, []byte{'\n'})
-			d.skip[record.Stream] = !ended
 			remaining = rest
+			if ended {
+				if err = torn(record.Stream); err != nil {
+					return err
+				}
+			}
 		}
 		for len(remaining) > 0 {
 			n := bytes.IndexByte(remaining, '\n')
@@ -118,6 +160,11 @@ func (d *LineDecoder) Push(record Record) (err error) {
 			return err
 		}
 		for _, stream := range []string{"stdout", "stderr"} {
+			if d.skip[stream] {
+				if err = torn(stream); err != nil {
+					return err
+				}
+			}
 			if len(d.pending[stream]) > 0 {
 				if err = emit(stream, d.pending[stream]); err != nil {
 					return err
@@ -134,8 +181,8 @@ func (d *LineDecoder) Push(record Record) (err error) {
 }
 
 // pushDropped goes on after output that was dropped before this reader saw it.
-// The note goes out as stderr, which no parser takes for the agent's words. Its
-// index is one that no line of the dropped record had.
+// The note goes out as stderr, which no parser takes for the agent's words, and
+// only to a reader that lacks a whole line. A line across the cut has its own.
 func (d *LineDecoder) pushDropped(record Record) error {
 	if !validDropped(record) {
 		return errors.New("invalid retained cut")
@@ -146,5 +193,11 @@ func (d *LineDecoder) pushDropped(record Record) error {
 		d.skip[stream] = true
 	}
 	d.sequence = record.Sequence
-	return d.emit(Line{Sequence: record.Sequence, Index: math.MaxUint32, Stream: "stderr", Data: []byte(droppedNote)})
+	missing := lineKey{record.LineSequence, record.LineIndex}
+	note := Line{Sequence: record.Sequence, Index: noteIndex, Stream: "stderr", Data: []byte(droppedNote), missing: &missing}
+	if missing.sequence == 0 || !note.needed(d.last) {
+		return nil
+	}
+	d.last = note.key()
+	return d.emit(note)
 }

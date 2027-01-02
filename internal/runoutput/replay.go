@@ -67,7 +67,7 @@ func replayHostLocked(ctx context.Context, dir string, maxLineBytes, batch int, 
 	}
 	hash := sha256.New()
 	var sequence uint64
-	var prefixHash string
+	var prefixHash, previousHash string
 	verifiedAck := ack.Sequence == 0
 	var held []Line
 	var heldBytes int
@@ -91,13 +91,16 @@ func replayHostLocked(ctx context.Context, dir string, maxLineBytes, batch int, 
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if (ack.Terminal && line.Sequence <= ack.Sequence) || ack.Sequence > line.Sequence || (ack.Sequence == line.Sequence && ack.Index >= line.Index) {
+		if (ack.Terminal && line.Sequence <= ack.Sequence) || !line.needed(lineKey{ack.Sequence, ack.Index}) {
 			return nil
 		}
 		if ack.Terminal {
 			return errors.New("retained source extended after terminal acknowledgement")
 		}
 		held, heldBytes, heldHash = append(held, line), heldBytes+len(line.Data), prefixHash
+		if line.Sequence < sequence { // a note that stands before its record
+			heldHash = previousHash
+		}
 		if len(held) < batch && heldBytes < maxReplayBatchBytes {
 			return nil
 		}
@@ -126,7 +129,7 @@ func replayHostLocked(ctx context.Context, dir string, maxLineBytes, batch int, 
 			_, _ = hash.Write(data)
 			_, _ = hash.Write([]byte{'\n'})
 		}
-		prefixHash = hex.EncodeToString(hash.Sum(nil))
+		previousHash, prefixHash = prefixHash, hex.EncodeToString(hash.Sum(nil))
 		if record.Sequence == ack.Sequence {
 			if prefixHash != ack.Hash {
 				return errors.New("acknowledged retained prefix changed")

@@ -34,6 +34,9 @@ type Record struct {
 	ExitCode    int    `json:"exit_code"`
 	Reason      string `json:"reason,omitempty"`
 	CompletedAt string `json:"completed_at,omitempty"`
+	// Of a cut only: the last whole line that was dropped.
+	LineSequence uint64 `json:"line_sequence,omitempty"`
+	LineIndex    uint32 `json:"line_index,omitempty"`
 }
 type checkpoint struct {
 	Version  int    `json:"version"`
@@ -50,6 +53,7 @@ type Store struct {
 	limit      int64
 	checkpoint checkpoint
 	failed     error
+	switched   func() // for tests: the new log counts, the old one is still there
 }
 
 // Create claims an execution identity exactly once. Existing directories are
@@ -97,7 +101,9 @@ func (s *Store) appendLocked(record Record, terminal bool) error {
 		return err
 	}
 	data = append(data, '\n')
-	ceiling := s.limit - terminalReserve
+	// A cut keeps at most a third of the limit, so that both files together never
+	// take more than the run has reserved.
+	ceiling := s.limit / 3 * 2
 	if terminal {
 		ceiling = s.limit
 	}
