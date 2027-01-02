@@ -203,7 +203,7 @@ func (h *CrewHandler) SetActivityNoter(n crewActivityNoter) { h.activity = n }
 // request that triggered the restart has already returned 200, so
 // we don't want its cancellation to propagate here -- but we do
 // want its OTel span + auth values so the sidecar call is
-// observable and audited). 60-second timeout still applies via
+// observable and audited). crewStopIPCTimeout still applies via
 // the http.Client to bound the outbound call.
 
 // crewStopIPCTimeout bounds one stop or recycle of a crew: 30 seconds of grace
