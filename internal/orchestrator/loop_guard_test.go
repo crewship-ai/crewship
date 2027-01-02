@@ -15,7 +15,7 @@ func TestLoopGuard_VariedCallsNeverTrip(t *testing.T) {
 			t.Fatalf("guard tripped on varied inputs at i=%d", i)
 		}
 	}
-	if g.Tripped() {
+	if g.tripped {
 		t.Fatal("guard reports tripped after only varied calls")
 	}
 }
@@ -37,7 +37,7 @@ func TestLoopGuard_IdenticalCallsTripOnce(t *testing.T) {
 	if trips != 1 {
 		t.Fatalf("guard tripped %d times, want exactly 1", trips)
 	}
-	if !g.Tripped() {
+	if !g.tripped {
 		t.Fatal("Tripped() false after threshold reached")
 	}
 }
@@ -61,7 +61,7 @@ func TestLoopGuard_DifferingCallResetsStreak(t *testing.T) {
 	if g.observe("Bash", same) {
 		t.Fatal("tripped immediately after reset — streak not cleared")
 	}
-	if g.Tripped() {
+	if g.tripped {
 		t.Fatal("guard tripped despite a reset breaking the streak")
 	}
 }
@@ -106,7 +106,7 @@ func TestLoopGuard_UnknownInputNeverCounts(t *testing.T) {
 				g.observe("poll", same)
 			}
 			g.observe("poll", input)
-			if g.observe("poll", same) || g.Tripped() {
+			if g.observe("poll", same) || g.tripped {
 				t.Fatal("an unknown call did not end the streak")
 			}
 		})

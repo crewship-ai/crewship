@@ -146,7 +146,7 @@ func (h *PageHandler) lookupUnattendedRun(ctx context.Context, ws, crew, agent, 
 // reader so a check inside the access's transaction sees its snapshot: the
 // flag, the recorded run still open and unexpired, its agent and crew live,
 // the run live in the journal (started, no terminal entry), its work attempt
-// (if any) current, and the workspace policy.
+// current (there must be one if the run has no expiry), and the workspace policy.
 func (h *PageHandler) checkUnattendedArtifactRun(ctx context.Context, a *artifactRunAuthority) error {
 	if a == nil || !a.Unattended || a.HumanUserID != "" || !h.unattendedModesOn(ctx, a.WorkspaceID) || !h.artifactRunFamilyEnabled(ctx, a.WorkspaceID, "") {
 		return errUnattendedRun
@@ -177,6 +177,7 @@ WHERE u.run_id=? AND u.workspace_id=? AND u.crew_id=? AND u.agent_id=? AND u.end
 		return err
 	}
 	if err != nil && limit.Equal(artifactrun.NoEnd) {
+		// Nothing would end this access after a crash: no time and no lease.
 		return errUnattendedRun
 	}
 	if err == nil {
@@ -402,6 +403,19 @@ const unattendedRunReserve = 15 * time.Minute
 // agent's own limit ends it first; this one only catches what hangs beside the
 // agent. The artifact capability of such a run lives exactly as long
 // (artifactrun.TTLFor), so it never ends while the run may still be working.
+// An agent without a limit has none here either: 0.
 func unattendedRunTimeout(agentTimeoutSecs int) time.Duration {
-	return orchestrator.RunLimit(agentTimeoutSecs) + unattendedRunReserve
+	limit := orchestrator.RunLimit(agentTimeoutSecs)
+	if limit == 0 {
+		return 0
+	}
+	return limit + unattendedRunReserve
+}
+
+// withUnattendedDeadline ends ctx at the run's hard deadline, if it has one.
+func withUnattendedDeadline(ctx context.Context, agentTimeoutSecs int) (context.Context, context.CancelFunc) {
+	if deadline := unattendedRunTimeout(agentTimeoutSecs); deadline > 0 {
+		return context.WithTimeout(ctx, deadline)
+	}
+	return context.WithCancel(ctx)
 }

@@ -38,15 +38,33 @@ func agentLimitError(limit time.Duration) *RunOutputError {
 	return &RunOutputError{Reason: RunOutputDeadline, DeadlineSource: RunDeadlineAgent, Limit: limit}
 }
 
-// DefaultRunLimit is the limit of an agent whose settings give none.
-const DefaultRunLimit = 30 * time.Minute
+// NoRunEnd is the recorded end of a run without a time limit. A record needs a
+// moment to compare with; this one never comes.
+var NoRunEnd = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
 
-// RunLimit is the time limit of an agent with that setting.
+// RunLimit is the time limit of an agent with that setting. 0 means none: the
+// agent works until it is done or somebody stops it.
 func RunLimit(timeoutSecs int) time.Duration {
 	if timeoutSecs <= 0 {
-		return DefaultRunLimit
+		return 0
 	}
 	return time.Duration(timeoutSecs) * time.Second
+}
+
+// runEndsAt is when a run that starts now has to end, NoRunEnd without a limit.
+func runEndsAt(timeoutSecs int) time.Time {
+	if limit := RunLimit(timeoutSecs); limit > 0 {
+		return time.Now().Add(limit)
+	}
+	return NoRunEnd
+}
+
+// withRunLimit ends ctx at the run's own time limit, if it has one.
+func withRunLimit(ctx context.Context, limit time.Duration) (context.Context, context.CancelFunc) {
+	if limit <= 0 {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeoutCause(ctx, limit, errAgentDeadline)
 }
 
 // LimitText names a time limit for a person.

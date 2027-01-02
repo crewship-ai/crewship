@@ -20,6 +20,10 @@ import (
 	"github.com/crewship-ai/crewship/internal/telemetry"
 )
 
+// routineStepLimitSecs is the limit of a routine step when neither the step nor
+// its agent has one.
+const routineStepLimitSecs = 30 * 60
+
 // OrchestratorRunner satisfies pipeline.AgentRunner by routing each
 // step through the same orchestrator path that powers chat-driven
 // agent runs. The chosen agent (resolved from author_crew + slug)
@@ -432,9 +436,11 @@ func (r *OrchestratorRunner) RunStep(ctx context.Context, req AgentStepRequest) 
 			timeoutSecs = req.TimeoutSec
 		}
 	}
+	// A step keeps a limit even when neither sets one. A restart runs an
+	// interrupted step again while its first agent may still be at work, and
+	// only the limit ends that one.
 	if timeoutSecs == 0 {
-		timeoutSecs = 600 // 10-minute default; agents that need
-		// longer override on a per-step basis via DSL TimeoutSec.
+		timeoutSecs = routineStepLimitSecs
 	}
 	runReq := info.ToAgentRunRequest(chatbridge.AgentRunOverrides{
 		ChatID:      chatID,

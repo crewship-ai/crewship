@@ -247,8 +247,7 @@ var agentUpdateCmd = &cobra.Command{
 		}
 
 		// Schedule (cron) fields. The update handler forwards these to the
-		// scheduler so the agent starts/stops firing on the given cron. Routine
-		// runs the scheduler dispatches carry orchestrator.RoutineMaxTurns (20).
+		// scheduler so the agent starts/stops firing on the given cron.
 		if flags.Changed("schedule-cron") {
 			v, _ := flags.GetString("schedule-cron")
 			body["schedule_cron"] = v

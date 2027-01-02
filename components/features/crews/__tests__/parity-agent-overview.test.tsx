@@ -86,6 +86,12 @@ describe("Agent overview (v67 card set)", () => {
     expect(last.querySelector(".font-mono")).toBeNull()
   })
 
+  it("an agent without a run limit says so, not 0", () => {
+    renderOverview({ agent: { ...agent, timeout_seconds: 0 } })
+    const last = screen.getByRole("region", { name: "Last 30 days" })
+    expect(within(last).getByText("No limit")).toBeInTheDocument()
+  })
+
   it("keeps the approval notice for an agent with pending decisions", () => {
     renderOverview({ inbox: { count: 2, summary: "2 approvals" } })
     expect(screen.getByRole("link", { name: "Review in Inbox" })).toBeInTheDocument()

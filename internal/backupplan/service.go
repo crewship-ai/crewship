@@ -1224,10 +1224,27 @@ func (b DBBusy) Busy(ctx context.Context, ids []string) (bool, string, error) {
 	}
 	var parts []string
 	if agents > 0 {
-		parts = append(parts, fmt.Sprintf("%d agent(s) working", agents))
+		parts = append(parts, fmt.Sprintf("%d agent(s) working", agents)+b.longestWorking(ctx, working, filter, args))
 	}
 	if runs > 0 {
 		parts = append(parts, fmt.Sprintf("%d routine run(s) in progress", runs))
 	}
 	return true, strings.Join(parts, ", "), nil
+}
+
+// longestWorking names the agent that has worked the longest, so that a person
+// knows whom to wait for or stop. It is only an addition to the count: when it
+// cannot be read, the count stands alone.
+func (b DBBusy) longestWorking(ctx context.Context, working, filter string, args []any) string {
+	var name, since string
+	if err := b.DB.QueryRowContext(ctx, `SELECT name, since FROM (SELECT COALESCE(a.slug, a.id) AS name,
+		(SELECT MAX(j.ts) FROM journal_entries j WHERE j.agent_id = a.id AND j.entry_type = 'run.started') AS since
+		FROM agents a JOIN crews c ON c.id = a.crew_id WHERE `+working+filter+`) WHERE since IS NOT NULL ORDER BY since LIMIT 1`, args...).Scan(&name, &since); err != nil {
+		return ""
+	}
+	at, err := time.Parse(time.RFC3339Nano, since) // tsformat:allow: parsing a stored time for display; nothing is written
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf(" (%s for %s)", name, time.Since(at).Round(time.Minute))
 }

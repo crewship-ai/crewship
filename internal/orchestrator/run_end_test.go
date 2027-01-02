@@ -16,7 +16,7 @@ func TestRunAgentRecordsItsEndBeforeTheProcessStarts(t *testing.T) {
 		fail    error
 	}{
 		"a step's own limit": {seconds: 7200, want: 2 * time.Hour},
-		"no limit":           {want: 30 * time.Minute},
+		"no limit":           {},
 		"a failed write":     {seconds: 60, want: time.Minute, fail: errors.New("busy")},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -40,6 +40,12 @@ func TestRunAgentRecordsItsEndBeforeTheProcessStarts(t *testing.T) {
 			after := time.Now()
 			if !started || len(got) != 1 || got[0].RunID != req.RunID || got[0].AgentID != req.AgentID || got[0].WorkspaceID != req.WorkspaceID {
 				t.Fatalf("started %v, recorded %+v", started, got)
+			}
+			if tc.seconds == 0 {
+				if !got[0].EndsAt.Equal(NoRunEnd) {
+					t.Fatalf("a run without a limit ends at %s", got[0].EndsAt)
+				}
+				return
 			}
 			if got[0].EndsAt.Before(before.Add(tc.want)) || got[0].EndsAt.After(after.Add(tc.want)) {
 				t.Fatalf("ends in %s, want %s", got[0].EndsAt.Sub(before), tc.want)

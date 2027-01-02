@@ -135,7 +135,7 @@ var agentGetCmd = &cobra.Command{
 			{"LLM Model", agent.LLMModel},
 			{"Tool Profile", agent.ToolProfile},
 			{"Memory", mem},
-			{"Timeout", fmt.Sprintf("%ds", agent.TimeoutSeconds)},
+			{"Timeout", agentTimeLimit(agent.TimeoutSeconds)},
 			{"Created", agent.CreatedAt},
 			{"Skills", fmt.Sprintf("%d", agent.Count.Skills)},
 			// The count is of direct assignments only; a crew-linked credential
@@ -269,7 +269,7 @@ func init() {
 	agentCreateCmd.Flags().String("llm-model", "", "LLM model id; any well-formed id is accepted, catalog or not (e.g., claude-sonnet-5-5)")
 	agentCreateCmd.Flags().Bool("memory", false, "Enable memory")
 	agentCreateCmd.Flags().String("lead-mode", "", "Lead mode: active|passive")
-	agentCreateCmd.Flags().Int("timeout", 0, "Timeout in seconds")
+	agentCreateCmd.Flags().Int("timeout", 0, "Time limit of one run in seconds (0 = no limit)")
 	agentCreateCmd.Flags().Bool("assign-credentials", false, "Assign the matching workspace credentials, as the New crew dialog does")
 	agentCreateCmd.Flags().String("avatar-seed", "", "Avatar seed (defaults to agent name)")
 	agentCreateCmd.Flags().String("avatar-style", "", "Avatar style (default: the crew's, else "+avatarstyle.Default+"): "+avatarstyle.List())
@@ -290,7 +290,7 @@ func init() {
 	agentUpdateCmd.Flags().Bool("self-learning", false, "Enable/disable per-agent self-learning (requires --learning-reason for audit)")
 	agentUpdateCmd.Flags().String("learning-reason", "", "Audit reason recorded with the --self-learning change (required when --self-learning is set)")
 	agentUpdateCmd.Flags().String("lead-mode", "", "Lead mode")
-	agentUpdateCmd.Flags().Int("timeout", 0, "Timeout in seconds")
+	agentUpdateCmd.Flags().Int("timeout", 0, "Time limit of one run in seconds (0 = no limit)")
 	agentUpdateCmd.Flags().String("schedule-cron", "", "Cron expression to run the agent on a schedule (e.g. '*/5 * * * *'); empty clears it")
 	agentUpdateCmd.Flags().String("schedule-prompt", "", "Prompt the scheduled run sends to the agent")
 	agentUpdateCmd.Flags().Bool("schedule-enabled", false, "Enable/disable the agent's cron schedule")
@@ -398,6 +398,14 @@ type AgentDetailResponse struct {
 		Skills      int `json:"skills" yaml:"skills"`
 		Credentials int `json:"credentials" yaml:"credentials"`
 	} `json:"_count" yaml:"_count"`
+}
+
+// agentTimeLimit names an agent's run limit for a person.
+func agentTimeLimit(seconds int) string {
+	if seconds <= 0 {
+		return "no limit"
+	}
+	return fmt.Sprintf("%ds", seconds)
 }
 
 // refuseRetiredRole rejects --role COORDINATOR on agent create/update

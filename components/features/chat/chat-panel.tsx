@@ -679,7 +679,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   }, [sessionId,workspaceId,currentUserId,chatReadScope,isDraft,profileRetry])
 
   const [incompleteAuditScope, setIncompleteAuditScope] = useState<string>()
-  const { turns, sendMessage, stopGeneration, stopping, regenerateLastTurn, resendNotRun, editAndResend, takeBackUnconfirmed, heldSends, loadHistory, markHistoryUnavailable, markHistoryDenied, historyDenied, resubscribeSession, isStreaming, connectionStatus, connectionReason, retryConnection, runState, modelRetry, contextReport, queue } = useChat({
+  const { turns, sendMessage, stopGeneration, stopping, waitingForBuild, regenerateLastTurn, resendNotRun, editAndResend, takeBackUnconfirmed, heldSends, loadHistory, markHistoryUnavailable, markHistoryDenied, historyDenied, resubscribeSession, isStreaming, connectionStatus, connectionReason, retryConnection, runState, modelRetry, contextReport, queue } = useChat({
     canSend: canChat,
     sendOptIns: design === "v5" ? CHAT_V5_SEND_OPT_INS : undefined,
     realtimeEnabled: sessionRealtime,
@@ -2857,6 +2857,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
           draftSendable={draftSendable}
           stopGeneration={stopGeneration}
           stopping={stopping}
+          waitingForBuild={waitingForBuild}
           ensureSession={ensureSessionForSend}
           ensureSessionForUpload={ensureSessionForUpload}
           sendMessage={v5Send}
@@ -2992,6 +2993,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
             draftSendable={draftSendable}
             stopGeneration={stopGeneration}
             stopping={stopping}
+            waitingForBuild={waitingForBuild}
             ensureSession={ensureSessionForSend}
             ensureSessionForUpload={ensureSessionForUpload}
             sendMessage={sendFromComposer}
@@ -3139,6 +3141,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
           draftSendable={draftSendable}
           stopGeneration={stopGeneration}
           stopping={stopping}
+          waitingForBuild={waitingForBuild}
           ensureSession={ensureSessionForSend}
           ensureSessionForUpload={ensureSessionForUpload}
           sendMessage={sendFromComposer}

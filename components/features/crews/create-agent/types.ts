@@ -54,6 +54,7 @@ export interface AgentDraft {
   cliAdapter: CLIAdapter
   toolProfile: ToolProfile
   memoryEnabled: boolean
+  /** How long one run may take; 0 is no limit. */
   timeoutSeconds: number
   /** Only relevant when agentRole === "LEAD" — backend ignores it otherwise. */
   leadMode: LeadMode
@@ -96,7 +97,7 @@ export function initialAgentDraft(defaultCrewSlug: string | null): AgentDraft {
     cliAdapter: "CLAUDE_CODE",
     toolProfile: "CODING",
     memoryEnabled: true,
-    timeoutSeconds: 1800,
+    timeoutSeconds: 0,
     leadMode: "active",
   }
 }
@@ -117,7 +118,6 @@ export function applyPersonaDefaults(draft: AgentDraft, persona: AgentPersona): 
     cliAdapter: persona.cliAdapter,
     toolProfile: persona.toolProfile,
     memoryEnabled: persona.memoryEnabled,
-    timeoutSeconds: persona.timeoutSeconds,
     roleTitle: draft.roleTitle.trim() === "" ? persona.roleTitle : draft.roleTitle,
   }
 }

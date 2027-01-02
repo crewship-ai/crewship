@@ -87,7 +87,6 @@ const (
 	maxResultSummaryLen     = 8000
 	maxBriefTotalLen        = 32000 // total brief size cap (bytes) to avoid LLM token budget issues
 	maxDepOutputLen         = 4000  // per-dependency output truncation
-	missionTimeoutDefault   = 2 * time.Hour
 )
 
 // HandoffData represents parsed structured handoff from an agent's output.
@@ -269,7 +268,7 @@ func (e *MissionEngine) StartMission(ctx context.Context, missionID string) erro
 	ms.AuthorAgentID = authorAgentID.String
 	ms.CreatedByUserID = createdByUserID.String
 
-	mCtx, cancel := context.WithTimeout(ctx, missionTimeoutDefault)
+	mCtx, cancel := context.WithCancel(ctx)
 	ms.cancel = cancel
 
 	e.mu.Lock()
@@ -323,7 +322,8 @@ func (e *MissionEngine) runMissionLoop(ctx context.Context, ms *missionState) {
 	}
 
 	defer func() {
-		// If context timed out, mark mission as FAILED
+		// A mission has no time limit of its own. When the caller's context
+		// has one and it passed, mark the mission as FAILED
 		if ctx.Err() == context.DeadlineExceeded {
 			e.logger.Warn("mission timed out", "mission_id", ms.ID)
 			// Cancellation must not discard finalization or its trace/auth

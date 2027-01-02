@@ -236,8 +236,10 @@ func (h *AgentHandler) Create(w http.ResponseWriter, r *http.Request) {
 	// API) gets its slug. The style stays NULL unless chosen: NULL follows the
 	// crew (#3051).
 	req.AvatarSeed = avatarstyle.Seed(req.AvatarSeed, req.Slug)
-	if req.TimeoutSeconds == 0 {
-		req.TimeoutSeconds = 1800
+	// 0, also when left out, is an agent without a time limit.
+	if req.TimeoutSeconds < 0 {
+		replyError(w, http.StatusBadRequest, "timeout_seconds must be 0 (no limit) or more")
+		return
 	}
 
 	var existingID string

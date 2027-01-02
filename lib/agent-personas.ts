@@ -41,7 +41,6 @@ export interface AgentPersona {
   llmModel: string
   cliAdapter: CLIAdapter
   toolProfile: ToolProfile
-  timeoutSeconds: number
   memoryEnabled: boolean
 }
 
@@ -301,7 +300,7 @@ export const BUILTIN_PERSONAS: AgentPersona[] = [
     avatarStyle: "bottts-neutral",
     systemPrompt: TOMAS,
     llmProvider: "ANTHROPIC", llmModel: "claude-sonnet-4-6", cliAdapter: "CLAUDE_CODE",
-    toolProfile: "FULL", timeoutSeconds: 3600, memoryEnabled: true,
+    toolProfile: "FULL", memoryEnabled: true,
   },
   {
     id: "b_viktor", name: "Viktor", suggestedSlug: "viktor", roleTitle: "Backend Engineer",
@@ -311,7 +310,7 @@ export const BUILTIN_PERSONAS: AgentPersona[] = [
     systemPrompt: VIKTOR,
     // Codex-flavoured persona: gpt-5.4 mini matches Viktor's terse style.
     llmProvider: "OPENAI", llmModel: "gpt-5.4-mini", cliAdapter: "CODEX_CLI",
-    toolProfile: "CODING", timeoutSeconds: 1800, memoryEnabled: true,
+    toolProfile: "CODING", memoryEnabled: true,
   },
   {
     id: "b_nela", name: "Nela", suggestedSlug: "nela", roleTitle: "Frontend Engineer",
@@ -321,7 +320,7 @@ export const BUILTIN_PERSONAS: AgentPersona[] = [
     systemPrompt: NELA,
     // Cursor's Composer is tuned for frontend / IDE-flavoured agents.
     llmProvider: "CURSOR", llmModel: "composer", cliAdapter: "CURSOR_CLI",
-    toolProfile: "CODING", timeoutSeconds: 1800, memoryEnabled: true,
+    toolProfile: "CODING", memoryEnabled: true,
   },
   {
     id: "b_martin", name: "Martin", suggestedSlug: "martin", roleTitle: "Infrastructure Engineer",
@@ -330,7 +329,7 @@ export const BUILTIN_PERSONAS: AgentPersona[] = [
     avatarStyle: "bottts-neutral",
     systemPrompt: MARTIN,
     llmProvider: "ANTHROPIC", llmModel: "claude-haiku-4-5", cliAdapter: "CLAUDE_CODE",
-    toolProfile: "CODING", timeoutSeconds: 2400, memoryEnabled: true,
+    toolProfile: "CODING", memoryEnabled: true,
   },
   {
     id: "b_eva", name: "Eva", suggestedSlug: "eva", roleTitle: "Quality Director",
@@ -339,7 +338,7 @@ export const BUILTIN_PERSONAS: AgentPersona[] = [
     avatarStyle: "notionists",
     systemPrompt: EVA,
     llmProvider: "ANTHROPIC", llmModel: "claude-sonnet-4-6", cliAdapter: "CLAUDE_CODE",
-    toolProfile: "FULL", timeoutSeconds: 3600, memoryEnabled: true,
+    toolProfile: "FULL", memoryEnabled: true,
   },
   {
     id: "b_daniel", name: "Daniel", suggestedSlug: "daniel", roleTitle: "Code Reviewer",
@@ -348,7 +347,7 @@ export const BUILTIN_PERSONAS: AgentPersona[] = [
     avatarStyle: "adventurer",
     systemPrompt: DANIEL,
     llmProvider: "ANTHROPIC", llmModel: "claude-haiku-4-5", cliAdapter: "CLAUDE_CODE",
-    toolProfile: "MINIMAL", timeoutSeconds: 1800, memoryEnabled: true,
+    toolProfile: "MINIMAL", memoryEnabled: true,
   },
   {
     id: "b_petra", name: "Petra", suggestedSlug: "petra", roleTitle: "Test Engineer",
@@ -357,7 +356,7 @@ export const BUILTIN_PERSONAS: AgentPersona[] = [
     avatarStyle: "lorelei",
     systemPrompt: PETRA,
     llmProvider: "ANTHROPIC", llmModel: "claude-haiku-4-5", cliAdapter: "CLAUDE_CODE",
-    toolProfile: "CODING", timeoutSeconds: 2400, memoryEnabled: true,
+    toolProfile: "CODING", memoryEnabled: true,
   },
   {
     id: "b_jakub", name: "Jakub", suggestedSlug: "jakub", roleTitle: "Security Analyst",
@@ -366,7 +365,7 @@ export const BUILTIN_PERSONAS: AgentPersona[] = [
     avatarStyle: "bottts-neutral",
     systemPrompt: JAKUB,
     llmProvider: "ANTHROPIC", llmModel: "claude-haiku-4-5", cliAdapter: "CLAUDE_CODE",
-    toolProfile: "MINIMAL", timeoutSeconds: 2400, memoryEnabled: true,
+    toolProfile: "MINIMAL", memoryEnabled: true,
   },
   {
     id: "b_lucie", name: "Lucie", suggestedSlug: "lucie", roleTitle: "Research Director",
@@ -376,7 +375,7 @@ export const BUILTIN_PERSONAS: AgentPersona[] = [
     systemPrompt: LUCIE,
     // Gemini 2.5 Pro's 1M context fits Lucie's "explore everything" mandate.
     llmProvider: "GOOGLE", llmModel: "gemini-2.5-pro", cliAdapter: "GEMINI_CLI",
-    toolProfile: "FULL", timeoutSeconds: 3600, memoryEnabled: true,
+    toolProfile: "FULL", memoryEnabled: true,
   },
   {
     id: "b_filip", name: "Filip", suggestedSlug: "filip", roleTitle: "Data Analyst",
@@ -385,7 +384,7 @@ export const BUILTIN_PERSONAS: AgentPersona[] = [
     avatarStyle: "adventurer",
     systemPrompt: FILIP,
     llmProvider: "ANTHROPIC", llmModel: "claude-haiku-4-5", cliAdapter: "CLAUDE_CODE",
-    toolProfile: "CODING", timeoutSeconds: 1800, memoryEnabled: true,
+    toolProfile: "CODING", memoryEnabled: true,
   },
   {
     id: "b_ondrej", name: "Oliver", suggestedSlug: "ondrej", roleTitle: "SRE Lead",
@@ -395,7 +394,7 @@ export const BUILTIN_PERSONAS: AgentPersona[] = [
     systemPrompt: ONDREJ,
     // Factory Droid's high autonomy + multi-model multiplexing fits SRE Lead.
     llmProvider: "FACTORY", llmModel: "claude-sonnet-4-6", cliAdapter: "FACTORY_DROID",
-    toolProfile: "FULL", timeoutSeconds: 3600, memoryEnabled: true,
+    toolProfile: "FULL", memoryEnabled: true,
   },
   {
     id: "b_radek", name: "Radek", suggestedSlug: "radek", roleTitle: "Platform Engineer",
@@ -405,7 +404,7 @@ export const BUILTIN_PERSONAS: AgentPersona[] = [
     systemPrompt: RADEK,
     // OpenCode is BYOK — Radek routes through OpenRouter for its hot-failover.
     llmProvider: "ANTHROPIC", llmModel: "anthropic/claude-haiku-4-5", cliAdapter: "OPENCODE",
-    toolProfile: "FULL", timeoutSeconds: 2400, memoryEnabled: true,
+    toolProfile: "FULL", memoryEnabled: true,
   },
 ]
 

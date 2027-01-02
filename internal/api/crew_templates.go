@@ -211,7 +211,7 @@ func deployCrewTemplate(ctx context.Context, db *sql.DB, logger *slog.Logger, j 
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?)`,
 			agentID, wsID, crewID, a.Name, agentSlug, a.RoleTitle, a.AgentRole,
 			a.CLIAdapter, a.LLMProvider, overrides.modelFor(a.LLMProvider, a.LLMModel), a.ToolProfile, a.SystemPrompt,
-			1800, true, webhookSecret, avatarstyle.Seed(nil, agentSlug), creatorID, now, now); err != nil {
+			0, true, webhookSecret, avatarstyle.Seed(nil, agentSlug), creatorID, now, now); err != nil {
 			return nil, fmt.Errorf("create agent %s: %w", a.Name, err)
 		}
 		if err := bundled.AssignDefaultCraftSkill(ctx, tx, agentID); err != nil {
