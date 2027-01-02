@@ -698,8 +698,10 @@ person whose request the caller is working on. The body carries an
 
 The issue must be in `BACKLOG` or `TODO`. A start is refused, and the issue
 stays as it was, when work already runs on it, when it waits for another issue,
-when a person took it over or stopped it, when the agent has no working login to
-its model, or when the caller is its own assignee. A full crew is no refusal:
+when a person took it over, when a person stopped it or the agent at work on it,
+when the agent has no working login to its model, or when the caller is its own
+assignee. After a stop, a person starts the issue again or asks for it in a new
+message. A full crew is no refusal:
 the work waits in the queue.
 
 Setting `status` to `IN_PROGRESS` on an issue of another agent that nobody works

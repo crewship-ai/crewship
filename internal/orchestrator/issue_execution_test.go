@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"strings"
 	"testing"
+
+	workledger "github.com/crewship-ai/crewship/internal/work"
 )
 
 func executionFixture(t *testing.T) (*MissionEngine, *missionState, *sql.DB) {
@@ -162,4 +164,64 @@ func TestIssueExecutionTaskApprovalContinuesInReview(t *testing.T) {
 	if err := e.ApproveTask(t.Context(), "unlinked", "operator", true, "reviewed"); err == nil {
 		t.Fatal("approved unrelated task in client review")
 	}
+}
+
+// One agent was cut off by a restart while another went on. Once that one has
+// finished too, nobody hands the interrupted work out again but a person.
+func TestIssueExecutionNeverRepeatsInterruptedWork(t *testing.T) {
+	count := func(t *testing.T, db *sql.DB, query string) (n int) {
+		t.Helper()
+		if err := db.QueryRow(query).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	check := func(t *testing.T, e *MissionEngine, ms *missionState) {
+		t.Helper()
+		for range 2 {
+			if _, err := e.checkIssueExecution(t.Context(), ms); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	interrupt := func(t *testing.T, db *sql.DB) {
+		t.Helper()
+		res, err := db.Exec(`UPDATE assignments SET status='FAILED',outcome='FAILED',error_message=? WHERE id=(SELECT id FROM assignments ORDER BY created_at,id LIMIT 1)`, workledger.ReasonAssignmentInterrupted)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			t.Fatalf("interrupted %d assignments", n)
+		}
+	}
+	t.Run("before the review", func(t *testing.T) {
+		e, ms, db := executionFixture(t)
+		interrupt(t, db)
+		// The other agent still works: the round waits for it.
+		mustExec(t, db, `INSERT INTO assignments(id,workspace_id,chat_id,assigned_by_id,assigned_to_id,status,result_summary,issue_execution_id,created_at)
+			VALUES('zz-other','ws-1','issue','agent-lead','agent-lead','RUNNING','','execution','2026-09-09')`)
+		tasks := count(t, db, `SELECT count(*) FROM mission_tasks`)
+		e.missionTick(t.Context(), ms)
+		if count(t, db, `SELECT count(*) FROM missions WHERE status='IN_PROGRESS'`) != 1 {
+			t.Fatal("the round did not wait for the other agent")
+		}
+		mustExec(t, db, `UPDATE assignments SET status='COMPLETED',outcome='SUCCEEDED' WHERE id='zz-other'`)
+		for range 3 {
+			e.missionTick(t.Context(), ms)
+		}
+		if count(t, db, `SELECT count(*) FROM mission_tasks`) != tasks || count(t, db, `SELECT count(*) FROM missions WHERE status='FAILED'`) != 1 || count(t, db, `SELECT count(*) FROM issue_executions WHERE stage='failed'`) != 1 {
+			t.Error("the interrupted round went on")
+		}
+	})
+	t.Run("during the review", func(t *testing.T) {
+		e, ms, db := executionFixture(t)
+		check(t, e, ms)
+		interrupt(t, db)
+		finishReview(t, db, "request_changes", OutcomeSucceeded)
+		tasks := count(t, db, `SELECT count(*) FROM mission_tasks`)
+		check(t, e, ms)
+		if count(t, db, `SELECT count(*) FROM mission_tasks`) != tasks || count(t, db, `SELECT count(*) FROM issue_executions`) != 1 || count(t, db, `SELECT count(*) FROM missions WHERE status='REVIEW'`) != 1 {
+			t.Error("the interrupted work was handed out again")
+		}
+	})
 }

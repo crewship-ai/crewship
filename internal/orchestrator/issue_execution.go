@@ -9,6 +9,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/tsformat"
 	"github.com/crewship-ai/crewship/internal/untrusted"
+	workledger "github.com/crewship-ai/crewship/internal/work"
 )
 
 // checkIssueExecution drives durable work -> lead review -> correction rounds.
@@ -85,6 +86,12 @@ func (e *MissionEngine) checkIssueExecution(ctx context.Context, ms *missionStat
 		routineEvidence = "Routine run " + routineRun + " result:\n" + output + "\n"
 	}
 
+	// Work that a restart cut off may have had effects. Only a person has it done
+	// again, so this round neither reviews it nor hands it out once more.
+	var interrupted bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM assignments WHERE issue_execution_id=? AND status='FAILED' AND error_message=?)`, id, workledger.ReasonAssignmentInterrupted).Scan(&interrupted); err != nil {
+		return true, err
+	}
 	if stage == "reviewing" {
 		var result, outcome, runStatus string
 		err = tx.QueryRowContext(ctx, `SELECT COALESCE(a.result_summary,''),COALESCE(a.outcome,''),a.status FROM mission_tasks t JOIN assignments a ON a.id=t.assignment_id WHERE t.id=?`, reviewTask).Scan(&result, &outcome, &runStatus)
@@ -116,7 +123,7 @@ func (e *MissionEngine) checkIssueExecution(ctx context.Context, ms *missionStat
 			}
 			return true, e.settleIssueExecution(ctx, tx, ms, id, "accepted", next, handoff.Summary, now)
 		}
-		if verdict == "needs_human" || attempt >= 2 {
+		if verdict == "needs_human" || attempt >= 2 || interrupted {
 			return true, e.settleIssueExecution(ctx, tx, ms, id, "needs_human", "REVIEW", "Human review required: "+handoff.Summary, now)
 		}
 		// The reviewer can return work only to a live worker from this execution.
@@ -162,6 +169,9 @@ func (e *MissionEngine) checkIssueExecution(ctx context.Context, ms *missionStat
 	}
 	if pendingTasks > 0 {
 		return true, nil
+	}
+	if interrupted {
+		return true, e.settleIssueExecution(ctx, tx, ms, id, "failed", "FAILED", "An agent was interrupted, so the results were not reviewed. Check what was already done, then start the issue again.", now)
 	}
 	// All workers are terminal. Include evidence even on failure so the Lead can
 	// request an explicit corrective step, never silently accept a crashed run.

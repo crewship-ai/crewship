@@ -210,7 +210,7 @@ func TestSecAgentStartIssue_StopByAPersonHolds(t *testing.T) {
 	t.Run("the same run may not start it again", func(t *testing.T) {
 		f := newStartFixture(t)
 		stopAndReopen(t, f)
-		f.refused(t, "ENG-1", "second", "A person stopped ENG-1")
+		f.refused(t, "ENG-1", "second", "A person stopped the work on ENG-1")
 	})
 	t.Run("a new message of a person may", func(t *testing.T) {
 		f := newStartFixture(t)
@@ -269,7 +269,7 @@ func TestSecAgentStartIssue_StopOutlivesAgentStatusChanges(t *testing.T) {
 				stop(t, f)
 				execOrFatal(t, f.h.db, `UPDATE issue_executions SET stage='superseded'`)
 				f.agentStatus(t, "wash", path...)
-				f.refused(t, "ENG-1", "second", "A person stopped ENG-1")
+				f.refused(t, "ENG-1", "second", "A person stopped the work on ENG-1")
 				// A message written after the stop still lifts it.
 				execOrFatal(t, f.h.db, `UPDATE mission_activity SET created_at='2026-01-01T00:00:00Z'`)
 				execOrFatal(t, f.h.db, `UPDATE issue_executions SET created_at='2025-12-31T00:00:00Z'`)
@@ -331,9 +331,9 @@ func TestSecAgentStartIssue_AGuestDoesNotLiftAStop(t *testing.T) {
 	moved("user", "guest", "BACKLOG", "CANCELLED")
 	execOrFatal(t, f.h.db, `UPDATE workspace_members SET access_mode='restricted' WHERE id='wm-guest'`)
 	moved("agent", f.agent, "CANCELLED", "TODO")
-	f.refused(t, "ENG-1", "stopped by one who is a guest now", "A person stopped ENG-1")
+	f.refused(t, "ENG-1", "stopped by one who is a guest now", "A person stopped the work on ENG-1")
 	moved("user", "guest", "TODO", "BACKLOG")
-	f.refused(t, "ENG-1", "moved by a guest", "A person stopped ENG-1")
+	f.refused(t, "ENG-1", "moved by a guest", "A person stopped the work on ENG-1")
 	moved("user", f.user, "BACKLOG", "TODO")
 	if code, body := f.start(t, "ENG-1", "moved by a member"); code != http.StatusOK {
 		t.Errorf("start = %d %s", code, body)
