@@ -254,7 +254,7 @@ def upgrade():
     if pid == before: sh('sudo systemctl restart crewship', 200)
     log('after the upgrade', sh('crewship version | head -1'), 'pid', sh('systemctl show -p MainPID --value crewship'), 'restarted by the package', pid != before, 'took %.0fs' % (time.time() - s), out[-300:])
 def restart_live(orphan=False, act=None, mark=150):
-    name = 'upgrade: live agent' if act else 'command outlives its agent' if orphan else 'live agent'
+    name = 'agent gone before the start' if act is gone_at_start else 'upgrade: live agent' if act else 'command outlives its agent' if orphan else 'live agent'
     c = new_chat('one'); t = bg(lambda: send('one', c, 'RUN<<sleep %d; echo LATE>>' % mark))
     if wait(lambda: alive(mark), 60) is None: result(name + ' after restart', False, 'work never started'); t.join(); return
     time.sleep(3); log('record before restart', *captured(c)); helpers('before the restart'); processes('before', mark); act() if act else sh('sudo systemctl restart crewship', 120); log('ready after', ready(), 'work alive', alive(mark), 'run', last_run(c).get('status')); processes('after', mark); helpers('after the restart'); own_group()
@@ -274,6 +274,9 @@ def restart_live(orphan=False, act=None, mark=150):
     t.join()
     rc, out = send('one', c, 'SAY<<AFTER-LIVE>>'); result(name + ': next message works', 'AFTER-LIVE' in out, repr(out[-260:]))
 def upgrade_live(): restart_live(False, upgrade, 260)
+def gone_at_start():
+    """End the agent between the stop and the start of the server; its command goes on."""
+    log('stopped', sh('sudo systemctl stop crewship; systemctl is-active crewship', 120)); log('agent killed', sh("sudo pkill -KILL -f '[o]pencode.exe'"), 'left', agents() or 'none', 'command', alive(150)); log('started', sh('sudo systemctl start crewship', 120))
 def other_helper():
     """Let the group write to the folder of the helper: the server then keeps no record of a run."""
     log('helper folder', ready(), sh('sudo chmod g+w /var/lib/crewship/output/.runtime; sudo stat -c "%A %U %n" /var/lib/crewship/output /var/lib/crewship/output/.runtime /var/lib/crewship/output/.runtime/crewship-sidecar'))
@@ -372,5 +375,5 @@ def big_stop():
     sh("sudo pkill -f '^sleep 301$'")
 def lines_few(): lines(100); lines(20000)
 def lines_many(): lines(80000)
-GROUPS = {'lines20': (first_reply, lines_few), 'lines80': (first_reply, lines_many), 'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output), 'biglong': (first_reply, big_long), 'bigrestart': (first_reply, big_restart), 'bigshort': (first_reply, big_short), 'bigstop': (first_reply, big_stop), 'live': (first_reply, restart_live), 'orphan': (first_reply, restart_orphan), 'liveold': (other_helper, first_reply, restart_live), 'upgrade': (first_reply, upgrade_live), 'issue': (first_reply, restart_issue), 'issue2': (first_reply, restart_issue), 'issue3': (first_reply, restart_issue), 'issue4': (first_reply, restart_issue), 'issue5': (first_reply, restart_issue), 'held': (first_reply, restart_in_work, stop_lost_run)}
+GROUPS = {'lines20': (first_reply, lines_few), 'lines80': (first_reply, lines_many), 'stop': (first_reply, stop_neighbour, short_limit, routine_cancel), 'restart': (first_reply, tools, restart_in_work, client_gone, busy_host), 'output': (first_reply, big_output), 'biglong': (first_reply, big_long), 'bigrestart': (first_reply, big_restart), 'bigshort': (first_reply, big_short), 'bigstop': (first_reply, big_stop), 'live': (first_reply, restart_live), 'orphan': (first_reply, restart_orphan), 'goneboot': (first_reply, lambda: restart_live(False, gone_at_start)), 'liveold': (other_helper, first_reply, restart_live), 'upgrade': (first_reply, upgrade_live), 'issue': (first_reply, restart_issue), 'issue2': (first_reply, restart_issue), 'issue3': (first_reply, restart_issue), 'issue4': (first_reply, restart_issue), 'issue5': (first_reply, restart_issue), 'held': (first_reply, restart_in_work, stop_lost_run)}
 for f in GROUPS[os.environ['TRIALS']]: safe(f)
