@@ -53,6 +53,15 @@ def record(chat, name='protected capture used'):
 def inside(c): return sh("%s exec $(%s ps -q | head -1) sh -c '%s'" % (ENGINE, ENGINE, c), 30)
 def beats(f): n = inside('wc -l < /tmp/' + f); return int(n) if n.isdigit() else -1
 def agents(): return sh("pgrep -fa opencode | cut -c1-90 | head -12")
+PROBE = """for f in /tmp/crewship-direct-*.pid; do [ -f "$f" ] || continue; read -r pid stamp < "$f"; echo "file $f pid=$pid stamp=$stamp stat=$(cat /proc/$pid/stat 2>&1 | cut -c1-60)"; e=$(LC_ALL=C /bin/kill -0 -- "-$pid" 2>&1); echo "  group of the run rc=$? $e"; e=$(LC_ALL=C /bin/kill -0 "-$pid" 2>&1); echo "  without -- rc=$? $e"; done
+e=$(LC_ALL=C /bin/kill -0 $$ 2>&1); echo "self rc=$? $e"; g=$(awk '{print $5}' /proc/$$/stat); e=$(LC_ALL=C /bin/kill -0 -- "-$g" 2>&1); echo "own group $g rc=$? $e"; e=$(LC_ALL=C /bin/kill -0 "-$g" 2>&1); echo "own group without -- rc=$? $e"; id -u; cat /proc/self/attr/current"""
+def probe(chat):
+    """What the liveness check can see while a run is still held."""
+    rid = str(last_run(chat).get('id')); log('probe: run', rid, json.dumps(last_run(chat))[:500])
+    item = re.search(r'work item (\w+)', send('one', chat, 'SAY<<PROBE>>', t=60)[1]); log('probe: work item', json.dumps(js('work', 'get', item.group(1)))[:1500] if item else 'not named')
+    for u in ('', '--user 0 '):
+        for line in sh(ENGINE + ' exec ' + u + '$(' + ENGINE + " ps -q | head -1) sh -c '" + PROBE.replace("'", "'\\''") + "'", 30).splitlines(): log('probe', u or 'agent', '|', line[:230])
+    log('probe: execs', sh(ENGINE + ' inspect $(' + ENGINE + " ps -q | head -1) --format '{{.ExecIDs}} {{.AppArmorProfile}}'")[:600])
 def safe(f):
     try: f()
     except BaseException as e: result(f.__name__, False, 'test error: %r' % e)
@@ -97,6 +106,7 @@ def restart_in_work():
     s = time.time(); sh('sudo systemctl restart crewship', 120); log('restart took %.1f' % (time.time() - s), 'ready after', ready(), 'work still alive', alive(41))
     over = wait(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None), 120, 1); text = wait(lambda: any(m['role'] != 'user' and m['content'] for m in turns(c)), 60, 1)
     result('restart: run over and message shown', over is not None and text is not None, 'run over after %ss from ready, message %ss later' % (over, text)); time.sleep(45); t.join()
+    if over is None: probe(c)
     replies = [m['content'][:300] for m in turns(c) if m['role'] != 'user']; r = last_run(c)
     told = len(replies) == 1 and ('RESTART-1' in replies[0] or 'ended before' in replies[0] or 'restart' in replies[0].lower())
     result('restart during work: one true message, run over', told and r.get('status') != 'RUNNING', 'run=%s status=%s replies=%r' % (rid, r.get('status'), replies))
@@ -225,12 +235,13 @@ def restart_live(orphan=False):
     other = []; o = bg(lambda: (time.sleep(20), other.append((alive(150), send('one', new_chat('one'), 'SAY<<OTHER>>')[1][-260:]))))
     at, ended, live = watch(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None), 150, 330)
     result(name + ': not released while it works', not (at is not None and live), 'run over after %ss, work ended after %ss, work alive when released: %s' % (at, ended, live))
+    if at is None: probe(c)
     result(name + ': released after the work ended', at is not None, 'status=%s messages=%r' % (last_run(c).get('status'), [m['content'][:260] for m in turns(c) if m['role'] != 'user']))
     o.join(); log('message to the same agent meanwhile (work alive, answer):', other); t.join()
     rc, out = send('one', c, 'SAY<<AFTER-LIVE>>'); result(name + ': next message works', 'AFTER-LIVE' in out, repr(out[-260:]))
 def restart_orphan(): restart_live(True)
 def restart_issue():
-    out = must('issue', 'create', '--crew', 'first', '--title', 'Restart in the middle', '--description', 'RUN<<echo x | tee -a /tmp/count-i; sleep 97; echo ISSUE-DONE>>', '--assignee', 'one'); n = re.search(r'[A-Z][A-Z0-9]*-+\d+', out).group(0); must('issue', 'start', n)
+    out = must('issue', 'create', '--crew', 'first', '--title', 'Restart in the middle', '--description', 'RUN<<pwd | tee -a /tmp/count-i; sleep 97; echo ISSUE-DONE>>', '--assignee', 'one'); n = re.search(r'[A-Z][A-Z0-9]*-+\d+', out).group(0); must('issue', 'start', n)
     status = lambda: js('issue', 'get', n).get('status'); runs = lambda: cli('issue', 'runs', n, js=False)[1][-700:]
     if wait(lambda: alive(97), 90) is None: result('issue: work started', False, '%s %s' % (status(), runs())); return
     time.sleep(3); sh('sudo systemctl restart crewship', 120); log('ready after', ready(), 'work alive', alive(97), 'issue', status()); was = alive(97)
@@ -240,7 +251,8 @@ def restart_issue():
     result('issue: run over after restart', at is not None, 'issue=%s runs=%r comments=%r' % (status(), runs(), cli('issue', 'comments', n, js=False)[1][-500:]))
     rc, out = send('one', new_chat('one'), 'SAY<<AFTER-ISSUE>>'); result('issue: agent free', 'AFTER-ISSUE' in out, repr(out[-260:]))
     rc, out = cli('issue', 'start', n, js=False); again = wait(lambda: sh('sudo true; ' + ENGINE + " exec $(" + ENGINE + " ps -q | head -1) sh -c 'wc -l < /tmp/count-i'") == '2', 60)
-    result('issue: can be started again', again is not None, 'rc=%s %r, after %ss, issue=%s' % (rc, out[-200:], again, status()))
+    log('issue: who ran the command', repr(inside('cat /tmp/count-i')), 'home', repr(inside('ls -d /home/*/* | head')))
+    result('issue: can be started again', rc == 0, 'rc=%s %r, command seen twice after %ss, issue=%s' % (rc, out[-200:], again, status()))
 def big(name, command, over):
     c = new_chat('one'); find = 'p=$$; while [ "$p" -gt 1 ]; do case "$(tr "\\0" " " < /proc/$p/cmdline)" in *opencode*run*) t=$p;; esac; p=$(awk "/^PPid/{print \\$2}" /proc/$p/status); done; '
     s0 = time.time(); t = bg(lambda: send('one', c, 'RUN<<' + find + command + ' | tee /proc/$t/fd/1 > /dev/null; echo WROTE>>', t=150))
@@ -270,6 +282,7 @@ def lines(n, limit=400):
     if wait(lambda: alive(8), 120, .2) is None: result('%d lines' % n, False, 'work never reached its second half: %s' % last_run(c).get('status')); t.join(); return
     wait(lambda: not alive(8), 30, .2); s0 = time.time(); said = lambda: [x['content'][-200:] for x in turns(c) if x['role'] != 'user']
     reply = wait(lambda: any('LINES-DONE' in x for x in said()), limit - 60, .3); over = wait(lambda: last_run(c).get('status') not in ('RUNNING', 'PENDING', None), 60, .5)
+    if reply is None: log('chat as the CLI gives it', cli('chat', c)[0], repr(cli('chat', c)[1][-300:]))
     result('%d lines without a restart' % n, reply is not None and last_run(c).get('status') == 'COMPLETED', 'reply %ss after the work ended, run over %s, status=%s messages=%r' % (reply, over, last_run(c).get('status'), said())); t.join()
 def lines_few(): lines(100); lines(20000)
 def lines_many(): lines(80000)
