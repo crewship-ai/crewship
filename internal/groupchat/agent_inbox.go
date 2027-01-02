@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+
+	"github.com/crewship-ai/crewship/internal/chataudience"
 )
 
 // AgentInboxMessage references canonical channel work. Reading this projection
@@ -45,7 +47,7 @@ const liveInboxJob = `c.kind='channel' AND c.visibility='public' AND a.workspace
  AND CASE COALESCE(json_extract(j.read_authority_json,'$.source_kind'),'') WHEN '' THEN
   NOT EXISTS(SELECT 1 FROM user_sessions s WHERE s.user_id=usr.id AND s.revoked_at IS NOT NULL AND COALESCE(datetime(s.revoked_at)>=datetime(j.created_at),1))
   AND NOT EXISTS(SELECT 1 FROM cli_tokens t WHERE t.user_id=usr.id AND t.revoked_at IS NOT NULL AND COALESCE(datetime(t.revoked_at)>=datetime(j.created_at),1))
- WHEN 'session' THEN EXISTS(SELECT 1 FROM user_sessions s WHERE s.id=json_extract(j.read_authority_json,'$.source_id') AND s.user_id=usr.id AND s.revoked_at IS NULL)
+ WHEN 'session' THEN ` + chataudience.SessionStands + `json_extract(j.read_authority_json,'$.source_id')` + chataudience.SessionStandsFor + `usr.id` + chataudience.SessionStandsEnd + `
  WHEN 'cli_token' THEN EXISTS(SELECT 1 FROM cli_tokens t WHERE t.id=json_extract(j.read_authority_json,'$.source_id') AND t.user_id=usr.id AND t.revoked_at IS NULL)
  ELSE 0 END)))`
 

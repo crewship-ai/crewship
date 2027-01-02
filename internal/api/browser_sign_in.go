@@ -196,6 +196,15 @@ func (h *NextAuthHandler) openBrowserSessionTx(r *http.Request, tx *sql.Tx, iden
 			ending = append(ending, before)
 		}
 	}
+	for _, old := range ending {
+		// The same person goes on, so what they started before may go on too.
+		if old.ID != identity.userID || old.Sid == sid {
+			continue
+		}
+		if _, err := tx.ExecContext(r.Context(), `UPDATE user_sessions SET replaced_by=? WHERE id=? AND user_id=? AND revoked_at IS NULL`, sid, old.Sid, old.ID); err != nil {
+			return "", "", nil, fmt.Errorf("record the new sign-in: %w", err)
+		}
+	}
 	announce, err = h.endSessionsTx(r.Context(), tx, ending, sessions.ReasonNewSignIn)
 	if err != nil {
 		return "", "", nil, err
