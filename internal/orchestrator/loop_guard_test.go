@@ -111,3 +111,24 @@ func TestLoopGuard_UnknownInputNeverCounts(t *testing.T) {
 		})
 	}
 }
+
+// Waiting for a colleague repeats one call until the work ends.
+func TestLoopGuard_WaitingForAColleagueNeverTrips(t *testing.T) {
+	for tool, input := range map[string]map[string]any{
+		"mcp__crewship-issues__get_assignment_result": {"assignment_id": "a1"},
+		"execute": {"code": "return await tools.crewship_issues.get_assignment_result({assignment_id:'a1'})"},
+		"Bash":    {"command": sidecarCall + "'/results/a1?wait=20'"},
+	} {
+		g := &loopGuard{}
+		for range loopGuardThreshold * 4 {
+			if g.observe(tool, input) {
+				t.Fatalf("%s: stopped while it waited", tool)
+			}
+		}
+		for i := range loopGuardThreshold {
+			if g.observe("Bash", map[string]any{"command": "ls"}) != (i == loopGuardThreshold-1) {
+				t.Fatalf("%s: another repeated call is no longer counted", tool)
+			}
+		}
+	}
+}

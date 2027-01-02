@@ -153,6 +153,7 @@ func fenceAssignmentResult(raw json.RawMessage) json.RawMessage {
 
 // handleResults handles GET /results/{assignment_id} from lead agents.
 // It proxies the request to the crewshipd internal API to retrieve assignment status and output.
+// ?wait=<seconds> answers when the work ends; the server bounds the time.
 func (s *Server) handleResults(w http.ResponseWriter, r *http.Request) {
 	if s.ipc == nil {
 		writeJSONResponse(w, http.StatusServiceUnavailable, map[string]string{"error": "assignment IPC not configured"})
@@ -178,5 +179,10 @@ func (s *Server) handleResults(w http.ResponseWriter, r *http.Request) {
 	// it, closing the cross-workspace IDOR on the assignment row.
 	q := url.Values{}
 	q.Set("workspace_id", s.ipc.WorkspaceID)
-	s.proxyToAPIFiltered(w, r, http.MethodGet, "/api/v1/internal/assignments/"+url.PathEscape(assignmentID)+"?"+q.Encode(), fenceAssignmentResult)
+	limit := 15 * time.Second
+	if wait := r.URL.Query().Get("wait"); wait != "" {
+		q.Set("wait_seconds", wait)
+		limit = 28 * time.Second
+	}
+	s.proxyToAPIWithin(w, r, limit, http.MethodGet, "/api/v1/internal/assignments/"+url.PathEscape(assignmentID)+"?"+q.Encode(), fenceAssignmentResult)
 }

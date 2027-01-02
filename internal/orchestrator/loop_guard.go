@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"encoding/json"
+	"strings"
 	"sync"
 )
 
@@ -33,6 +34,11 @@ type loopGuard struct {
 // trip return false so the caller's abort fires a single time.
 func (g *loopGuard) observe(toolName string, input any) bool {
 	sig, known := toolCallSignature(toolName, input)
+	// Waiting for a colleague is the same call again and again, and the agent is
+	// told to do it. The run's own time limit still ends it.
+	if known && waitsForAssignment(sig) {
+		known = false
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.tripped {
@@ -61,6 +67,13 @@ func (g *loopGuard) Tripped() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.tripped
+}
+
+// waitsForAssignment recognizes the call by its tool name, inside the code some
+// CLIs wrap a tool call in, and as the shell recipe.
+func waitsForAssignment(sig string) bool {
+	return strings.Contains(sig, "get_assignment_result") ||
+		strings.Contains(sig, "localhost:9119") && strings.Contains(sig, "/results/") && strings.Contains(sig, "?wait=")
 }
 
 // toolCallSignature is the identity key for loop detection: tool name plus a

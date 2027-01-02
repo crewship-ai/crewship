@@ -185,7 +185,11 @@ func TestNoPromptPutsABodyOnTheCommandLine(t *testing.T) {
 // A stopped task ends as CANCELLED. An agent that waits only for the other two
 // ends would ask until its own limit.
 func TestTaskPromptsNameEveryEndOfATask(t *testing.T) {
-	for file, want := range map[string]int{"lead.go": 1, "peer.go": 1, "../sidecar/issues_mcp.go": 1} {
+	// Both prompts take the sentence from one constant.
+	if !strings.Contains(waitForResultNote, "COMPLETED, FAILED or CANCELLED") {
+		t.Error("the note about waiting does not name every end of a task")
+	}
+	for file, want := range map[string]int{"lead.go": 0, "peer.go": 1, "../sidecar/issues_mcp.go": 1} {
 		raw, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)

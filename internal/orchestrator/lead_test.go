@@ -41,7 +41,7 @@ func TestBuildLeadContext(t *testing.T) {
 			},
 			wantContains: []string{
 				"localhost:9119/assign",
-				"localhost:9119/results/",
+				"localhost:9119'/results/",
 				"target",
 				"task",
 			},

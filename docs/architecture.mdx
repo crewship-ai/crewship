@@ -223,7 +223,7 @@ A call that acts for a crew needs the token of the agent that makes it. Every ru
 
 ```bash
 printf 'header = "Authorization: Bearer %s"\n' "$CREWSHIP_AGENT_TOKEN" |
-  curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url http://localhost:9119/results/<assignment_id>
+  curl -q -sS --noproxy '*' --connect-to ::127.0.0.1:9119 -K - --max-time 60 --url 'http://localhost:9119/results/<assignment_id>?wait=20'
 ```
 
 To send JSON, add the body as a heredoc on descriptor 9 with a quoted delimiter. Any text arrives as

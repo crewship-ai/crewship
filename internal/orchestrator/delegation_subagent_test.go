@@ -26,7 +26,7 @@ func TestPeerContext_TellsANonLeadHowToDelegate(t *testing.T) {
 	if !strings.Contains(out, "9119/assign") {
 		t.Error("a non-lead agent is never told /assign exists, so the endpoint stays a secret rather than a permission")
 	}
-	if !strings.Contains(out, "9119/results/") {
+	if !strings.Contains(out, "9119'/results/") {
 		t.Error("delegation without a way to read the result is a fire-and-forget hand-off")
 	}
 }

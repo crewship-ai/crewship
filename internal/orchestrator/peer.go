@@ -44,13 +44,18 @@ the assign_task tool of crewship-issues, and get_assignment_result to read the r
 Use a new request_key for each new task and the same one when you repeat a call that
 did not answer. If your tools load on demand, search for assign_task first. Only when
 you have no such tool, use the shell in exactly this shape:
-` + sidecarCall + `/assign` + sidecarBody + `{"target":"<slug>","task":"<description>","operation_key":"<unique key of this task>"}` + sidecarBodyEnd + `Then poll:
-` + sidecarCall + `/results/<assignment_id>
-(until status is COMPLETED, FAILED or CANCELLED; cancelled work was stopped).
-If the connection is refused, this crew has no sidecar running right now —
+` + sidecarCall + `/assign` + sidecarBody + `{"target":"<slug>","task":"<description>","operation_key":"<unique key of this task>"}` + sidecarBodyEnd + `Then wait for the result:
+` + sidecarCall + `'/results/<assignment_id>?wait=20'
+` + waitForResultNote + `If the connection is refused, this crew has no sidecar running right now —
 that is not a refusal to answer, there is simply nobody to ask. Do the work
 yourself and say that you could not delegate.
 ` + delegationLimitsNote
+
+// waitForResultNote follows the shell recipe for a result, for a lead and a peer.
+const waitForResultNote = `One call waits up to 20 seconds and answers as soon as the work ends. Until status is
+COMPLETED, FAILED or CANCELLED, repeat it, as often as needed: nothing wakes you up
+later, so do not end your answer before you have the result. Cancelled work was stopped.
+`
 
 // delegationLimitsNote states the cap. It is appended to BOTH the lead
 // cheat-sheet and the peer block: the limit applies to whoever calls /assign,

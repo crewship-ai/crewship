@@ -232,7 +232,7 @@ In interactive chat, Crewship omits Claude Code's `--max-turns` flag unless you 
 
 In interactive chat, an agent may poll the same job many times before it finishes. Neither the number of calls nor identical arguments stop the run. You can still use **Stop**. Permissions, configured budgets and timeouts still apply.
 
-Nobody watches a background run (a routine, a webhook or delegated work), so there a **loop guard** stays on for every CLI. It stops the run after five identical tool calls in a row, with the same tool name and the same input. Any different call starts the count again. A call whose input is missing or `null` never counts, because such calls cannot be told apart. In every case the agent stays busy until its process is confirmed to have ended, so no second run starts beside it.
+Nobody watches a background run (a routine, a webhook or delegated work), so there a **loop guard** stays on for every CLI. It stops the run after five identical tool calls in a row, with the same tool name and the same input. Waiting for the result of handed-over work does not count. Any different call starts the count again. A call whose input is missing or `null` never counts, because such calls cannot be told apart. In every case the agent stays busy until its process is confirmed to have ended, so no second run starts beside it.
 
 What else happens depends on the run:
 
