@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -214,4 +215,51 @@ func TestResumedMessagePanicFreesTheChat(t *testing.T) {
 	if hub.ChatRunActive("user-1", resumeStopChat) || len(h.resumeWaits) != 0 {
 		t.Fatalf("left behind: run %v, waits %d (%s)", hub.ChatRunActive("user-1", resumeStopChat), len(h.resumeWaits), job.CrewID)
 	}
+}
+
+// Without a free place for the agent the answer is final: the person is told to
+// send the message again, so it must not start by itself once there is one.
+func TestResumedMessageRefusedForCapacityStaysRefused(t *testing.T) {
+	for want, cause := range map[string]error{
+		"this crew already runs as many agents": errors.Join(ws.ErrCrewCapacity, ws.ErrServerCapacity),
+		"the server has no":                     ws.ErrServerCapacity,
+		"the agent is busy with another run":    errors.New("slot held"),
+	} {
+		t.Run(want, func(t *testing.T) {
+			h, hub, job, _ := resumeStopRig(t)
+			obs := hub.AddObserver("session:"+resumeStopChat, "user-1", 16)
+			defer hub.RemoveObserver("session:"+resumeStopChat, obs)
+			h.resumeSleep = func(context.Context, time.Duration) bool { return true }
+			r := &recordingResumer{fakeChatResumer: newFakeChatResumer()}
+			var attempts atomic.Int32
+			h.chatResumer = refusingResumer{r, &attempts, fmt.Errorf("create durable run: %w: %w: %w", chatbridge.ErrChatCapacityUnavailable, cause, ws.ErrAgentBusy)}
+			job.Status = "completed"
+			msg := deferredMessage("user-1", "first")
+			msg.Opts.UserMessagePersisted, msg.Opts.OriginalTriggerMessageID = true, "m-1"
+			h.AttachPendingMessage(job.CrewID, msg)
+			wantStreamEnd(t, hub, obs)
+			if n := attempts.Load(); n != 1 {
+				t.Fatalf("a refused message was tried %d times", n)
+			}
+			if got := r.reasonList(); len(got) != 1 || !strings.Contains(got[0], want) {
+				t.Fatalf("reasons = %q", got)
+			}
+			select {
+			case f := <-obs.Frames():
+				t.Fatalf("after the end of the stream: %s", f)
+			case <-time.After(50 * time.Millisecond):
+			}
+		})
+	}
+}
+
+type refusingResumer struct {
+	*recordingResumer
+	attempts *atomic.Int32
+	err      error
+}
+
+func (r refusingResumer) HandleChatMessage(context.Context, string, string, string, func(ws.ChatEvent), ...ws.ChatMessageOption) error {
+	r.attempts.Add(1)
+	return r.err
 }

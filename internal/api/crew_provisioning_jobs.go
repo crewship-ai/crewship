@@ -1276,7 +1276,10 @@ func (h *ProvisioningHandler) resumeMessage(msg chatbridge.PendingChatMessage, b
 	// The turn is already saved, so a busy chat must not leave it unanswered:
 	// wait for the live run to end (bounded) and run it then. Nothing is saved
 	// twice (UserMessagePersisted).
-	for try := 0; errors.Is(err, ws.ErrAgentBusy) && !errors.Is(err, chatbridge.ErrAgentBusyElsewhere) && try < busyResumeRetries; try++ {
+	// An agent, a crew or a server without a free place is a final answer: the
+	// person was told to send the message again.
+	for try := 0; errors.Is(err, ws.ErrAgentBusy) && !errors.Is(err, chatbridge.ErrAgentBusyElsewhere) &&
+		!errors.Is(err, chatbridge.ErrChatCapacityUnavailable) && try < busyResumeRetries; try++ {
 		if h.shuttingDown() || !h.sleepBeforeResume(ctx, busyResumeDelay<<try) && !ws.StopRequested(ctx) {
 			break
 		}
@@ -1325,6 +1328,15 @@ func (h *ProvisioningHandler) resumeMessage(msg chatbridge.PendingChatMessage, b
 			Content:  "Your message was not delivered: the agent is busy with another run. Send it again once the agent is free.",
 			Metadata: map[string]any{"reason": "agent_busy"},
 		})
+		emit(ws.ChatEvent{Type: "done", Content: ""})
+	case errors.Is(err, chatbridge.ErrChatCapacityUnavailable) && errors.Is(err, ws.ErrAgentBusy):
+		// The place went to other work while the turn was starting. The bridge has
+		// told the person; the reason is kept with the saved message as well.
+		reason := "Your message was saved but did not run: the agent is busy with another run. Send it again once the agent is free."
+		if errors.Is(err, ws.ErrServerCapacity) {
+			reason = chatbridge.NotRunCapacityReason(err)
+		}
+		h.recordNotRun(msg, reason)
 		emit(ws.ChatEvent{Type: "done", Content: ""})
 	case errors.Is(err, ws.ErrAgentBusy):
 		// The chat kept a live run through every retry. The turn is saved but

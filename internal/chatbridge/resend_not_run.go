@@ -134,3 +134,12 @@ func (b *Bridge) resendNotRun(ctx context.Context, info *ChatInfo, userID, chatI
 	}
 	return msgs[at], true, nil, nil
 }
+
+// NotRunCapacityReason is the sentence kept with a message that a full server or
+// crew refused (ws.ErrServerCapacity).
+func NotRunCapacityReason(err error) string {
+	if errors.Is(err, ws.ErrCrewCapacity) {
+		return notRunCrewCapacityReason
+	}
+	return notRunServerCapacityReason
+}
