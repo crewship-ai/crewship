@@ -219,6 +219,14 @@ def stop_lost_run():
         for m in [x['chat_id'], new_chat('one')]:
             t = time.time(); rc, out = send('one', m, 'SAY<<FREED>>'); result('agent answers after the advised stop', 'FREED' in out, '%.1fs %r' % (time.time() - t, out[-260:]))
         log('held run now', last_run(x['chat_id']).get('status'), [m['content'][:200] for m in turns(x['chat_id']) if m['role'] != 'user'])
+def own_group():
+    """The process group a command gets inside the container, by the command line and by the API."""
+    try:
+        C = sh(ENGINE + ' ps -q | head -1').strip(); sock = '/var/run/docker.sock' if 'docker' in ENGINE else '/run/podman/podman.sock'
+        api = lambda path, body: sh("sudo curl -sS -m 10 --unix-socket %s -H 'Content-Type: application/json' -d '%s' http://d/v1.41/%s | tr -cd '[:print:]'" % (sock, json.dumps(body), path), 20)
+        e = json.loads(api('containers/%s/exec' % C, {'Cmd': ['cut', '-d ', '-f5', '/proc/self/stat'], 'AttachStdout': True, 'User': '1001:1001'}))['Id']
+        log('own group: command line', repr(sh(ENGINE + ' exec -u 1001:1001 ' + C + " cut '-d ' -f5 /proc/self/stat", 20)), 'API', repr(api('exec/%s/start' % e, {'Detach': False, 'Tty': False})), 'setsid', repr(sh(ENGINE + ' exec -u 1001:1001 ' + C + " setsid --wait cut '-d ' -f5 /proc/self/stat", 20)), sh(ENGINE + ' --version'))
+    except Exception as x: log('own group: not measured', repr(x))
 def watch(over, mark, limit):
     """Until the run is over: when that was, and whether its work was still alive."""
     s = time.time(); ended = None
@@ -232,7 +240,7 @@ def restart_live(orphan=False):
     name = 'command outlives its agent' if orphan else 'live agent'
     c = new_chat('one'); t = bg(lambda: send('one', c, 'RUN<<sleep 150; echo LATE>>'))
     if wait(lambda: alive(150), 60) is None: result(name + ' after restart', False, 'work never started'); t.join(); return
-    time.sleep(3); sh('sudo systemctl restart crewship', 120); log('ready after', ready(), 'work alive', alive(150), 'agent', agents())
+    time.sleep(3); sh('sudo systemctl restart crewship', 120); log('ready after', ready(), 'work alive', alive(150), 'agent', agents()); own_group()
     if not alive(150): result(name + ' after restart', None, 'the restart itself ended the work'); t.join(); return
     if orphan: log('agent killed', sh("sudo pkill -KILL -f '[o]pencode'"), 'work alive', alive(150), 'agent', agents() or 'none')
     other = []; o = bg(lambda: (time.sleep(20), other.append((alive(150), send('one', new_chat('one'), 'SAY<<OTHER>>')[1][-260:]))))
@@ -247,7 +255,7 @@ def restart_issue():
     out = must('issue', 'create', '--crew', 'first', '--title', 'Restart in the middle', '--description', 'RUN<<pwd | tee -a /tmp/count-i; sleep 97; echo ISSUE-DONE>>', '--assignee', 'one'); n = re.search(r'[A-Z][A-Z0-9]*-+\d+', out).group(0); must('issue', 'start', n)
     status = lambda: js('issue', 'get', n).get('status'); runs = lambda: cli('issue', 'runs', n, js=False)[1][-700:]
     if wait(lambda: alive(97), 90) is None: result('issue: work started', False, '%s %s' % (status(), runs())); return
-    time.sleep(3); sh('sudo systemctl restart crewship', 120); log('ready after', ready(), 'work alive', alive(97), 'issue', status()); was = alive(97)
+    time.sleep(3); sh('sudo systemctl restart crewship', 120); log('ready after', ready(), 'work alive', alive(97), 'issue', status()); was = alive(97); own_group()
     running = lambda: [x for x in (js('run', 'list') if isinstance(js('run', 'list'), list) else []) if x.get('status') in ('RUNNING', 'PENDING')]
     at, ended, live = watch(lambda: not running(), 97, 780)
     result('issue: not released while it works', not (at is not None and live), 'work survived the restart: %s, runs over after %ss, work ended after %ss' % (was, at, ended)); time.sleep(5)
