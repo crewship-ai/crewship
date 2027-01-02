@@ -160,6 +160,9 @@ func (o *Orchestrator) analyzeRetainedRun(ctx context.Context, run RunState, wra
 		}
 	})
 	decoder, err := runoutput.NewLineDecoder(16*1024*1024, func(line runoutput.Line) error {
+		if line.TornJSON() {
+			return nil
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}

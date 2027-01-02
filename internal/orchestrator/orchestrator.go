@@ -785,7 +785,10 @@ type Orchestrator struct {
 	sessionPublisher SessionPublisher
 	mu               sync.RWMutex
 	accepting        bool
-	crews            map[string]*crewState
+	leaving          atomic.Bool // see LeaveRuns
+	// protectedStopWait bounds one attempt to end a protected run for certain.
+	protectedStopWait time.Duration
+	crews             map[string]*crewState
 
 	// runSem bounds concurrent agent-run exec fan-outs. RunAgent acquires a
 	// token before its container.Exec fan-out (sidecar start, the mkdir/setup
@@ -1681,6 +1684,7 @@ func New(
 		runSem:               make(chan struct{}, runSemCap),
 		runSemCap:            runSemCap,
 		detachedWaitBudget:   defaultDetachedWaitBudget,
+		protectedStopWait:    preflightExecTimeout,
 		detachedPollInterval: defaultDetachedPollInterval,
 		detached:             map[string]*detachedHold{},
 	}
