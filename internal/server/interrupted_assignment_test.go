@@ -24,6 +24,13 @@ type cutAssignment struct {
 
 func newCutAssignment(t *testing.T, reason string) cutAssignment {
 	t.Helper()
+	return newCutAssignmentSaying(t, reason, "", "")
+}
+
+// newCutAssignmentSaying has the output of the agent, and how it ended if that
+// was still recorded.
+func newCutAssignmentSaying(t *testing.T, reason, output, end string) cutAssignment {
+	t.Helper()
 	s := newTestServerWithDeps(t)
 	mustExec(t, s.db, `INSERT INTO workspaces(id,name,slug) VALUES('retained-ws','Recovery','retained-ws')`)
 	mustExec(t, s.db, `INSERT INTO agents(id,workspace_id,name,slug,status) VALUES('retained-agent','retained-ws','Agent','retained','RUNNING')`)
@@ -36,7 +43,8 @@ func newCutAssignment(t *testing.T, reason string) cutAssignment {
 	require.NoError(t, c.store.Transition(t.Context(), work.TransitionRequest{WorkID: a.Item.ID, RunID: a.RunID, Generation: a.Generation, To: work.StateNeedsReconciliation, Reason: reason}))
 	c.work = a.Item.ID
 
-	c.run = seedHostOutputEnded(t, s, a.RunID, "", 0, "")
+	c.run = seedHostOutputEnded(t, s, a.RunID, output, 0, end)
+	c.run.Output.Adapter = "CODEX_CLI"
 	c.run.Output.Authority = json.RawMessage(`{"start":"first"}`)
 	raw, err := json.Marshal(c.run)
 	require.NoError(t, err)
@@ -132,4 +140,33 @@ func TestInterruptedAssignment_WaitsForALateResult(t *testing.T) {
 	require.NoError(t, c.s.settleInterruptedAssignments(t.Context()))
 	require.Equal(t, work.StateNeedsReconciliation, c.state(t))
 	c.requireClosed(t)
+}
+
+// Reading in a long output can take longer than any wait. A finished reply is
+// never called interrupted; one without its last event is, after a while.
+func TestInterruptedAssignment_AFinishedReplyIsNoInterruption(t *testing.T) {
+	for name, tc := range map[string]struct {
+		output string
+		want   work.State
+	}{
+		"finished":   {codexLateAnswer + codexTurnEnd, work.StateNeedsReconciliation},
+		"unfinished": {codexLateAnswer, work.StateFailed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newCutAssignmentSaying(t, "protected host capture awaiting retained result", tc.output, "exited")
+			c.box.restarted = true
+			// The pass that reads results has not come to this one yet.
+			require.NoError(t, c.s.settleInterruptedAssignments(t.Context()))
+			c.s.interruptedAssignments[c.run.ID] = time.Now().Add(-lostCaptureGrace)
+			require.NoError(t, c.s.settleInterruptedAssignments(t.Context()))
+			require.Equal(t, work.StateNeedsReconciliation, c.state(t))
+			c.s.interruptedAssignments[c.run.ID] = time.Now().Add(-unreadableCaptureGrace)
+			require.NoError(t, c.s.settleInterruptedAssignments(t.Context()))
+			require.Equal(t, tc.want, c.state(t))
+			if name == "finished" {
+				_ = c.s.flushRetainedOutput(t.Context())
+				require.Equal(t, work.StateSucceeded, c.state(t))
+			}
+		})
+	}
 }

@@ -92,6 +92,14 @@ func (s *Server) interruptedRunEnded(ctx context.Context, runID string, since ti
 		if time.Since(since) < grace {
 			return false, nil
 		}
+		// A finished reply is the outcome however long it takes to read in. Only
+		// one that the agent never finished is none.
+		if readErr == nil && snapshot.Complete && snapshot.Result.Reason == "exited" {
+			analysis, _, err := s.readRetainedRun(ctx, run, false)
+			if err != nil || !analysis.Unknown {
+				return false, err
+			}
+		}
 	}
 	if gone, err := s.noProcessLeft(ctx, run, captured); err != nil || !gone || !captured {
 		return gone && err == nil, err
