@@ -39,9 +39,6 @@ func TestDeniedSocketInSeparatesAccessFromAStoppedRuntime(t *testing.T) {
 }
 
 func TestDeniedSocketOnARealSocket(t *testing.T) {
-	if os.Getuid() <= 0 {
-		t.Skip("root may open every socket")
-	}
 	// A short path: a socket address holds about 100 bytes.
 	dir, err := os.MkdirTemp("", "ds")
 	if err != nil {
@@ -61,7 +58,11 @@ func TestDeniedSocketOnARealSocket(t *testing.T) {
 	if err := os.Chmod(path, 0); err != nil {
 		t.Fatal(err)
 	}
-	if got := DeniedSocket(t.Context()); got != path {
-		t.Fatalf("denied socket = %q, want %q", got, path)
+	want := path
+	if os.Getuid() == 0 {
+		want = "" // root may open every socket
+	}
+	if got := DeniedSocket(t.Context()); got != want {
+		t.Fatalf("socket without rights = %q, want %q", got, want)
 	}
 }
