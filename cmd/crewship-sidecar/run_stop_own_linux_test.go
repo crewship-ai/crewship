@@ -169,8 +169,15 @@ F
 			adoptOrphansInTestProcess(t)
 			leader, start := startMarkedAgent(t, script)
 			time.Sleep(150 * time.Millisecond)
-			if n := len(ownProcessesLeft(t)); n < 3 {
-				t.Fatalf("only %d processes before the stop", n)
+			// One that hands over has fewer for a moment.
+			for ready := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+				n := len(ownProcessesLeft(t))
+				if n >= 3 {
+					break
+				}
+				if time.Now().After(ready) {
+					t.Fatalf("only %d processes before the stop", n)
+				}
 			}
 			var diagnostics bytes.Buffer
 			began := time.Now()
