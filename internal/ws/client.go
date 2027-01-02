@@ -567,6 +567,30 @@ func clampMaxTurns(n int) int {
 	return n
 }
 
+// stopRegisteredRun asks this user's run in the chat to stop. ok is false when
+// there is none; taken is false when the stop could not be stored, and then the
+// run goes on. done reports how the run ended.
+func (c *Client) stopRegisteredRun(chatID string, originOnly bool) (done *cancelCompletion, ok, taken bool) {
+	key := c.userID + ":" + chatID
+	c.hub.cancelMu.Lock()
+	cancel, ok := c.hub.cancelFns[key]
+	done = c.hub.cancelDone[key]
+	stop := c.hub.runStops[key]
+	c.hub.cancelMu.Unlock()
+	if !ok || originOnly && (done == nil || done.origin != c) {
+		return nil, false, false
+	}
+	if stop != nil {
+		if err := stop.Request(); err != nil {
+			c.hub.logger.Warn("stop not taken", "session_id", chatID, "user_id", c.userID, "error", err)
+			return done, true, false
+		}
+	}
+	c.hub.logger.Info("cancelling run", "session_id", chatID, "user_id", c.userID)
+	cancel()
+	return done, true, true
+}
+
 func (c *Client) handleCancelMessage(msg ClientMessage) {
 	var payload struct {
 		ChatID     string `json:"session_id"`
@@ -578,33 +602,22 @@ func (c *Client) handleCancelMessage(msg ClientMessage) {
 		return
 	}
 
-	cancelKey := c.userID + ":" + payload.ChatID
-	c.hub.cancelMu.Lock()
-	cancel, ok := c.hub.cancelFns[cancelKey]
-	done := c.hub.cancelDone[cancelKey]
-	stop := c.hub.runStops[cancelKey]
-	if payload.OriginOnly && (done == nil || done.origin != c) {
-		ok = false
-	}
-	c.hub.cancelMu.Unlock()
-
-	if ok {
-		if stop != nil {
-			if err := stop.Request(); err != nil {
-				c.hub.logger.Warn("stop not taken", "session_id", payload.ChatID, "user_id", c.userID, "error", err)
-				if payload.RequestID != "" {
-					c.sendCancelResult(payload.ChatID, payload.RequestID, false, CancelReasonNotTaken)
-				}
-				return
-			}
-		}
-		c.hub.logger.Info("cancelling run", "session_id", payload.ChatID, "user_id", c.userID)
-		cancel()
-	}
-	if !ok && !payload.OriginOnly && c.hub.deferredChatStopper != nil && c.hub.deferredChatStopper(c.userID, payload.ChatID) {
+	done, ok, taken := c.stopRegisteredRun(payload.ChatID, payload.OriginOnly)
+	if !ok && !payload.OriginOnly && c.hub.deferredChatStopper != nil {
 		// A message that waited for its crew's build starts no run any more.
+		withdrew := c.hub.deferredChatStopper(c.userID, payload.ChatID)
+		// One that stopped waiting after the first look is a run by now.
+		done, ok, taken = c.stopRegisteredRun(payload.ChatID, false)
+		if !ok && withdrew {
+			if payload.RequestID != "" {
+				c.sendCancelResult(payload.ChatID, payload.RequestID, true, "")
+			}
+			return
+		}
+	}
+	if ok && !taken {
 		if payload.RequestID != "" {
-			c.sendCancelResult(payload.ChatID, payload.RequestID, true, "")
+			c.sendCancelResult(payload.ChatID, payload.RequestID, false, CancelReasonNotTaken)
 		}
 		return
 	}
