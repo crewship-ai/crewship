@@ -5,13 +5,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	cerrdefs "github.com/containerd/errdefs"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/moby/moby/api/types/image"
 	"github.com/moby/moby/client"
@@ -121,6 +124,9 @@ func TestInspectToolchainNeverStartsImageAndCleansScratch(t *testing.T) {
 			if len(docker.removedIDs) != 1 {
 				t.Fatal("inspection leaked its scratch container")
 			}
+			if got.Unread {
+				t.Fatal("a damaged record passed for one nobody could read")
+			}
 			created := docker.createdContainers[0]
 			if created.config.Image != fixtureImageID || created.hostCfg.NetworkMode != "none" || !created.hostCfg.ReadonlyRootfs {
 				t.Fatalf("unsafe image inspection: %+v", created)
@@ -156,10 +162,57 @@ func TestRepeatToolchainReadTracksImmutableImageAndRequestedTools(t *testing.T) 
 	}
 }
 
+// The engine does not answer the first read in time. The second one finds the
+// right version. When that fails as well, nothing says the version is wrong.
+func TestInspectToolchainReadsOnceMore(t *testing.T) {
+	limits := toolchainReadLimits
+	toolchainReadLimits = []time.Duration{20 * time.Millisecond, 20 * time.Millisecond}
+	t.Cleanup(func() { toolchainReadLimits = limits })
+	cli, _ := AdapterCLIFor("OPENCODE")
+	files := map[string]string{"schema": "1", "opencode.path": "/opt/mise/data/shims/opencode", "opencode.version": cli.Version, "opencode.status": "0"}
+	for slow, want := range map[int]string{0: "recorded", 1: "recorded", 2: "unavailable"} {
+		docker := &inventoryDocker{archive: toolchainArchive(t, files), slow: slow}
+		p := NewProvisioner(docker, nil, nil, testLogger())
+		got := p.inspectToolchain(t.Context(), "mutable:tag", []string{"opencode"})
+		if got.Status != want || len(docker.removedIDs) != len(docker.createdContainers) {
+			t.Errorf("%d slow answers: %+v, removed %d of %d", slow, got, len(docker.removedIDs), len(docker.createdContainers))
+		}
+		result := &ProvisionResult{CachedImage: fixtureImageID, Requirements: AggregatedRequirements{Toolchain: got}}
+		err := result.CheckCatalogSelection(AdapterCLIPlan{Catalog: []AdapterCLI{cli}})
+		var wrong *CatalogVersionError
+		if errors.As(err, &wrong) || errors.Is(err, ErrCLIVersionUnread) != (want == "unavailable") {
+			t.Errorf("%d slow answers: check = %v", slow, err)
+		}
+	}
+}
+
+// A missing or damaged record does not get better by reading it again. It is
+// refused at once, with the advice to rebuild.
+func TestInspectToolchainRefusesAnImageWithoutARecord(t *testing.T) {
+	cli, _ := AdapterCLIFor("OPENCODE")
+	for name, docker := range map[string]*inventoryDocker{
+		"missing": {copyErr: fmt.Errorf("copy: %w", cerrdefs.ErrNotFound)},
+		"damaged": {archive: []byte("not an archive")},
+	} {
+		p := NewProvisioner(docker, nil, nil, testLogger())
+		got := p.inspectToolchain(t.Context(), "mutable:tag", []string{"opencode"})
+		result := &ProvisionResult{CachedImage: fixtureImageID, Requirements: AggregatedRequirements{Toolchain: got}}
+		var wrong *CatalogVersionError
+		if err := result.CheckCatalogSelection(AdapterCLIPlan{Catalog: []AdapterCLI{cli}}); !errors.As(err, &wrong) || errors.Is(err, ErrCLIVersionUnread) {
+			t.Errorf("%s: check = %v", name, err)
+		}
+		if len(docker.createdContainers) != 1 || len(docker.removedIDs) != 1 {
+			t.Errorf("%s: read %d times, removed %d", name, len(docker.createdContainers), len(docker.removedIDs))
+		}
+	}
+}
+
 type inventoryDocker struct {
 	mockCommitClient
+	copyErr error
 	id      string
 	archive []byte
+	slow    int // so many copies get no answer in time
 }
 
 func (d *inventoryDocker) ImageInspect(context.Context, string, ...client.ImageInspectOption) (client.ImageInspectResult, error) {
@@ -169,7 +222,15 @@ func (d *inventoryDocker) ImageInspect(context.Context, string, ...client.ImageI
 	}
 	return client.ImageInspectResult{InspectResponse: image.InspectResponse{ID: id}}, nil
 }
-func (d *inventoryDocker) CopyFromContainer(context.Context, string, client.CopyFromContainerOptions) (client.CopyFromContainerResult, error) {
+func (d *inventoryDocker) CopyFromContainer(ctx context.Context, _ string, _ client.CopyFromContainerOptions) (client.CopyFromContainerResult, error) {
+	if d.slow > 0 {
+		d.slow--
+		<-ctx.Done()
+		return client.CopyFromContainerResult{}, ctx.Err()
+	}
+	if d.copyErr != nil {
+		return client.CopyFromContainerResult{}, d.copyErr
+	}
 	return client.CopyFromContainerResult{Content: io.NopCloser(bytes.NewReader(d.archive))}, nil
 }
 
