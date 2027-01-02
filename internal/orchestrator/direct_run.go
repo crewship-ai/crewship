@@ -69,6 +69,9 @@ var stopSignals = map[string]bool{"TERM": true, "INT": true, "KILL": true}
 // AppArmor on rootful Podman may refuse even signal 0. Such a refusal names a
 // process that exists, and "No such process" still proves the end of a group,
 // so a probe that sends nothing goes on. Without the group's end it says UNKNOWN.
+//
+// Podman leaves an exec in a group outside the container, which reads as 0. The
+// form of the group argument is then tried on a group made for that.
 func managedDirectRunProbeAtSignal(pidFile, sig string) string {
 	signal, refused := "", `*ermission\ denied*|*ot\ permitted*) ;; `
 	if sig != "" {
@@ -81,16 +84,21 @@ func managedDirectRunProbeAtSignal(pidFile, sig string) string {
 		signal = `signal_error=$(LC_ALL=C /bin/kill -` + sig + ` $group_separator "-$pid" 2>&1) || { case "$signal_error" in *"No such process"*) ;; *) echo UNKNOWN; exit;; esac; }; `
 	}
 	return fmt.Sprintf(`if [ -f '%s' ]; then
-crewship_reaches() {
+crewship_reach='crewship_reaches() {
  reach_error=$(LC_ALL=C /bin/kill -0 "$@" 2>&1) && return
  case "$reach_error" in %s*) return 1;; esac
-}
+}'
+eval "$crewship_reach"
 if ! [ -x /bin/kill ] || ! crewship_reaches "$$"; then echo UNKNOWN; exit; fi
 own_group=$(awk '{print $5}' /proc/$$/stat) || { echo UNKNOWN; exit; }
 case "$own_group" in ''|*[!0-9]*) echo UNKNOWN; exit;; esac
-if ! [ "$own_group" -gt 1 ]; then echo UNKNOWN; exit; fi
 group_separator=''
-if crewship_reaches -- "-$own_group"; then group_separator='--'
+if [ "$own_group" = 0 ]; then
+ group_separator=$(setsid sh -c "$crewship_reach"'
+if crewship_reaches -- "-$$"; then echo --; elif crewship_reaches "-$$"; then echo none; fi' 2>/dev/null)
+ case "$group_separator" in --) ;; none) group_separator='';; *) echo UNKNOWN; exit;; esac
+elif ! [ "$own_group" -gt 1 ]; then echo UNKNOWN; exit
+elif crewship_reaches -- "-$own_group"; then group_separator='--'
 elif crewship_reaches "-$own_group"; then group_separator=''
 else echo UNKNOWN; exit; fi
 crewship_probe_group() {

@@ -58,29 +58,36 @@ var ErrEndedCaptureUnreadable = errors.New("the run has ended, but its result ca
 // its process tree as well, as the capture itself would. What the agent had left
 // running is not ruled out. Without a usable identity file the execution is the
 // one the run record names; a file that names another one proves nothing.
+//
+// A stop may have been refused, as some hosts do with its signal. It is never
+// confirmed then, and the agent works on until it ends by itself. So the end of
+// its execution counts as well, but only when a look finds nothing of the run.
 func (o *Orchestrator) RunEndedWithoutCapture(ctx context.Context, run RunState) (bool, error) {
+	ended, _, err := o.runEndedWithoutCapture(ctx, run)
+	return ended, err
+}
+
+// runEndedWithoutCapture also says why a run is not known to have ended.
+func (o *Orchestrator) runEndedWithoutCapture(ctx context.Context, run RunState) (ended bool, why string, err error) {
 	directory, err := o.hostRunDirectoryInRoot(run)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	execID := run.ExecID
 	identity, err := runoutput.ReadHostIdentity(directory)
 	if err == nil {
 		if !hostIdentityMatches(identity, run) {
-			return false, errors.New("retained host provider identity mismatched")
+			return false, "", errors.New("retained host provider identity mismatched")
 		}
 		execID = identity.ExecID
 	}
 	capability, ok := o.container.(hostCaptureProvider)
 	if execID == "" || !ok {
-		return false, nil
+		return false, "its execution is not recorded", nil
 	}
-	requested, err := runoutput.HostStopRequested(directory)
-	if err != nil {
-		return false, err
-	}
-	if requested {
-		return runoutput.HostStopConfirmed(directory, execID)
+	_, confirmed, err := hostStop(directory, execID)
+	if err != nil || confirmed {
+		return confirmed, "", err
 	}
 	running := false
 	observer, closer, err := capability.RestoreHostCapture(hostRestoreInput(directory, run), execID)
@@ -90,33 +97,58 @@ func (o *Orchestrator) RunEndedWithoutCapture(ctx context.Context, run RunState)
 	}
 	if errors.Is(err, provider.ErrExecNotFound) {
 		if gone, goneErr := o.forgottenRunEnded(ctx, run); !gone {
-			return false, errors.Join(err, goneErr)
+			return false, "", errors.Join(err, goneErr)
 		}
 		err = nil
 	}
 	if err != nil || running {
-		return false, err
+		return false, "its agent still runs", err
 	}
-	// A stop that began meanwhile may have killed only the leader.
-	requested, err = runoutput.HostStopRequested(directory)
-	if err != nil || !requested {
-		return err == nil, err
+	// Read again: a stop that began meanwhile may have killed only the leader,
+	// like one that is not confirmed.
+	requested, confirmed, err := hostStop(directory, execID)
+	if err != nil || confirmed || !requested {
+		return err == nil, "", err
 	}
-	return runoutput.HostStopConfirmed(directory, execID)
+	if !ValidRunID(run.ID) || !o.runLookFindsNothing(ctx, run) {
+		return false, "its stop is not confirmed, and " + heldByLook, nil
+	}
+	return true, "", nil
+}
+
+// hostStop reads whether a stop of the execution was requested and confirmed.
+func hostStop(directory, execID string) (requested, confirmed bool, err error) {
+	if requested, err = runoutput.HostStopRequested(directory); err != nil || !requested {
+		return false, false, err
+	}
+	confirmed, err = runoutput.HostStopConfirmed(directory, execID)
+	return true, confirmed, err
+}
+
+const heldByLook = "a look into its container did not rule out that something of it still runs"
+
+// runLookFindsNothing looks into the container of run for any process that could
+// be of it.
+func (o *Orchestrator) runLookFindsNothing(ctx context.Context, run RunState) bool {
+	ctx, cancel := context.WithTimeout(ctx, leftoverLookTimeout)
+	defer cancel()
+	return o.lookFindsNothing(ctx, run.ContainerID, lookAtExecs+LeftProcessProbe(run.ID, "/proc"))
 }
 
 // RunEndedLeavingNothing is RunEndedWithoutCapture for a run in a container that
-// runs on, with a look that must also find no process it could have left.
-func (o *Orchestrator) RunEndedLeavingNothing(ctx context.Context, run RunState) (bool, error) {
+// runs on, with a look that must also find no process it could have left. why
+// tells a person what keeps a run from being over.
+func (o *Orchestrator) RunEndedLeavingNothing(ctx context.Context, run RunState) (ended bool, why string, err error) {
 	if !ValidRunID(run.ID) {
-		return false, nil
+		return false, "its record names no run", nil
 	}
-	if ended, err := o.RunEndedWithoutCapture(ctx, run); err != nil || !ended {
-		return false, err
+	if ended, why, err := o.runEndedWithoutCapture(ctx, run); err != nil || !ended {
+		return false, why, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, leftoverLookTimeout)
-	defer cancel()
-	return o.lookFindsNothing(ctx, run.ContainerID, lookAtExecs+LeftProcessProbe(run.ID, "/proc")), nil
+	if !o.runLookFindsNothing(ctx, run) {
+		return false, heldByLook, nil
+	}
+	return true, "", nil
 }
 
 // forgottenRunEnded reports whether a protected run has ended whose execution the
@@ -135,9 +167,7 @@ func (o *Orchestrator) forgottenRunEnded(ctx context.Context, run RunState) (boo
 	if over, err := starts.HostCaptureStartEnded(ctx, run.Output.Authority, run.ContainerID); err != nil || over {
 		return false, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, leftoverLookTimeout)
-	defer cancel()
-	return o.lookFindsNothing(ctx, run.ContainerID, lookAtExecs+LeftProcessProbe(run.ID, "/proc")), nil
+	return o.runLookFindsNothing(ctx, run), nil
 }
 
 // SettleLostCapture ends the record of a protected run whose result can never
