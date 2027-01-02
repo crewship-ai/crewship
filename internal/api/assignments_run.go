@@ -1532,7 +1532,8 @@ func userFacingAssignmentError(raw string) string {
 	lower := strings.ToLower(raw)
 	switch {
 	case strings.HasPrefix(raw, recoveryReasonInterruptedPrefix),
-		strings.HasPrefix(raw, recoveryReasonStuckRunningPrefix):
+		strings.HasPrefix(raw, recoveryReasonStuckRunningPrefix),
+		raw == work.ReasonAssignmentInterrupted:
 		// Curated recovery reasons pass through verbatim (see the
 		// constants' doc comment above).
 		return raw

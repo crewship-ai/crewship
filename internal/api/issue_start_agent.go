@@ -250,11 +250,14 @@ func loadDelegatedStart(ctx context.Context, tx *sql.Tx, in *issueWorkStart, run
 		return "", err
 	}
 	stopped, err := stoppedByPerson(ctx, tx, in, runID, human)
+	if err == nil && !stopped {
+		stopped, err = agentStoppedAtWork(ctx, tx, in, runID, human)
+	}
 	if err != nil {
 		return "", err
 	}
 	if stopped {
-		return "", refuse("A person stopped %s. Only a person can start it again, or ask you to in a new message.", in.Identifier)
+		return "", refuse("A person stopped the work on %s. Only a person can start it again, or ask you to in a new message.", in.Identifier)
 	}
 	return status, nil
 }
@@ -319,11 +322,42 @@ func stoppedByPerson(ctx context.Context, tx *sql.Tx, in *issueWorkStart, runID 
 			return false, err
 		}
 	}
+	if stoppedAt == "" && human && in.Scope.ParentID == "" {
+		return false, nil // stopped before stops were recorded
+	}
+	return stopHolds(ctx, tx, in, runID, human, stoppedAt)
+}
+
+// agentStoppedAtWork: a person stopped an agent in the middle of the last round
+// of this issue, which then waits for a person. A start by a person is a new
+// round, so only the message of one can lift the stop besides. A change of the
+// status does not: agents move the issue too.
+//
+// The ledger names the stop on the attempt. After a restart the request can be
+// missing there, and the stored result of the run has the origin instead.
+func agentStoppedAtWork(ctx context.Context, tx *sql.Tx, in *issueWorkStart, runID string, human bool) (bool, error) {
+	var stoppedAt string
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(a.cancel_requested_at,''),NULLIF(a.ended_at,''),w.updated_at) AS stopped_at
+		FROM assignments s
+		JOIN work_items w ON w.source='assignment' AND w.domain_kind='assignment' AND w.domain_id=s.id AND w.workspace_id=s.workspace_id
+		JOIN work_attempts a ON a.work_id=w.id AND a.generation=w.generation
+		WHERE s.issue_execution_id=(SELECT id FROM issue_executions WHERE mission_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1) AND s.status<>'COMPLETED'
+		AND (a.cancel_requested_by='agent_stop' OR CASE WHEN json_valid(a.run_result_json) THEN json_extract(a.run_result_json,'$.metadata.stop_origin') IS 'agent_stop' ELSE 0 END)
+		ORDER BY stopped_at DESC LIMIT 1`, in.MissionID).Scan(&stoppedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("stopped agent: %w", err)
+	}
+	return stopHolds(ctx, tx, in, runID, human, stoppedAt)
+}
+
+// stopHolds reports whether a stop still binds the run that asks. Only a run
+// that answers a person's message written after the stop is free of it.
+func stopHolds(ctx context.Context, tx *sql.Tx, in *issueWorkStart, runID string, human bool, stoppedAt string) (bool, error) {
 	if !human || in.Scope.ParentID != "" {
 		return true, nil
-	}
-	if stoppedAt == "" {
-		return false, nil // stopped before stops were recorded
 	}
 	var started string
 	if err := tx.QueryRowContext(ctx, `SELECT ts FROM journal_entries WHERE trace_id=? AND workspace_id=? AND entry_type='run.started'`, runID, in.WorkspaceID).Scan(&started); err != nil {
