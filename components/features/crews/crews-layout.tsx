@@ -176,7 +176,9 @@ export function CrewsLayout({
   const [phoneDock, setPhoneDock] = useState(false)
   const openTerminal = useCallback(() => { setPhoneDock(true); setDockRequest({ tab: "terminal", at: Date.now() }) }, [])
   const openFiles = useCallback(() => { setPhoneDock(true); setDockRequest({ tab: "files", at: Date.now() }) }, [])
-  const onPhoneDockChange = useCallback((open: boolean) => { if (!open) setPhoneDock(false) }, [])
+  // Kept at every width: a phone turned upright keeps the dock that was open on
+  // its side, and the file being edited in it.
+  const onDockChange = useCallback((open: boolean) => setPhoneDock(open), [])
 
   // A crew's Files is the dock: a link that says ?tab=files on a crew page
   // opens the dock on Files and the page stays on Overview. An agent's Files
@@ -367,7 +369,7 @@ export function CrewsLayout({
       {(!isMobile || phoneDock) && !nothingOpen && (
         <BottomPanel
           initialOpen={isMobile}
-          onOpenChange={isMobile ? onPhoneDockChange : undefined}
+          onOpenChange={onDockChange}
           workspaceId={workspaceId}
           context={bottomContext}
           // Terminal and Files for an agent and for a crew alike; a run's log

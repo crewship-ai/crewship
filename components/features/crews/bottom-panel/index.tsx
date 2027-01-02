@@ -134,15 +134,18 @@ export function BottomPanel({
   )
   const clampedHeight = Math.min(height, ceiling)
 
-  useEffect(() => {
-    setTab(firstTab)
-    setOpen(initialOpen)
-  }, [firstTab, initialOpen])
+  // The page can ask for another tab or state, as when a phone is turned and
+  // its width becomes a desktop's. Not over a file with unsaved text.
+  const unsaved = fileDirty && open && tab === "files"
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- only when the page asks, not once the text is saved
+  useEffect(() => { if (!unsaved) setTab(firstTab) }, [firstTab])
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- as above
+  useEffect(() => { if (!unsaved) setOpen(initialOpen) }, [initialOpen])
 
   useEffect(() => { onOpenChange?.(open) }, [open, onOpenChange])
 
   // Another tab and collapsing both take the Files editor away.
-  const leaveFiles = (go: () => void) => leaveFileEdits(fileDirty && open && tab === "files", () => { setFileDirty(false); go() })
+  const leaveFiles = (go: () => void) => leaveFileEdits(unsaved, () => { setFileDirty(false); go() })
   const showTab = (next: BottomTab) => {
     if (next === tab && open) return
     leaveFiles(() => { setTab(next); setOpen(true) })
