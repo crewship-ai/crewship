@@ -19,7 +19,7 @@ type heldLedger struct {
 	hold      *work.ReconciliationHold
 }
 
-func (l heldLedger) HostChatAdmission(context.Context, string, string) (work.ChatAdmission, error) {
+func (l heldLedger) HostChatAdmission(context.Context, string, string, []string) (work.ChatAdmission, error) {
 	return l.admission, nil
 }
 

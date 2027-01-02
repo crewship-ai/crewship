@@ -1743,29 +1743,43 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		mailboxOwed = mailboxOwed || b.ownQueueWaits(ctx, info.AgentID, chatID)
 	}
 	admitted, full := !mailboxOwed, ledgerOpen
-	if admitted && usesHostChatAdmission(ctx, info) {
-		canWait := msgOpt.QueuedItemID != "" || msgOpt.NetworkContinuation || (msgOpt.QueueIfBusy && b.queue != nil)
-		switch verdict := b.ledgerAdmission(ctx, info.AgentID, chatID, canWait); verdict {
-		case ledgerOpen:
-		case ledgerSessionBusy:
-			// The chat's own previous turn still holds its session
-			// (finishing, or waiting for reconciliation): not a capacity
-			// wait the ledger would wake. A queued item waits in the
-			// mailbox; a direct send goes on, and BeginHostChat refuses it
-			// with the explicit session message below (create durable run).
-			admitted = msgOpt.QueuedItemID == "" && !msgOpt.NetworkContinuation
-		case ledgerServerFull, ledgerCrewFull:
-			admitted, full = false, verdict
-		default:
-			admitted = false
-		}
-	}
 	// A release while chats wait in the agent's mailbox is reserved for
 	// the mailbox (AgentRunLock.SetMailboxWaiting): only the item it picked
 	// takes it, so a direct send cannot overtake the chat that has waited
 	// longest (F6).
 	mailboxPick := msgOpt.QueuedItemID != "" && b.mailbox.isPicked(msgOpt.QueuedItemID)
-	if !admitted || !b.agentRunLock.TryStartChat(info.AgentID, mailboxPick) {
+	// The check and the claim are one step: the place found free stays this
+	// turn's while it saves the message and starts the container, and a send
+	// that comes meanwhile waits instead of being refused at CreateRun.
+	started := func() bool {
+		b.ledger.admit.Lock()
+		defer b.ledger.admit.Unlock()
+		if admitted && usesHostChatAdmission(ctx, info) {
+			canWait := msgOpt.QueuedItemID != "" || msgOpt.NetworkContinuation || (msgOpt.QueueIfBusy && b.queue != nil)
+			switch verdict := b.ledgerAdmissionLocked(ctx, info.AgentID, chatID, canWait); verdict {
+			case ledgerOpen:
+			case ledgerSessionBusy:
+				// The chat's own previous turn still holds its session
+				// (finishing, or waiting for reconciliation): not a capacity
+				// wait the ledger would wake. A queued item waits in the
+				// mailbox; a direct send goes on, and BeginHostChat refuses it
+				// with the explicit session message below (create durable run).
+				admitted = msgOpt.QueuedItemID == "" && !msgOpt.NetworkContinuation
+			case ledgerServerFull, ledgerCrewFull:
+				admitted, full = false, verdict
+			default:
+				admitted = false
+			}
+		}
+		if !admitted || !b.agentRunLock.TryStartChat(info.AgentID, mailboxPick) {
+			return false
+		}
+		if usesHostChatAdmission(ctx, info) {
+			b.holdPlaceLocked(info.AgentID)
+		}
+		return true
+	}()
+	if !started {
 		if ws.StopRequested(ctx) {
 			return stopBeforeStart()
 		}
@@ -1836,6 +1850,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		// agent, so the release below hands the agent to the oldest waiting
 		// message of any of its chats, this chat's next one included.
 		b.settleQueueBeforeRelease(chatID, info.AgentID, turnErr)
+		b.releasePlace(info.AgentID)
 		b.agentRunLock.End(info.AgentID)
 		if b.assignmentPumper != nil {
 			b.assignmentPumper.PumpForAgent(context.Background(), info.AgentID)
@@ -2529,6 +2544,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		streamFn(ws.ChatEvent{Type: "error", Content: "failed to start a durable run"})
 		return fmt.Errorf("create durable run: %w", err)
 	}
+	b.releasePlace(info.AgentID)
 	b.ledgerTurnStarted(info.AgentID, chatID)
 	if host, ok := b.queueHost.(interface{ AnnounceRun(chatID, runID string) }); ok {
 		host.AnnounceRun(chatID, runID)

@@ -63,14 +63,14 @@ func TestHostChatAdmission_WebhookRunHoldsAgentUntilSettled(t *testing.T) {
 	accept(t, s, db, backgroundReq("a1"))
 	c := claimBackground(t, s, "a1")
 
-	got, err := s.HostChatAdmission(t.Context(), "a1", "chat1")
+	got, err := s.HostChatAdmission(t.Context(), "a1", "chat1", nil)
 	if err != nil || got.Open || got.SessionBusy {
 		t.Fatalf("admission while the webhook runs = %+v, %v; want closed for capacity", got, err)
 	}
 	if _, _, err := s.BeginHostChat(t.Context(), hostChatRequest("msg_busy")); !errors.Is(err, ErrNoWork) {
 		t.Fatalf("BeginHostChat while the webhook runs: %v, want ErrNoWork (the probe must agree)", err)
 	}
-	if other, err := s.HostChatAdmission(t.Context(), "a2", "chat2"); err != nil || !other.Open {
+	if other, err := s.HostChatAdmission(t.Context(), "a2", "chat2", nil); err != nil || !other.Open {
 		t.Fatalf("another agent's chat = %+v, %v; want open", other, err)
 	}
 
@@ -80,7 +80,7 @@ func TestHostChatAdmission_WebhookRunHoldsAgentUntilSettled(t *testing.T) {
 	if !w.woke("a1") {
 		t.Fatal("settling the webhook attempt did not wake agent a1's mailbox")
 	}
-	if got, _ := s.HostChatAdmission(t.Context(), "a1", "chat1"); !got.Open {
+	if got, _ := s.HostChatAdmission(t.Context(), "a1", "chat1", nil); !got.Open {
 		t.Fatalf("admission after the settle = %+v, want open", got)
 	}
 }
@@ -92,7 +92,7 @@ func TestHostChatAdmission_SessionBusyIsNotCapacity(t *testing.T) {
 	if _, _, err := s.BeginHostChat(t.Context(), hostChatRequest("msg_one")); err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.HostChatAdmission(t.Context(), "a1", "chat1")
+	got, err := s.HostChatAdmission(t.Context(), "a1", "chat1", nil)
 	if err != nil || got.Open || !got.SessionBusy {
 		t.Fatalf("admission with a live turn in the chat = %+v, %v; want session busy", got, err)
 	}
@@ -139,7 +139,7 @@ func TestClaim_CapOneBackgroundYieldsToWaitingChat(t *testing.T) {
 
 	accept(t, s, db, backgroundReq("a2"))
 	c := claimBackground(t, s, "a2")
-	if got, _ := s.HostChatAdmission(t.Context(), "a1", "chat1"); got.Open {
+	if got, _ := s.HostChatAdmission(t.Context(), "a1", "chat1", nil); got.Open {
 		t.Fatal("cap 1: a chat of another agent was admitted beside a running background item")
 	}
 
@@ -153,7 +153,7 @@ func TestClaim_CapOneBackgroundYieldsToWaitingChat(t *testing.T) {
 	if got, err := s.Claim(t.Context(), ClaimOptions{LeaseOwner: "test", Limits: SerialAgentLimits()}); !errors.Is(err, ErrNoWork) {
 		t.Fatalf("background claim while a chat waits for the only slot = %+v, %v; want ErrNoWork", got, err)
 	}
-	if got, _ := s.HostChatAdmission(t.Context(), "a1", "chat1"); !got.Open {
+	if got, _ := s.HostChatAdmission(t.Context(), "a1", "chat1", nil); !got.Open {
 		t.Fatalf("waiting chat admission = %+v, want open", got)
 	}
 
@@ -195,7 +195,7 @@ func TestHostChatAdmission_DoesNotTakeTheWriterLock(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	started := time.Now()
-	got, err := s.HostChatAdmission(ctx, "a1", "chat1")
+	got, err := s.HostChatAdmission(ctx, "a1", "chat1", nil)
 	if err != nil || !got.Open {
 		t.Fatalf("probe while a writer holds the lock = %+v, %v; want an open answer", got, err)
 	}
@@ -212,7 +212,7 @@ func TestHostChatAdmission_ReportsAgentBusyApartFromServerFull(t *testing.T) {
 	t.Cleanup(func() { ConfigureServerTotal(0) })
 	accept(t, s, db, backgroundReq("a1"))
 	claimBackground(t, s, "a1")
-	if got, err := s.HostChatAdmission(t.Context(), "a1", "chat1"); err != nil || got.Open || !got.AgentBusy {
+	if got, err := s.HostChatAdmission(t.Context(), "a1", "chat1", nil); err != nil || got.Open || !got.AgentBusy {
 		t.Fatalf("a1 runs a webhook: %+v, %v; want refused with AgentBusy", got, err)
 	}
 	r := hostChatRequest("msg_a2")
@@ -220,7 +220,7 @@ func TestHostChatAdmission_ReportsAgentBusyApartFromServerFull(t *testing.T) {
 	if _, _, err := s.BeginHostChat(t.Context(), r); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := s.HostChatAdmission(t.Context(), "a3", "chat3"); err != nil || got.Open || got.AgentBusy {
+	if got, err := s.HostChatAdmission(t.Context(), "a3", "chat3", nil); err != nil || got.Open || got.AgentBusy {
 		t.Fatalf("idle a3 on a full server: %+v, %v; want refused for a server place", got, err)
 	}
 }
@@ -293,7 +293,7 @@ func TestClaim_AgedBackgroundRunsDespiteSteadyChatStream(t *testing.T) {
 		}
 		// The slot is free: the waiting chat probes first, as the mailbox
 		// does on the release's wake.
-		got, err := s.HostChatAdmission(t.Context(), "a1", "chat1")
+		got, err := s.HostChatAdmission(t.Context(), "a1", "chat1", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -346,14 +346,14 @@ func TestHostChatAdmission_IgnoresAgedWorkNoDispatcherPolls(t *testing.T) {
 	s, db, clock := newTestStore(t)
 	accept(t, s, db, backgroundReq("a1"))
 	clock.Advance(AgingThreshold + time.Second)
-	if got, err := s.HostChatAdmission(t.Context(), "a1", "chat1"); err != nil || !got.Open {
+	if got, err := s.HostChatAdmission(t.Context(), "a1", "chat1", nil); err != nil || !got.Open {
 		t.Fatalf("aged item nobody polls for: %+v, %v; want the chat open", got, err)
 	}
 	other := []Kind{{Source: SourceManual, DomainKind: "workflow"}}
 	if _, err := s.Claim(t.Context(), ClaimOptions{LeaseOwner: "test", Limits: SerialAgentLimits(), Kinds: other}); !errors.Is(err, ErrNoWork) {
 		t.Fatalf("claim of another kind: %v", err)
 	}
-	if got, _ := s.HostChatAdmission(t.Context(), "a1", "chat1"); !got.Open {
+	if got, _ := s.HostChatAdmission(t.Context(), "a1", "chat1", nil); !got.Open {
 		t.Fatalf("aged webhook item while only another kind is polled: %+v, want open", got)
 	}
 	clock.Advance(claimPollFresh + time.Second)
@@ -363,11 +363,11 @@ func TestHostChatAdmission_IgnoresAgedWorkNoDispatcherPolls(t *testing.T) {
 	if _, err := s.Claim(t.Context(), ClaimOptions{LeaseOwner: "test", Limits: SerialAgentLimits()}); !errors.Is(err, ErrNoWork) {
 		t.Fatalf("aged claim beside a starting chat: %v, want ErrNoWork", err)
 	}
-	if got, _ := s.HostChatAdmission(t.Context(), "a1", "chat1"); got.Open || !got.AgedWork {
+	if got, _ := s.HostChatAdmission(t.Context(), "a1", "chat1", nil); got.Open || !got.AgedWork {
 		t.Fatalf("aged item a dispatcher polls for: %+v, want closed (AgedWork)", got)
 	}
 	clock.Advance(claimPollFresh + time.Second)
-	if got, _ := s.HostChatAdmission(t.Context(), "a1", "chat1"); !got.Open {
+	if got, _ := s.HostChatAdmission(t.Context(), "a1", "chat1", nil); !got.Open {
 		t.Fatalf("aged item whose dispatcher stopped polling: %+v, want open", got)
 	}
 }
@@ -381,12 +381,12 @@ func TestHostChatAdmission_AgedWorkOfAnotherAgentOnlyWhenPlaceIsShared(t *testin
 	if _, err := s.Claim(t.Context(), ClaimOptions{LeaseOwner: "test", Limits: SerialAgentLimits(), AgentID: "a9"}); !errors.Is(err, ErrNoWork) {
 		t.Fatalf("poll: %v", err)
 	}
-	if got, err := s.HostChatAdmission(t.Context(), "a1", "chat1"); err != nil || !got.Open {
+	if got, err := s.HostChatAdmission(t.Context(), "a1", "chat1", nil); err != nil || !got.Open {
 		t.Fatalf("room for both: %+v, %v; want open", got, err)
 	}
 	ConfigureServerTotal(1)
 	t.Cleanup(func() { ConfigureServerTotal(0) })
-	if got, err := s.HostChatAdmission(t.Context(), "a1", "chat1"); err != nil || got.Open || !got.AgedWork || got.AgentBusy {
+	if got, err := s.HostChatAdmission(t.Context(), "a1", "chat1", nil); err != nil || got.Open || !got.AgedWork || got.AgentBusy {
 		t.Fatalf("cap 1: %+v, %v; want closed for a server place (AgedWork, not AgentBusy)", got, err)
 	}
 }
@@ -408,16 +408,63 @@ func TestHostChatAdmission_AFullCrewIsNotAFullServer(t *testing.T) {
 	req.CrewID = "small"
 	accept(t, s, db, req)
 	claimBackground(t, s, "a1")
-	if got, err := s.HostChatAdmission(t.Context(), "a2", "chat2"); err != nil || got.Open || got.AgentBusy || !got.CrewFull {
+	if got, err := s.HostChatAdmission(t.Context(), "a2", "chat2", nil); err != nil || got.Open || got.AgentBusy || !got.CrewFull {
 		t.Errorf("free agent of a full crew = %+v, %v; want CrewFull", got, err)
 	}
-	if got, err := s.HostChatAdmission(t.Context(), "a1", "chat1"); err != nil || got.Open || !got.AgentBusy || got.CrewFull {
+	if got, err := s.HostChatAdmission(t.Context(), "a1", "chat1", nil); err != nil || got.Open || !got.AgentBusy || got.CrewFull {
 		t.Errorf("the busy agent = %+v, %v; want AgentBusy", got, err)
 	}
 	if _, err := db.Exec(`UPDATE crews SET container_memory_mb=4096 WHERE id='small'`); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := s.HostChatAdmission(t.Context(), "a2", "chat2"); err != nil || !got.Open {
+	if got, err := s.HostChatAdmission(t.Context(), "a2", "chat2", nil); err != nil || !got.Open {
 		t.Errorf("after more memory = %+v, %v; want open", got, err)
+	}
+}
+
+// A place promised to a turn that is still starting is not promised again, and
+// it is counted once after that turn took it.
+func TestHostChatAdmission_CountsChatsThatAreStarting(t *testing.T) {
+	s, db, _ := newTestStore(t)
+	for _, q := range []string{
+		`INSERT INTO workspaces(id,name,slug) VALUES('ws1','test','test')`,
+		`INSERT INTO users(id,email) VALUES('u1','u1@example.test')`,
+		`INSERT INTO crews(id,workspace_id,name,slug,container_memory_mb) VALUES('pair','ws1','Pair','pair',4096),('other','ws1','Other','other',4096)`,
+		`INSERT INTO agents(id,workspace_id,crew_id,name,slug) VALUES('a1','ws1','pair','One','one'),('a2','ws1','pair','Two','two'),('a3','ws1','pair','Three','three'),('b1','ws1','other','Else','else')`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	probe := func(agent string, starting ...string) ChatAdmission {
+		t.Helper()
+		got, err := s.HostChatAdmission(t.Context(), agent, "chat-"+agent, starting)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := probe("a3", "a1"); !got.Open {
+		t.Errorf("one of two places promised = %+v, want open", got)
+	}
+	if got := probe("a3", "a1", "a2"); got.Open || !got.CrewFull || got.AgentBusy {
+		t.Errorf("both places promised = %+v, want CrewFull", got)
+	}
+	if got := probe("a3", "a1", "b1", "a3", "gone"); !got.Open {
+		t.Errorf("another crew's, the agent's own and a deleted agent's turn = %+v, want open", got)
+	}
+	if _, _, err := s.BeginHostChat(t.Context(), HostChatRequest{RunID: "run-1", WorkspaceID: "ws1", AgentID: "a1", CrewID: "pair", ChatID: "chat-a1", UserID: "u1", TriggerMessageID: "m1"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := probe("a3", "a1"); !got.Open {
+		t.Errorf("a turn that took its promised place = %+v, want it counted once", got)
+	}
+	if got := probe("a3", "a1", "a2"); got.Open || !got.CrewFull {
+		t.Errorf("one place taken, one promised = %+v, want CrewFull", got)
+	}
+	ConfigureServerTotal(1)
+	t.Cleanup(func() { ConfigureServerTotal(0) })
+	if got := probe("b1", "a2"); got.Open || got.CrewFull || got.AgentBusy {
+		t.Errorf("the server's only place = %+v, want a full server", got)
 	}
 }

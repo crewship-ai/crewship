@@ -1401,11 +1401,18 @@ func (h *ProvisioningHandler) resumeWaiting(w waitingMessage, buildErr error) {
 		// agent is free. The turn is already saved, so the reason is also
 		// written to the transcript. The plain ErrAgentBusy case below (the
 		// same chat's live run) waits and retries first.
-		h.recordNotRun(msg, "Your message was saved but did not run: the agent is busy with another run. Send it again once the agent is free.")
+		reason, notice, code := "Your message was saved but did not run: the agent is busy with another run. Send it again once the agent is free.",
+			"Your message was not delivered: the agent is busy with another run. Send it again once the agent is free.", "agent_busy"
+		if errors.Is(err, ws.ErrServerCapacity) {
+			// The agent is free; its crew or the server has no place.
+			reason = chatbridge.NotRunCapacityReason(err)
+			notice, code = reason, ws.ServerCapacityCode
+		}
+		h.recordNotRun(msg, reason)
 		emit(ws.ChatEvent{
 			Type:     "error",
-			Content:  "Your message was not delivered: the agent is busy with another run. Send it again once the agent is free.",
-			Metadata: map[string]any{"reason": "agent_busy"},
+			Content:  notice,
+			Metadata: map[string]any{"reason": code},
 		})
 		emit(ws.ChatEvent{Type: "done", Content: ""})
 	case errors.Is(err, chatbridge.ErrChatCapacityUnavailable) && errors.Is(err, ws.ErrAgentBusy):
