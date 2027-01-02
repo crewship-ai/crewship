@@ -42,6 +42,15 @@ export function formatDuration(ms: number): string {
   return m % 60 > 0 ? `${h}h ${m % 60}m` : `${h}h`
 }
 
+/** How long an agent's run may take ("No limit", "30 min", "2 h"); 0 is no limit, null is unknown. */
+export function formatRunLimit(seconds: number | null | undefined): string | null {
+  if (seconds == null || seconds < 0) return null
+  if (seconds === 0) return "No limit"
+  if (seconds < 60) return `${seconds} s`
+  if (seconds % 3600 === 0) return `${seconds / 3600} h`
+  return `${Math.round(seconds / 60)} min`
+}
+
 /**
  * Format a timeout value in seconds as a human-readable string (e.g. "30 min", "2h").
  */

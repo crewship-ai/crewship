@@ -31,8 +31,8 @@ describe("agent draft", () => {
       expect(initialAgentDraft(null).leadMode).toBe("active")
     })
 
-    it("default timeoutSeconds matches backend default (1800)", () => {
-      expect(initialAgentDraft(null).timeoutSeconds).toBe(1800)
+    it("has no run time limit by default", () => {
+      expect(initialAgentDraft(null).timeoutSeconds).toBe(0)
     })
   })
 
@@ -120,7 +120,7 @@ describe("agent draft", () => {
   describe("applyPersonaDefaults", () => {
     const filip = BUILTIN_PERSONAS.find((p) => p.id === "b_filip")!
 
-    it("copies LLM, profile, memory, timeout from persona", () => {
+    it("copies LLM, profile and memory from persona", () => {
       const before = initialAgentDraft("research")
       const after = applyPersonaDefaults(before, filip)
       expect(after.selectedPersona).toBe(filip)
@@ -129,8 +129,12 @@ describe("agent draft", () => {
       expect(after.cliAdapter).toBe(filip.cliAdapter)
       expect(after.toolProfile).toBe(filip.toolProfile)
       expect(after.memoryEnabled).toBe(filip.memoryEnabled)
-      expect(after.timeoutSeconds).toBe(filip.timeoutSeconds)
       expect(after.avatarStyle).toBe(filip.avatarStyle)
+    })
+
+    it("keeps the run time limit as it was set", () => {
+      expect(applyPersonaDefaults(initialAgentDraft("research"), filip).timeoutSeconds).toBe(0)
+      expect(applyPersonaDefaults({ ...initialAgentDraft("research"), timeoutSeconds: 900 }, filip).timeoutSeconds).toBe(900)
     })
 
     it("inherits roleTitle when user hasn't typed one", () => {
@@ -304,13 +308,6 @@ describe("agent draft", () => {
     it("every suggestedSlug is a valid DiceBear seed (lowercase, digits, hyphens)", () => {
       for (const p of BUILTIN_PERSONAS) {
         expect(p.suggestedSlug).toMatch(/^[a-z0-9-]{2,}$/)
-      }
-    })
-
-    it("every entry has timeoutSeconds within sane bounds (60s — 2h)", () => {
-      for (const p of BUILTIN_PERSONAS) {
-        expect(p.timeoutSeconds).toBeGreaterThanOrEqual(60)
-        expect(p.timeoutSeconds).toBeLessThanOrEqual(7200)
       }
     })
   })
