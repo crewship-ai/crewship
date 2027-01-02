@@ -435,9 +435,14 @@ func (m *craftNativeAgentManager) gridCraftHostedRead(ctx context.Context, e *cr
 	if !m.gridCraftLists.settle(ctx) {
 		return nil, 0, CraftSheetReasonBusy
 	}
-	reader, release, err := manager.AcquireHostedReader(ctx, key, func() ([]byte, error) {
+	// The run may have been stopped, or lost the Sheet, while it waited in line.
+	waiting := craftsession.WaitForSlot(ctx, CraftNativeSheetSlotWait, func(ctx context.Context) error { return m.toolAuthority(ctx, e) })
+	reader, release, err := manager.AcquireHostedReader(waiting, key, func() ([]byte, error) {
 		return nativeAgentDocumentBytes(state)
 	})
+	if errors.Is(err, errCraftNativeAgentDenied) {
+		return nil, 0, m.gridCraftMCPCredentialRefusal(ctx, a)
+	}
 	if errors.Is(err, craftsession.ErrBusy) {
 		return nil, 0, CraftSheetReasonBusy
 	}

@@ -222,7 +222,10 @@ func fakeLauncher(maxLine int) Launcher {
 	return func(ctx context.Context, dir string, engineArgs []string) (*craftengine.Worker, error) {
 		launches.Add(1)
 		exe, _ := os.Executable()
-		return craftengine.StartWorker(craftengine.WorkerSpec{Exe: exe, Env: []string{"CRAFTSESSION_FAKE_ENGINE=1"}, Application: "gridcraft",
+		// A program built with -race sleeps a second before it exits, and
+		// every closed session waits for the fake engine's exit.
+		env := []string{"CRAFTSESSION_FAKE_ENGINE=1", "GORACE=atexit_sleep_ms=0"}
+		return craftengine.StartWorker(craftengine.WorkerSpec{Exe: exe, Env: env, Application: "gridcraft",
 			ModulePath: "/nonexistent", SHA256: strings.Repeat("0", 64), Dir: dir, EngineArgs: engineArgs, MaxLineBytes: maxLine})
 	}
 }
