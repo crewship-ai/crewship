@@ -125,6 +125,21 @@ func TestInterruptedAssignment_EndsTheRecordOfItsRun(t *testing.T) {
 	}
 }
 
+// Whoever stops the crew and starts it as soon as the work is closed finds the
+// record ended too: one round of the recovery loop does both.
+func TestInterruptedAssignment_ClosesWorkAndRecordInOneRound(t *testing.T) {
+	c, box := newUnprotectedCut(t)
+	box.answer = "PRESENT"
+	c.s.recoverOrphanedRuns(t.Context())
+	require.NoError(t, c.s.closeInterruptedWork(t.Context()))
+	require.Equal(t, work.StateNeedsReconciliation, c.state(t))
+	require.Equal(t, "running", c.record(t).Status)
+	box.state = "stopped"
+	require.NoError(t, c.s.closeInterruptedWork(t.Context()))
+	require.Equal(t, work.StateFailed, c.state(t))
+	require.NotEqual(t, "running", c.record(t).Status)
+}
+
 // Work that still waits for its outcome keeps the record as it is.
 func TestInterruptedAssignment_KeepsTheRecordOfOpenWork(t *testing.T) {
 	c, box := newUnprotectedCut(t)
