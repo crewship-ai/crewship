@@ -122,3 +122,31 @@ func TestSignOutInASharedDocument(t *testing.T) {
 		})
 	}
 }
+
+// An agent started with a command line token works until that token is revoked.
+func TestRevokedTokenEndsOnlyItsOwnAgent(t *testing.T) {
+	for revoked, ends := range map[string]bool{"other-token": false, "this-token": true} {
+		t.Run(revoked, func(t *testing.T) {
+			f := newArtifactPrincipalFixture(t)
+			for id, bearer := range map[string]string{"this-token": "crewship_cli_synthetic-this", "other-token": "crewship_cli_synthetic-other"} {
+				mustExec(t, f.rig.db, `INSERT INTO cli_tokens(id,user_id,name,token_hash,tier,scopes) VALUES(?,?,?,?,'STANDARD','["*"]')`, id, f.a.HumanUserID, id, hashStandard(bearer))
+			}
+			source, err := captureOriginalHumanCredential(t.Context(), f.rig.db, &AuthUser{ID: f.a.HumanUserID, TokenID: "this-token"}, AuthKindCLIToken, "crewship_cli_synthetic-this")
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.receipt, err = NewInternalHandler(f.rig.db, "synthetic-master", newTestLogger()).originalHumanChatReceipt(t.Context(), f.a.ChatID, f.a.HumanUserID, nil, source)
+			if err != nil || f.receipt == nil {
+				t.Fatal(f.receipt, err)
+			}
+			f.admit(t)
+			if err := f.pages.checkArtifactRunPrincipal(t.Context(), &f.a); err != nil {
+				t.Fatal("before:", err)
+			}
+			mustExec(t, f.rig.db, `UPDATE cli_tokens SET revoked_at='2027-01-01T00:00:00Z' WHERE id=?`, revoked)
+			if err := f.pages.checkArtifactRunPrincipal(t.Context(), &f.a); (err != nil) != ends {
+				t.Errorf("after: %v", err)
+			}
+		})
+	}
+}
