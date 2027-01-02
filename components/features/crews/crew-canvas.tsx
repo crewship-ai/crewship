@@ -159,7 +159,7 @@ export function CrewCanvas({
     void get<CrewIntegration[]>(`/api/v1/crews/${crewId}/integrations`, [], (v) => setIntegrations(Array.isArray(v) ? v : []))
     void get<{ gaps?: NeedGap[] } | null>(`/api/v1/crews/${crewId}/credential-readiness`, null, (v) => setGaps(Array.isArray(v?.gaps) ? v.gaps : []))
     void get<{ autonomy_level?: string } | null>(`/api/v1/crews/${crewId}/policy`, null, (v) => setAutonomy(v?.autonomy_level ?? null))
-    void get<ContainerStatus[] | null>(`/api/v1/crews/${crewId}/containers`, null, (v) => setContainers(Array.isArray(v) ? v : null))
+    void get<{ containers?: ContainerStatus[] } | null>(`/api/v1/crews/${crewId}/containers`, null, (v) => setContainers(Array.isArray(v?.containers) ? v.containers : null))
     void get<{ by_agent?: Array<{ agent_id: string; total: number }> } | null>(`/api/v1/runs/insights?window=30d`, null, (v) =>
       setRunsByAgent(Array.isArray(v?.by_agent) ? new Map(v.by_agent.map((r) => [r.agent_id, r.total])) : null))
     return () => { cancelled = true }

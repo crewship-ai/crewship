@@ -195,3 +195,16 @@ describe("Save and leave", () => {
     expect(bodies[0]).not.toHaveProperty("mise_config")
   })
 })
+
+describe("Container state", () => {
+  afterEach(() => { vi.restoreAllMocks(); cleanup() })
+
+  it.each([
+    [null, "Checking…"],
+    [[], "Not created yet · starts on the next run"],
+  ])("with %j says what is known", (containers, shown) => {
+    stub()
+    renderEnv({ containers })
+    expect(screen.getByText("State").parentElement?.textContent).toBe(`State${shown}`)
+  })
+})
