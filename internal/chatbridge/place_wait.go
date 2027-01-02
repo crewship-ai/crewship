@@ -219,10 +219,11 @@ func (b *Bridge) notePlaceHeld(ctx context.Context, w chatqueue.Wait) {
 
 // StopWaiting implements ws.WaitingMessageStopper: a stop in a chat where
 // nothing runs takes back the person's messages that wait there. Like any stop
-// it pauses what is queued behind them.
-func (b *Bridge) StopWaiting(ctx context.Context, userID, chatID string) (bool, error) {
+// it pauses what is queued behind them. With none of them it pauses the
+// person's own queued messages: those wait for the agent or for a free place.
+func (b *Bridge) StopWaiting(ctx context.Context, userID, chatID string) (string, error) {
 	if b.queue == nil {
-		return false, nil
+		return "", nil
 	}
 	ids, err := b.queue.WithdrawWaits(ctx, chatID, userID)
 	for _, id := range ids {
@@ -231,8 +232,18 @@ func (b *Bridge) StopWaiting(ctx context.Context, userID, chatID string) (bool, 
 	if len(ids) > 0 {
 		b.pauseBehindStop(chatID)
 		b.broadcastQueue(chatID)
+		return ws.StopTookBack, err
 	}
-	return len(ids) > 0, err
+	if err != nil || b.runInFlight(chatID) { // another person's run: theirs to stop
+		return "", err
+	}
+	n, err := b.queue.PauseAuthor(ctx, chatID, userID)
+	if err != nil || n == 0 {
+		return "", err
+	}
+	b.broadcastQueue(chatID)
+	b.drainUnlessBusy(chatID) // what others have queued behind them
+	return ws.StopPaused, nil
 }
 
 // sweepPlaceWaits starts the oldest waiting message whose agent is free and has

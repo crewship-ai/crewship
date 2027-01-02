@@ -2,6 +2,7 @@ package ws
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 )
 
@@ -10,9 +11,9 @@ type waitingStub struct {
 	asked chan string
 }
 
-func (h *waitingStub) StopWaiting(_ context.Context, userID, chatID string) (bool, error) {
+func (h *waitingStub) StopWaiting(_ context.Context, userID, chatID string) (string, error) {
 	h.asked <- userID + "/" + chatID
-	return true, nil
+	return StopPaused, nil
 }
 
 // With no run in the chat, Stop takes back what the person has waiting there.
@@ -26,8 +27,18 @@ func TestStopWithoutARunTakesBackWaitingMessages(t *testing.T) {
 			hub.SetDetachedChatStopper(func(context.Context, string, string) (bool, string) { return detached, "" })
 			c := newClient(t, hub, "u1")
 			requestCancel(c, "s1", "stop-1")
-			if !readCancelResult(t, c, "stop-1") {
-				t.Error("the stop was not confirmed")
+			var got struct {
+				Payload struct {
+					Cancelled bool   `json:"cancelled"`
+					RequestID string `json:"request_id"`
+					Waiting   string `json:"waiting_message"`
+				} `json:"payload"`
+			}
+			if err := json.Unmarshal(<-c.send, &got); err != nil || !got.Payload.Cancelled || got.Payload.RequestID != "stop-1" {
+				t.Errorf("the stop was not confirmed: %+v, %v", got, err)
+			}
+			if want := map[bool]string{false: StopPaused}[detached]; got.Payload.Waiting != want {
+				t.Errorf("waiting_message = %q, want %q", got.Payload.Waiting, want)
 			}
 			select {
 			case got := <-h.asked:

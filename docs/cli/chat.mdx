@@ -750,9 +750,18 @@ with a private `cancel_result` once that exact run has ended (see the [WebSocket
 reference](/api-reference/websocket)). Another member's `done`, a naturally
 completed run, a server shutdown or a missing run cannot confirm a stop.
 
-**Messages that wait.** When nothing runs in the chat, `chat stop` takes back your
-messages that wait there for a free run place or a model credential. They stay in
-the chat and no longer run on their own; messages queued behind them are paused.
+**Messages that wait.** When nothing runs in the chat, `chat stop` keeps your
+messages that wait there from starting:
+
+- A message saved in the chat that waits for a free run place or a model
+  credential is taken back. It stays in the chat; messages queued behind it are
+  paused.
+- Otherwise your messages in the chat's queue are paused. They keep their text
+  and place. Run one with `chat queue send-now` or remove it with `chat queue
+  remove`. Messages other people queued go on.
+
+The command says which of the two happened; in JSON `status` is `taken_back` or
+`paused`.
 A restricted member's chat is not covered.
 
 **A reply left behind by a server restart.** If a restart interrupted a reply

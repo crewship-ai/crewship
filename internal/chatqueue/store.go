@@ -576,6 +576,16 @@ func (s *Store) PauseChatExcept(ctx context.Context, chatID string, keep []strin
 	return int(n), nil
 }
 
+// PauseAuthor pauses one person's queued items of a chat; those of others stay.
+func (s *Store) PauseAuthor(ctx context.Context, chatID, userID string) (int, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE chat_queued_messages SET state = 'paused', updated_at = ? WHERE chat_id = ? AND user_id = ? AND state = 'queued'`, formatTime(s.now()), chatID, userID)
+	if err != nil {
+		return 0, fmt.Errorf("pause a person's queued messages: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
 // StartingHumanItems lists human sends whose transcript append may have happened
 // before the process stopped. Network continuations have a separate admission path.
 func (s *Store) StartingHumanItems(ctx context.Context) ([]Item, error) {

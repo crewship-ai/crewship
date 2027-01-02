@@ -160,7 +160,7 @@ func TestPlaceWait_SaysThatThePreviousTurnIsHeld(t *testing.T) {
 	if held, _ := b.placeHeld.Load("b1"); held != (heldNoted{}) {
 		t.Errorf("the note is not remembered: %v", held)
 	}
-	if stopped, err := b.StopWaiting(t.Context(), "user-1", "chat-b"); err != nil || !stopped {
+	if stopped, err := b.StopWaiting(t.Context(), "user-1", "chat-b"); err != nil || stopped != ws.StopTookBack {
 		t.Fatal(stopped, err)
 	}
 	if held, ok := b.placeHeld.Load("b1"); ok {
@@ -179,22 +179,22 @@ func TestPlaceWait_AStopWithNothingRunningTakesItBack(t *testing.T) {
 	if err := resumeSaved(t, b, conv, "chat-b", "b1", "B1", optIn, func(ws.ChatEvent) {}); !errors.Is(err, ws.ErrWaitsForPlace) {
 		t.Fatal(err)
 	}
-	stop := func(userID string, want bool) {
+	stop := func(userID, want string) {
 		t.Helper()
 		if got, err := b.StopWaiting(t.Context(), userID, "chat-b"); err != nil || got != want {
-			t.Errorf("stop by %s = %v, %v; want %v", userID, got, err, want)
+			t.Errorf("stop by %s = %q, %v; want %q", userID, got, err, want)
 		}
 	}
-	stop("user-2", false)
+	stop("user-2", "")
 	if ok, err := q.ClaimWait(t.Context(), "chat-b", "b1"); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	stop("user-1", false)
+	stop("user-1", "")
 	if err := q.ReleaseWait(t.Context(), "chat-b", "b1"); err != nil {
 		t.Fatal(err)
 	}
-	stop("user-1", true)
-	stop("user-1", false)
+	stop("user-1", ws.StopTookBack)
+	stop("user-1", "")
 	if !transcriptHas(conv, "chat-b", withdrawnWaitText) {
 		t.Error("the chat still promises that the message runs")
 	}
@@ -237,4 +237,64 @@ func TestPlaceWait_AnOpenPageLearnsThatItStarts(t *testing.T) {
 	}
 	waitForWithin(t, independentAgentWait, "the message to run", func() bool { return c.runs.Load() == 1 })
 	placeDone(t, b, "chat-b")
+}
+
+// A stop with nothing running pauses the person's own queued message, which
+// waits for a place in a full crew. It keeps its text and starts neither when a
+// place is free nor after a restart. What somebody else queued runs.
+func TestStopWaiting_PausesOwnQueuedMessages(t *testing.T) {
+	c := successContainer()
+	b, q, conv := twoAgentFixture(t, queueChatInfo(), c)
+	door := &crewDoor{}
+	b.SetChatLedger(door)
+	stop := func(userID, want string) {
+		t.Helper()
+		if got, err := b.StopWaiting(t.Context(), userID, "chat-b"); err != nil || got != want {
+			t.Errorf("stop by %s = %q, %v; want %q", userID, got, err, want)
+		}
+	}
+	stop("user-1", "")
+	mine, err := b.EnqueueIfBusy(t.Context(), "user-1", "chat-b", "mine", optIn)
+	if err != nil || mine.ItemID == "" {
+		t.Fatalf("the full crew did not queue the message: %+v, %v", mine, err)
+	}
+	theirs, err := b.EnqueueIfBusy(t.Context(), "user-2", "chat-b", "theirs", optIn)
+	if err != nil || theirs.ItemID == "" {
+		t.Fatal(theirs, err)
+	}
+	// Somebody's run goes on in the chat: a stop that is not theirs changes nothing.
+	b.tryMarkRunStart("chat-b")
+	stop("user-1", "")
+	b.activeRunsMu.Lock()
+	delete(b.activeRuns, "chat-b")
+	b.activeRunsMu.Unlock()
+
+	stop("user-1", ws.StopPaused)
+	stop("user-1", "")
+	paused := func(when string) {
+		t.Helper()
+		if it, err := q.Get(t.Context(), "chat-b", mine.ItemID); err != nil || it.State != chatqueue.StatePaused || it.Content != "mine" || userTurns(t, conv, "mine") != 0 {
+			t.Errorf("%s: %+v, %v", when, it, err)
+		}
+	}
+	paused("after the stop")
+	if it, err := q.Get(t.Context(), "chat-b", theirs.ItemID); err != nil || it.State != chatqueue.StateQueued {
+		t.Errorf("another person's message: %+v, %v", it, err)
+	}
+	door.open.Store(true)
+	b.WakeAgentMailbox("agent-2")
+	waitForWithin(t, independentAgentWait, "the other person's message to run", func() bool {
+		_, err := q.Get(t.Context(), "chat-b", theirs.ItemID)
+		return errors.Is(err, chatqueue.ErrNotFound) && c.runs.Load() == 1 && !b.runInFlight("chat-b")
+	})
+	paused("with a free place")
+	if err := b.RecoverQueueAfterRestart(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	b.WakeAgentMailbox("agent-2")
+	b.drainQueue("chat-b")
+	paused("after a restart")
+	if c.runs.Load() != 1 {
+		t.Errorf("%d runs, want only the other person's", c.runs.Load())
+	}
 }
