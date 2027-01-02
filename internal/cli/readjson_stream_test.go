@@ -36,16 +36,16 @@ func TestReadJSONLargePayload(t *testing.T) {
 	}
 }
 
-// TestReadJSONOversizeCapped: a body past the 10 MB safety cap must error,
+// TestReadJSONOversizeCapped: a body past the safety cap must error,
 // never silently truncate into a half-decoded value.
 func TestReadJSONOversizeCapped(t *testing.T) {
-	huge := `{"pad":"` + strings.Repeat("x", 11<<20) + `"}`
+	huge := `{"pad":"` + strings.Repeat("x", maxJSONResponse) + `"}`
 	resp := &http.Response{Body: io.NopCloser(strings.NewReader(huge))}
 	var v struct {
 		Pad string `json:"pad"`
 	}
 	if err := ReadJSON(resp, &v); err == nil {
-		t.Fatal("expected error for >10MB response body")
+		t.Fatal("expected error for a response body over the cap")
 	}
 }
 
