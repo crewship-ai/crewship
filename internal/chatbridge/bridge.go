@@ -3070,6 +3070,9 @@ func (b *Bridge) persistInBandFailureTurn(
 		message.Role = conversation.RoleSystem
 		message.RunResults = nil
 		message.Content = orchestrator.ErrRunOutputIncomplete.Error()
+		if reason != message.Content {
+			message.Content = reason + " " + message.Content // why it ended is not lost with the text
+		}
 		message.Parts = []conversation.Part{{Type: "error", Content: message.Content}}
 		err = b.convStore.Append(ctx, chatID, message)
 	}
