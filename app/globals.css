@@ -1,0 +1,2448 @@
+@layer theme, base, xyflow, components, utilities;
+@import "tailwindcss";
+@import "tw-animate-css";
+/* Brand colours per accent theme — see the header of that file. */
+@import "./styles/accents.css";
+@import "./styles/styles.css";
+@import "./styles/document-code.css";
+/* The Pages register. The page of a client link uses it too. */
+@import "./styles/type-page.css" layer(components);
+@import "./styles/packs.generated.css";
+
+@custom-variant dark (&:is(.dark *));
+
+@layer components {
+  /* Keep the Crewship background palette visible through the graph canvas. */
+  .react-flow {
+    --xy-background-color: transparent;
+  }
+}
+
+/* Touch sizing belongs to the input device, not to the window width.
+ *
+ * The repo's touch-target rules were written as `max-sm:` (below 640px), while
+ * `useIsMobile` calls anything under 768px a phone. That leaves 640–767px —
+ * a large phone in landscape, an iPad mini in portrait — running the mobile
+ * layout with desktop-sized 32px controls (#2483). Widening the breakpoint
+ * only moves the seam; the honest axis is the pointer, which is what
+ * `.kit-tap` below already uses.
+ *
+ * `coarse:` is that axis as a variant, so a control can ask for a real 44px
+ * target on every touch device including tablets, at any width. */
+@custom-variant coarse (@media (pointer: coarse));
+
+/* The phone tab bar's height, as a token so SaveFooter can sit above it
+ * instead of on top of it. Declared for every width and zeroed above the
+ * phone breakpoint, so `bottom-[var(--mobile-tab-bar-h)]` is a no-op wherever
+ * the bar is not rendered. 3.5rem is the bar itself; the safe-area inset is
+ * padding inside it, not part of this number. */
+/* The app header's real height, inset included. The header pads for the status
+ * bar in standalone mode, so a page that subtracts a flat 48px is exactly that
+ * inset too tall — visible only once installed, which is where `display:
+ * standalone` in app/manifest.ts now puts it. */
+:root { --app-header-h: calc(48px + env(safe-area-inset-top)); }
+
+/* The shell scroller has a definite flex height, including when a banner
+ * takes space. Percentages keep fixed overlays anchored to the viewport. */
+@utility h-app-content {
+  height: calc(100dvh - var(--app-header-h) - var(--mobile-tab-bar-h));
+  :where([data-slot="app-content"]) & {
+    height: 100%;
+  }
+}
+
+@utility min-h-app-content {
+  min-height: calc(100dvh - var(--app-header-h) - var(--mobile-tab-bar-h));
+  :where([data-slot="app-content"]) & {
+    min-height: 100%;
+  }
+}
+
+/* Harbor 2 control heights: 24 / 28 / 32 px at Compact text size (a 13/14
+ * root), so the same tokens grow with Standard and Large like everything else.
+ * Buttons, inputs and select triggers read them (components/ui). */
+:root {
+  --control-xs: 1.6154rem;
+  --control-sm: 1.8846rem;
+  --control-md: 2.1538rem;
+}
+/* A finger-sized target on a touch device: every control that reads the
+ * tokens (Button xs/sm/default and their icon sizes, inputs, selects,
+ * Segmented) is 44px tall under `pointer: coarse`. In px, not rem, so the
+ * reader's text size cannot take it under the target; a fine pointer keeps
+ * the rem values above. */
+@media (pointer: coarse) {
+  :root {
+    --control-xs: 44px;
+    --control-sm: 44px;
+    --control-md: 44px;
+  }
+}
+/* A short viewport — a phone in landscape is 390px tall — leaves the rail's
+ * link list a 24px strip between its fixed header and footer, so no section
+ * could be reached (#5621). There the whole rail scrolls as one column. */
+@media (max-height: 560px) {
+  [data-slot="sidebar-inner"] { overflow-y: auto; }
+  [data-slot="sidebar-inner"] [data-slot="sidebar-content"] { flex: none; overflow-y: visible; }
+}
+:root { --mobile-tab-bar-h: 0px; }
+@media (max-width: 767px) { :root { --mobile-tab-bar-h: calc(62px + env(safe-area-inset-bottom)); } }
+/* Phone pilot (MOBIL-DOPORUCENI 2a §5): while a text field has focus on a
+ * phone (data-typing, components/layout/phone-keyboard) the tab bar steps
+ * aside, so it never sits between the field and the keyboard; the save bars
+ * then ride on the keyboard (--keyboard-inset). Toasts sit above whatever
+ * is docked at the bottom: tab bar, keyboard, save bar, the chat's message
+ * box (--composer-h, V5Composer) (--toast-lift). */
+:root { --toast-lift: 0px; }
+@media (max-width: 767px) {
+  :root[data-typing] { --mobile-tab-bar-h: 0px; }
+  :root[data-typing] [data-slot="mobile-tab-bar"] { display: none; }
+  /* The page ends where the keyboard begins, so what is docked at its bottom
+     (the chat's message box with Send) is not behind the keyboard. */
+  [data-slot="app-content"] { margin-bottom: var(--keyboard-inset, 0px); }
+  :root { --toast-lift: calc(var(--mobile-tab-bar-h) + var(--keyboard-inset, 0px) + min(var(--composer-h, 0px), 50dvh)); }
+  :root:has([data-slot="page-save-bar"], [data-slot="save-footer"]) {
+    --toast-lift: calc(var(--mobile-tab-bar-h) + var(--keyboard-inset, 0px) + 64px);
+  }
+}
+/* On a desktop the save bar floats in its pane, above whatever is docked under
+ * it; it measures how far it reaches up from the window's bottom edge
+ * (--save-bar-reach, PageSaveBar). 24px of that is the toasts' own offset, so
+ * they end 12px above the bar. */
+@media (min-width: 768px) {
+  :root:has([data-slot="page-save-bar"]) { --toast-lift: calc(var(--save-bar-reach, 64px) - 12px); }
+}
+
+/* Reduced motion, covered once rather than per component.
+ *
+ * Every Radix primitive in components/ui — sheet, dialog, alert-dialog,
+ * dropdown-menu, select, popover, hover-card, tooltip — animates through
+ * Tailwind's `animate-in`/`animate-out` utilities, which carry their own
+ * keyframes and so were untouched by the two component-specific blocks lower
+ * in this file. A user who has asked the system to stop moving things still
+ * got all of it (#2483).
+ *
+ * State changes stay instant rather than being removed: the overlay still
+ * appears, it just does not travel. Motion-driven components read the same
+ * preference through `prefersReducedMotion()` in lib/motion.ts. */
+/* The 16px floor for anything you type into.
+ *
+ * iOS zooms the whole page when a focused field renders under 16px, and it does
+ * not zoom back out on blur — the page comes back magnified and scrolled
+ * sideways, which reads as "the screen is broken" rather than "that text was
+ * small". Reported on Settings, where focusing the section search did exactly
+ * that (#2483).
+ *
+ * This is a floor, not a size. `1em` here is the PARENT's font size, not the
+ * field's own — CSS has no way to say "the size this element would otherwise
+ * have" — so a field that asks for more than 16px itself would be pulled down
+ * to the floor. Those sizes are excluded by class so they keep what they ask
+ * for; nothing in the tree uses them on a field today, and the exclusion is
+ * what keeps that true if something does. It is `!important` because it has
+ * to beat the ~80 call sites that set `text-xs` on an input directly, and a
+ * class selector outranks an element one — a rule without it would silently
+ * lose to the very markup it exists to correct. Checkboxes, radios, ranges and
+ * colour swatches are excluded: they render no text and their box is sized by
+ * other means. */
+@media (pointer: coarse) {
+  :is(
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+    select,
+    textarea
+  ):not(.text-lg, .text-xl, .text-2xl, .text-3xl) {
+    font-size: max(16px, 1em) !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-slot$="-content"],
+  [data-slot$="-overlay"],
+  [data-state][class*="animate-in"],
+  [data-state][class*="animate-out"] {
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+    transition-duration: 1ms !important;
+  }
+}
+
+:root {
+  /* ── Light surfaces (Harbor 2). The rail and the frame sit on a quiet
+   *    grey ground (--sidebar); content, panels and cards are white and
+   *    separated by hairlines, not shadows. Values pinned in
+   *    lib/__tests__/theme-contrast.test.ts. ── */
+  --background: #FFFFFF;
+  --foreground: #0C111B;
+  --scrollbar-thumb: oklch(0.80 0 0);
+  --scrollbar-thumb-hover: oklch(0.66 0 0);
+  --card: #FFFFFF;
+  --card-foreground: #0C111B;
+  --popover: #FFFFFF;
+  --popover-foreground: #0C111B;
+
+  /* Brand — #0E6BE8 is the light-mode variant of the marketing site's
+   *  #1E7BFE (deeper so it stays legible on white). Same hue family. */
+  --primary: var(--brand);
+  --primary-foreground: var(--brand-foreground);
+  --primary-hover: var(--brand-ink);
+
+  /* The Crewship sail is always the brand blue, whatever accent the
+   * user picked: it is the logo, not a theme colour. Same values as the
+   * default blue accent (app/styles/accents.css). */
+  --mark: #0E6BE8;
+
+  --secondary: oklch(0.1994 0.0470 270.6494);
+  --secondary-foreground: oklch(1.0000 0 0);
+  --muted: #F8F9FA;
+  --muted-foreground: #4B5363;
+  /* Dimmer-but-AA-compliant second muted level (Harbor 2 tertiary text).
+   * The design's #757D8C measured 3.4–4.1:1 on its own surfaces; this keeps
+   * its hue at a lower lightness: ≥ 4.66:1 on every surface, hover and
+   * selection (pinned in theme-contrast.test.ts). */
+  --muted-foreground-soft: #616875;
+  /* Fourth grey: icons and dividers only, never text (3:1, WCAG 1.4.11). */
+  --icon-faint: #7E8797;
+  --accent: #F3F4F6;
+  --accent-foreground: #0C111B;
+
+  /* Destructive — matches marketing-site --color-error (oklch 0.70 0.19 25,
+   *  a tighter red than the previous orange-leaning oklch(0.71 0.19 39)). */
+  --destructive: #C0261B;
+  --destructive-foreground: oklch(1.0000 0 0);
+
+  --border: #E4E6EA;
+  --input: #E4E6EA;
+  --control-border: #7C879F;
+  --ring: var(--brand);
+
+  /* Chart palette — light-ground tuning, deliberately distinct from the
+   *  .dark block below (was byte-identical light vs dark until this fix,
+   *  which meant one ground was always using a palette tuned for the
+   *  other). Slot 1 reuses --primary's #0E6BE8, the deeper same-hue-family
+   *  companion to marketing's #1E7BFE that this file already established
+   *  for "legible on white" (see the --primary comment above). Slots 2-5
+   *  keep the SAME hue per slot as the .dark palette (340/200/55/105) so a
+   *  series doesn't change identity across a theme switch, only lightness
+   *  and chroma move, tuned for a near-white ground.
+   *
+   *  SLOT ORDER IS LOAD-BEARING: series colours are assigned slot 1
+   *  downward and must never be cycled/reordered — see the .dark block
+   *  for the full rationale.
+   *
+   *  Checked (OKLab ΔE x100, i.e. CIE-Lab-scale distance computed in
+   *  OKLab; Machado 2009 matrices for the colour-blind simulation):
+   *  worst pair across normal vision, protanopia and deuteranopia sim
+   *  alike is 3-5 (teal vs olive) at ΔE 15.72 — every other pair clears
+   *  17+. All five stay within the sRGB gamut (no oklch() clipping).
+   *  Contrast vs --background/--card: 1=4.78/4.69, 2=10.57/10.39,
+   *  3=3.53/3.47, 4=7.53/7.40, 5=3.50/3.44 — all ≥ 3:1, the WCAG 1.4.11
+   *  non-text minimum these decorative marks are held to. */
+  --chart-1: #0E6BE8;
+  --chart-2: oklch(0.38 0.17 340);
+  --chart-3: oklch(0.61 0.104 200);
+  --chart-4: oklch(0.45 0.108 55);
+  --chart-5: oklch(0.62 0.133 105);
+  /* Chart series (COM-04, PRD TOK-08): eight slots for per-crew and
+   *  per-agent charts. 1-5 are the chart slots above, unchanged, so a series
+   *  keeps its colour; 6 violet, 7 green and 8 coral are new. Every slot is
+   *  ≥ 3:1 on every surface (WCAG 1.4.11) and no two are closer than ΔE 10
+   *  (OKLab ×100); lib/__tests__/theme-contrast.test.ts holds both. The slot
+   *  order is load-bearing, as for the chart slots. */
+  --series-1: #0E6BE8;
+  --series-2: oklch(0.38 0.17 340);
+  --series-3: oklch(0.61 0.104 200);
+  --series-4: oklch(0.45 0.108 55);
+  --series-5: oklch(0.62 0.133 105);
+  --series-6: oklch(0.5 0.2 300);
+  --series-7: oklch(0.56 0.14 150);
+  --series-8: oklch(0.58 0.2 18);
+
+  /* The light rail is white, like the section panels beside it (Pages,
+   * Routines, Settings); the page ground under the content is the only grey.
+   * It was #E6EEF7, a second blue-grey that read as a separate stripe. The
+   * active row is an accent tint rather than white-on-blue. */
+  --sidebar: #F3F4F6;
+  --sidebar-foreground: #0C111B;
+  --sidebar-primary: var(--brand);
+  --sidebar-primary-foreground: var(--brand-foreground);
+  --sidebar-accent: var(--brand-tint);
+  --sidebar-accent-foreground: var(--brand-ink);
+  --sidebar-border: #E4E6EA;
+  --sidebar-ring: var(--brand);
+
+  /* ── Semantic palette — Day values. The marketing-site lightness (≥ 0.72)
+   *    reads on a dark ground only; these are the same hues taken dark enough
+   *    to be text on white (pinned in theme-contrast.test, day block). ── */
+  --success: #157A45;
+  /* A Sheet and an Excel file: the green of the file type, as glyph and text on --card and on
+     --sheet-soft (pinned in theme-contrast.test). */
+  --sheet: #107C41;
+  --sheet-soft: #E8F4ED;
+  /* The page Save bar (components/ui/page-save-bar) wears the success toast's
+     colours (Sonner richColors), so pending edits read as one step from done. */
+  --save-bar-bg: #ECFDF3;
+  --save-bar-border: #A7EBC3;
+  --save-bar-fg: #00702A;
+  --save-bar-action: #00702A;
+  --save-bar-action-fg: #FFFFFF;
+  --info: #0A63D6;
+  --notice: #0B6E7F;
+  --warn: #8A5A00;
+  /* Docs schema 5 palette (text colour and highlight). A document stores the
+     NAME; each theme resolves it here. Every text shade is at least 4.5:1 on
+     --background, --card and --muted, and on every highlight of this theme;
+     --foreground on every highlight is far above that. Checked by
+     components/features/pages/__tests__/document-palette.test.ts. Word export
+     (tools/docs-service/docx-export.mjs) uses the light values. */
+  --doc-text-gray: #545B67;
+  --doc-text-red: #B3242B;
+  --doc-text-orange: #A04307;
+  --doc-text-yellow: #7A5600;
+  --doc-text-green: #1A6E46;
+  --doc-text-blue: #1C56BA;
+  --doc-text-purple: #6D35B5;
+  --doc-text-pink: #A11F6D;
+  --doc-mark-gray: #ECEEF1;
+  --doc-mark-red: #FDE2E1;
+  --doc-mark-orange: #FDE8D5;
+  --doc-mark-yellow: #FCF0B8;
+  --doc-mark-green: #D9F2E3;
+  --doc-mark-blue: #DDE9FD;
+  --doc-mark-purple: #ECE2FC;
+  --doc-mark-pink: #FBE0EF;
+  --purple: oklch(0.66 0.22 300);
+  /* Text on a purple tint. --purple is a fill/stroke token and is not
+     text-safe: measured on the LEAD badge (bg-purple/20 over the card) it
+     gives 2.65:1 in light and 4.48:1 in dark, against a 4.5:1 threshold.
+     Same pattern as --primary-hover, which exists for exactly this reason —
+     see the a11y spec header, "brand-tinted chips use text-primary-hover".
+     Light needs to go darker, dark needs to go lighter; chroma is unchanged
+     so the badge stays the brand purple. Measured: 5.20:1. */
+  --purple-hover: oklch(0.50 0.22 300);
+  --gold: #7A5E00;
+  /* Concept hues for the rail (lib/concept-accents.ts): one per function, at
+     one lightness per theme so none outweighs the rest; contrast pinned in
+     lib/__tests__/theme-contrast.test.ts. */
+  --indigo: oklch(0.50 0.17 285);
+  --rose: oklch(0.52 0.18 350);
+  --lime: oklch(0.50 0.12 130);
+  --orange: oklch(0.54 0.15 45);
+  --azure: oklch(0.50 0.10 225);
+
+  --font-sans: var(--font-inter, "Inter"), -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "Helvetica Neue", "Noto Sans", "Liberation Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-serif: "Georgia", serif;
+  --font-mono: var(--font-jetbrains, "JetBrains Mono"), ui-monospace, "SF Mono", Menlo, monospace;
+  /* Shape scale. Controls (rows, inputs, selects, buttons) are rounded-md
+     = 8px, small marks rounded-sm = 6px, cards rounded-card = 10px (Harbor 2),
+     dialogs rounded-xl = 14px, chips rounded-full. --radius drives sm/md/lg/xl below; cards have their own
+     token so a control never inherits a card's roundness. */
+  --radius: 0.625rem;
+  /* The rail and list rows (7 px): the sixth corner token, scaled with the
+     five in @theme below. A plain property here, not in @theme, so it exists
+     whether or not a utility uses it. */
+  --radius-row: calc(7px * var(--radius-k, 1));
+
+  /* ── Surface tokens (for nested sections & raised elements) ── */
+  --surface-subtle: #F8F9FA;
+  --surface-raised: #FFFFFF;
+
+  /* ── Shadows (functional, minimal — orchestration uses borders over shadows) ── */
+  --shadow-xs: 0 1px 2px 0 oklch(0 0 0 / 0.05);
+  --shadow-sm: 0 1px 3px 0 oklch(0 0 0 / 0.08), 0 1px 2px -1px oklch(0 0 0 / 0.06);
+  --shadow: 0 1px 3px 0 oklch(0 0 0 / 0.08), 0 1px 2px -1px oklch(0 0 0 / 0.06);
+  --shadow-md: 0 4px 8px -2px oklch(0 0 0 / 0.10), 0 2px 4px -2px oklch(0 0 0 / 0.06);
+  --shadow-lg: 0 10px 20px -4px oklch(0 0 0 / 0.12), 0 4px 8px -4px oklch(0 0 0 / 0.08);
+  --shadow-xl: 0 20px 32px -8px oklch(0 0 0 / 0.16);
+  --shadow-2xl: 0 32px 48px -12px oklch(0 0 0 / 0.20);
+  --shadow-2xs: 0 1px 1px 0 oklch(0 0 0 / 0.04);
+
+  --tracking-normal: 0em;
+  --spacing: 0.23rem;
+
+  /* ── Typography scale (single source of truth) ──
+     Change these values to globally resize all UI text.
+     Tailwind utilities: text-micro, text-label, text-body, text-default,
+     text-heading, text-title, text-display                              */
+  --typo-micro: max(11px, 0.6875rem); /* 11px – smallest allowed, also at Compact text size */
+  --typo-micro-lh: 1rem;
+  --typo-label: 0.75rem;            /* 12px – labels, captions, metadata */
+  --typo-label-lh: 1rem;
+  --typo-body: 0.875rem;            /* 14px – body text, table cells */
+  --typo-body-lh: 1.25rem;
+  --typo-default: 1rem;             /* 16px – default readable text */
+  --typo-default-lh: 1.5rem;
+  --typo-heading: 1.125rem;         /* 18px – section headings */
+  --typo-heading-lh: 1.75rem;
+  --typo-title: 1.4rem;             /* 21px at Compact, 22px at Standard – page titles (Harbor 2) */
+  --typo-title-lh: 2rem;
+  --typo-title-phone: 1.2115rem;    /* 18px at Small – page titles on a phone */
+  --typo-title-phone-lh: 1.6rem;
+  --typo-display: 1.875rem;         /* 30px – hero/stat numbers */
+  --typo-display-lh: 2.25rem;
+
+  /* ── Interaction tokens (single source of truth for row/card/chip states) ──
+     Light theme uses primary-tinted overlays.
+     Consumed via utility classes below (.row-selected, .row-hover, .chip-*).
+     Components should NEVER hardcode bg-blue-500/X — use lib/interaction.ts. */
+  /* Harbor 2: a selected row is the opaque accent tint, as in the design.
+     The old 7–9 % foreground overlay left tertiary and status text at
+     4.1–4.4:1 on the grey ground; every text token clears 4.5:1 on every
+     accent's tint (theme-contrast.test.ts). */
+  /* The current page in the sidebar: a raised surface (Harbor 2). */
+  --nav-selected: #FFFFFF;
+  --shadow-sel: 0 1px 2px rgb(12 17 27 / 0.08), 0 0 0 1px rgb(12 17 27 / 0.05);
+  --selection-bg: var(--brand-tint);
+  --selection-bg-hover: var(--brand-tint);
+  --selection-border: var(--brand);
+  --row-hover-bg: color-mix(in srgb, var(--foreground) 4%, transparent);
+  --chip-active-bg: color-mix(in srgb, var(--brand) 14%, transparent);
+  --chip-active-fg: var(--brand-ink);
+  --chip-idle-fg: oklch(0.45 0.02 270);
+
+  /* ── Harbor — the marketing site's design language, in app tokens ──
+   *  primary-strong is the filled-button blue: white text must clear 4.5:1
+   *  on it (light 4.90, dark 5.17), which --primary cannot do in
+   *  the dark theme, where it is tuned as a text colour on the ground.
+   *  --primary-hover doubles as Harbor's "primary-ink" (links, brand text on
+   *  tints) — it already carries that job in 120+ call sites. */
+  --primary-strong: var(--brand-strong);
+  --primary-strong-hover: var(--brand-strong-hover);
+  --primary-glow: var(--brand-glow);
+  --line-strong: #D2D6DC;
+  --shadow-color: rgb(15 23 51 / 0.35);
+  --page-glow: none;
+  /* Deep "panel" ground for heroes, terminals and graph canvases. Text on it
+   * is always --panel-foreground regardless of theme. */
+  --panel-bg: radial-gradient(120% 140% at 0% 0%, #1A2752 0%, #0F1733 55%, #0B1228 100%);
+  --panel-foreground: #E8EEF8;
+  --panel-muted: #A5B3CB;
+  --panel-node: #131E3A;
+  /* Status chips — tinted fill + text pairs, every pair ≥ 4.5:1. */
+  --chip-ok-bg: #E5F4EC;     --chip-ok-fg: #157A45;
+  --chip-warn-bg: #FCF1DC;   --chip-warn-fg: #8A5A00;
+  --chip-danger-bg: #FCEAE8; --chip-danger-fg: #C0261B;
+  --chip-neutral-bg: #E9EEF5; --chip-neutral-fg: #3F4A63;
+  --chip-info-bg: var(--brand-tint); --chip-info-fg: var(--brand-ink);
+  --chip-violet-bg: #F0EBFD; --chip-violet-fg: #6544D6;
+  /* Icon tile glyph colours: the tint is the chip's own accent (--ic). */
+  --tile-inset: inset 0 1px 0 rgb(255 255 255 / 0.35);
+  --tile-text-mix: 78%;
+  /* Chart chrome (grid, axis ticks, hover cursor) — ink on light, white on dark. */
+  --chart-grid: rgb(15 23 51 / 0.08);
+  --chart-axis: rgb(15 23 51 / 0.55);
+  --chart-cursor: rgb(15 23 51 / 0.05);
+  --ease-harbor: cubic-bezier(.2, .7, .2, 1);
+  --ease-spring: cubic-bezier(.34, 1.56, .64, 1);
+  /* ── Conversation thread (Chat v5). The reading column and the composer
+   *    share one centre and one max width; the reply flows on the page ground
+   *    and only the person's own message sits in a raised bubble. ── */
+  --thread-max-width: 48rem;          /* 768px — composer and reading column */
+  --thread-inset: 1.25rem;            /* text inset against the composer edge */
+  --thread-text: 0.9375rem;           /* 15px body in the thread */
+  --thread-leading: 1.4;              /* ≈21px lines */
+  --bubble-radius: 18px;
+  --bubble-user: color-mix(in oklab, var(--foreground) 6%, var(--background));
+  --bubble-user-foreground: var(--foreground);
+}
+
+.dark {
+  color-scheme: dark;
+  --mark: #3B82F6;
+  /* ── Dark surfaces (Harbor 2): the rail ground is the darkest step,
+   *    content one step up, cards and popovers two, muted fills three.
+   *    Values pinned in lib/__tests__/theme-contrast.test.ts. ── */
+  --background: #0F1013;
+  --foreground: #ECEEF2;
+  /* Scrollbar thumb. Well above --border (0.24) on purpose: a track hint has
+     to be legible against BOTH the background (0.10) and the card (0.155),
+     and a border-weight thumb disappeared on the card. */
+  --scrollbar-thumb: oklch(0.38 0.010 285);
+  --scrollbar-thumb-hover: oklch(0.52 0.012 285);
+  --card: #181A1F;
+  --card-foreground: #ECEEF2;
+  --popover: #181A1F;
+  --popover-foreground: #ECEEF2;
+
+  /* Brand — #1E7BFE (vivid blue from Crewship logo's blue-bg variant).
+   *  Hex used directly — OKLCH approximations of vivid blues can drift
+   *  visibly when round-tripped to sRGB on non-wide-gamut monitors.
+   *  primary-foreground is the page-background navy, not white: white on
+   *  #1E7BFE is 3.95:1 (fails WCAG AA 4.5:1 for normal text); the dark
+   *  navy reads at 5.22:1 while keeping the same brand blue surface. */
+  --primary: var(--brand);
+  --primary-foreground: var(--brand-foreground);
+  --primary-hover: var(--brand-ink);
+
+  --secondary: oklch(1.0000 0 0);
+  --secondary-foreground: oklch(0.10 0.008 285);
+  --muted: #1E2127;
+  --muted-foreground: #A4AAB6;
+  /* Tertiary text (see :root note). The design's #767D8B measured
+   * 3.3–4.2:1 on the lighter dark surfaces; this is ≥ 4.64:1 everywhere. */
+  --muted-foreground-soft: #9096A1;
+  --icon-faint: #6F7683;
+  --accent: #20232A;
+  --accent-foreground: #ECEEF2;
+
+  /* Destructive — same red as light mode for brand consistency. */
+  --destructive: #F2695C;
+  --destructive-foreground: oklch(1.0000 0 0);
+
+  --border: #282B33;
+  --input: #282B33;
+  /* Operable form boundaries need more contrast than decorative separators.
+   * Keep --input as the existing fill; brightening it also lifts backgrounds. */
+  --control-border: oklch(0.54 0.010 285);
+  --ring: var(--brand);
+
+  /* Chart palette — dark-ground tuning. Was byte-identical to the :root
+   *  block above (same 5 values reused on a near-black ground as on
+   *  near-white), which meant the light theme was rendering colours
+   *  tuned for dark and vice versa. Also failed a colour-vision check
+   *  under the old values: chart-4 (purple, h300) vs chart-1 (blue) sat
+   *  at ΔE 0.8 under simulated protanopia — functionally the same colour
+   *  — and chart-2 (green, h152) vs chart-5 (cyan, h200) was 13.5 under
+   *  normal vision, below the ΔE 15 "reliably distinct" floor.
+   *
+   *  Fix: 5 hues spread ≥ 40° apart (259 blue / 340 rose / 200 teal /
+   *  55 orange / 105 olive), each slot's L/C tuned per ground rather
+   *  than shared, chosen by search over OKLab distance both in normal
+   *  vision and after simulating protanopia/deuteranopia (Machado 2009
+   *  matrices) so no pair collapses under either. Slot 1 stays exactly
+   *  #1E7BFE, the marketing-site brand blue — see the --primary comment
+   *  above. The :root block carries the light-ground variant: same
+   *  hues, different L/C, so a series keeps its identity when the user
+   *  switches theme.
+   *
+   *  SLOT ORDER IS LOAD-BEARING. Series colours are assigned from slot 1
+   *  downward (chart-1 to the first series, chart-2 to the second, …).
+   *  Do not cycle, reorder, or renumber these — a consumer that drops a
+   *  filtered-out series must NOT cause the remaining series to shift to
+   *  a different slot, or their colours would change identity mid-view.
+   *
+   *  Checked (OKLab ΔE x100 — see :root's chart-palette comment for the
+   *  method): worst pair here is 2-4 (rose vs orange) at ΔE 16.5 under
+   *  deuteranopia simulation; every other pair clears 17+, most 25-40+.
+   *  All five in-gamut. Contrast vs --background/--card: 1=5.22/4.95,
+   *  2=4.87/4.63, 3=13.22/12.55, 4=5.62/5.33, 5=11.95/11.35. */
+  --chart-1: #1E7BFE;
+  --chart-2: oklch(0.60 0.13 340);
+  --chart-3: oklch(0.84 0.13 200);
+  --chart-4: oklch(0.63 0.145 55);
+  --chart-5: oklch(0.82 0.13 105);
+  /* Chart series: see the :root block. */
+  --series-1: #1E7BFE;
+  --series-2: oklch(0.60 0.13 340);
+  --series-3: oklch(0.84 0.13 200);
+  --series-4: oklch(0.63 0.145 55);
+  --series-5: oklch(0.82 0.13 105);
+  --series-6: oklch(0.72 0.16 300);
+  --series-7: oklch(0.75 0.15 150);
+  --series-8: oklch(0.72 0.17 12);
+
+  --sidebar: #0A0B0D;
+  --sidebar-foreground: #ECEEF2;
+  /* sidebar-primary pair must have contrast — previously both white. */
+  --sidebar-primary: var(--brand);
+  --sidebar-primary-foreground: var(--brand-foreground);
+  --sidebar-accent: #20232A;
+  --sidebar-accent-foreground: var(--brand-ink);
+  --sidebar-border: #282B33;
+  --sidebar-ring: var(--brand);
+
+  /* ── Semantic palette (identical to light — brand-consistent across modes) ── */
+  --success: #4CC38A;
+  --sheet: #4FCB86;
+  --sheet-soft: #0F2A1C;
+  --save-bar-bg: #001F0F;
+  --save-bar-border: #0B4A27;
+  --save-bar-fg: #59F3A6;
+  --save-bar-action: #59F3A6;
+  --save-bar-action-fg: #00170B;
+  --info: #5DA1FF;
+  --notice: oklch(0.72 0.14 200);
+  --warn: #E5A83B;
+  /* Docs palette, dark theme: same names and the same contrast floor. */
+  --doc-text-gray: #A9AFBA;
+  --doc-text-red: #FF8E8A;
+  --doc-text-orange: #FFA466;
+  --doc-text-yellow: #F2C94C;
+  --doc-text-green: #62D49D;
+  --doc-text-blue: #80B5FF;
+  --doc-text-purple: #C6A4FF;
+  --doc-text-pink: #FF8FCC;
+  --doc-mark-gray: #30343C;
+  --doc-mark-red: #4D2226;
+  --doc-mark-orange: #4D2E17;
+  --doc-mark-yellow: #463A10;
+  --doc-mark-green: #173F2C;
+  --doc-mark-blue: #1B3359;
+  --doc-mark-purple: #382750;
+  --doc-mark-pink: #4A213C;
+  --purple: oklch(0.66 0.22 300);
+  /* See the light-theme note. Measured on bg-purple/20 over the dark card:
+     5.11:1, up from 4.48:1. Chroma unchanged at 0.22. */
+  --purple-hover: oklch(0.70 0.22 300);
+  --gold: oklch(0.84 0.15 85);
+  --indigo: oklch(0.74 0.13 285);
+  --rose: oklch(0.75 0.14 350);
+  --lime: oklch(0.84 0.16 125);
+  --orange: oklch(0.77 0.14 50);
+  --azure: oklch(0.79 0.11 220);
+
+  --font-sans: var(--font-inter, "Inter"), -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "Helvetica Neue", "Noto Sans", "Liberation Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-serif: "Georgia", serif;
+  --font-mono: var(--font-jetbrains, "JetBrains Mono"), ui-monospace, "SF Mono", Menlo, monospace;
+  /* Shape scale. Controls (rows, inputs, selects, buttons) are rounded-md
+     = 8px, small marks rounded-sm = 6px, cards rounded-card = 10px (Harbor 2),
+     dialogs rounded-xl = 14px, chips rounded-full. --radius drives sm/md/lg/xl below; cards have their own
+     token so a control never inherits a card's roundness. */
+  --radius: 0.625rem;
+
+  /* ── Surface tokens (dark theme: nested section + raised popover/drawer)
+   *    Hue 285 now matches background family. ── */
+  --surface-subtle: #0F1013;
+  --surface-raised: #1E2127;
+
+  /* ── Shadows (dark theme — same functional values, lower visibility) ── */
+  --shadow-xs: 0 1px 2px 0 oklch(0 0 0 / 0.20);
+  --shadow-sm: 0 1px 3px 0 oklch(0 0 0 / 0.28), 0 1px 2px -1px oklch(0 0 0 / 0.24);
+  --shadow: 0 1px 3px 0 oklch(0 0 0 / 0.28), 0 1px 2px -1px oklch(0 0 0 / 0.24);
+  --shadow-md: 0 4px 8px -2px oklch(0 0 0 / 0.34), 0 2px 4px -2px oklch(0 0 0 / 0.24);
+  --shadow-lg: 0 10px 20px -4px oklch(0 0 0 / 0.40), 0 4px 8px -4px oklch(0 0 0 / 0.30);
+  --shadow-xl: 0 20px 32px -8px oklch(0 0 0 / 0.48);
+  --shadow-2xl: 0 32px 48px -12px oklch(0 0 0 / 0.56);
+  --shadow-2xs: 0 1px 1px 0 oklch(0 0 0 / 0.18);
+
+  /* ── Interaction tokens (dark theme overrides) ── */
+  /* Harbor 2: a selected row is the opaque accent tint, as in the design.
+     The old 7–9 % foreground overlay left tertiary and status text at
+     4.1–4.4:1 on the grey ground; every text token clears 4.5:1 on every
+     accent's tint (theme-contrast.test.ts). */
+  --nav-selected: #20232A;
+  --shadow-sel: 0 0 0 1px rgb(255 255 255 / 0.06);
+  --selection-bg: var(--brand-tint);
+  --selection-bg-hover: var(--brand-tint);
+  --selection-border: var(--brand);
+  --row-hover-bg: color-mix(in srgb, var(--foreground) 4%, transparent);
+  --chip-active-bg: color-mix(in srgb, var(--brand) 14%, transparent);
+  --chip-active-fg: var(--brand-ink);
+  --chip-idle-fg: oklch(0.65 0.02 276);
+
+  /* ── Harbor dark ("Ink") — see the :root Harbor block for the roles ── */
+  --primary-strong: var(--brand-strong);
+  --primary-strong-hover: var(--brand-strong-hover);
+  --primary-glow: var(--brand-glow);
+  --line-strong: #373B45;
+  --shadow-color: rgb(0 0 0 / 0.7);
+  --page-glow: radial-gradient(60% 40% at 80% 0%, rgb(59 130 246 / 0.07), transparent 70%);
+  --panel-bg: radial-gradient(120% 140% at 0% 0%, #1B1F2C 0%, #12141B 55%, #0C0D12 100%);
+  --panel-foreground: #E8EEF8;
+  --panel-muted: #A5B3CB;
+  --panel-node: #121318;
+  --chip-ok-bg: #10261C;     --chip-ok-fg: #4CC38A;
+  --chip-warn-bg: #2B2010;   --chip-warn-fg: #E5A83B;
+  --chip-danger-bg: #2E1513; --chip-danger-fg: #F2695C;
+  --chip-neutral-bg: #1C1E25; --chip-neutral-fg: #B2B5C2;
+  --chip-info-bg: var(--brand-tint); --chip-info-fg: var(--brand-ink);
+  --chip-violet-bg: #1E1835; --chip-violet-fg: #A28BFA;
+  --tile-inset: none;
+  --tile-text-mix: 55%;
+  --chart-grid: rgb(255 255 255 / 0.06);
+  --chart-axis: rgb(255 255 255 / 0.45);
+  --chart-cursor: rgb(255 255 255 / 0.05);
+  --ease-harbor: cubic-bezier(.2, .7, .2, 1);
+  --ease-spring: cubic-bezier(.34, 1.56, .64, 1);
+  /* Chat v5 thread: the person's bubble is a step above the ground. */
+  --bubble-user: color-mix(in oklab, var(--foreground) 9%, var(--background));
+  --bubble-user-foreground: var(--foreground);
+}
+
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-mark: var(--mark);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted-foreground-soft: var(--muted-foreground-soft);
+  --color-icon-faint: var(--icon-faint);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-control-border: var(--control-border);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-series-1: var(--series-1);
+  --color-series-2: var(--series-2);
+  --color-series-3: var(--series-3);
+  --color-series-4: var(--series-4);
+  --color-series-5: var(--series-5);
+  --color-series-6: var(--series-6);
+  --color-series-7: var(--series-7);
+  --color-series-8: var(--series-8);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+
+  /* Surface tokens — bg-surface-subtle / bg-surface-raised */
+  --color-surface-subtle: var(--surface-subtle);
+  --color-surface-raised: var(--surface-raised);
+
+  /* Chat v5 thread — bg-bubble-user, text-bubble-user-foreground */
+  --color-bubble-user: var(--bubble-user);
+  --color-bubble-user-foreground: var(--bubble-user-foreground);
+
+  /* Brand hover variant — text-primary-hover, bg-primary-hover */
+  --color-primary-hover: var(--primary-hover);
+
+  /* Harbor — bg-primary-strong, border-line-strong, bg-chip-ok-bg … */
+  --color-primary-strong: var(--primary-strong);
+  --color-primary-strong-hover: var(--primary-strong-hover);
+  --color-line-strong: var(--line-strong);
+  --color-panel-foreground: var(--panel-foreground);
+  --color-panel-muted: var(--panel-muted);
+  --color-chip-ok-bg: var(--chip-ok-bg);
+  --color-chip-ok-fg: var(--chip-ok-fg);
+  --color-chip-warn-bg: var(--chip-warn-bg);
+  --color-chip-warn-fg: var(--chip-warn-fg);
+  --color-chip-danger-bg: var(--chip-danger-bg);
+  --color-chip-danger-fg: var(--chip-danger-fg);
+  --color-chip-neutral-bg: var(--chip-neutral-bg);
+  --color-chip-neutral-fg: var(--chip-neutral-fg);
+  --color-chip-info-bg: var(--chip-info-bg);
+  --color-chip-info-fg: var(--chip-info-fg);
+  --color-chip-violet-bg: var(--chip-violet-bg);
+  --color-chip-violet-fg: var(--chip-violet-fg);
+
+  /* Semantic palette mapped 1:1 with marketing site — utilities:
+   *   bg-success / text-success / border-success (same for warn/info/
+   *   notice/error/purple/gold). Use these for status chips, timeline
+   *   stripes, journal entries, and any brand-consistent storytelling. */
+  --color-success: var(--success);
+  --color-sheet: var(--sheet);
+  --color-sheet-soft: var(--sheet-soft);
+  --color-info: var(--info);
+  --color-notice: var(--notice);
+  --color-warn: var(--warn);
+  --color-purple: var(--purple);
+  --color-purple-hover: var(--purple-hover);
+  --color-gold: var(--gold);
+  --color-indigo: var(--indigo);
+  --color-rose: var(--rose);
+  --color-lime: var(--lime);
+  --color-orange: var(--orange);
+  --color-azure: var(--azure);
+
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+  --font-serif: var(--font-serif);
+
+  /* The six corner tokens all scale by --radius-k (1 unless a style or the
+     Corners knob sets it, app/styles/styles.css), so the knob moves them
+     together and keeps their proportions. */
+  --radius-sm: calc((var(--radius) - 4px) * var(--radius-k, 1));
+  --radius-md: calc((var(--radius) - 2px) * var(--radius-k, 1));
+  --radius-lg: calc(var(--radius) * var(--radius-k, 1));
+  --radius-xl: calc((var(--radius) + 4px) * var(--radius-k, 1));
+  /* rounded-card: every card, panel and dialog surface. In px: a radius is
+     drawn, not read, so it stays 10 px at every text size. */
+  --radius-card: calc(10px * var(--radius-k, 1));
+
+  --shadow-2xs: var(--shadow-2xs);
+  --shadow-xs: var(--shadow-xs);
+  --shadow-sm: var(--shadow-sm);
+  --shadow: var(--shadow);
+  --shadow-md: var(--shadow-md);
+  --shadow-lg: var(--shadow-lg);
+  --shadow-xl: var(--shadow-xl);
+  --shadow-2xl: var(--shadow-2xl);
+
+  --tracking-tighter: calc(var(--tracking-normal) - 0.05em);
+  --tracking-tight: calc(var(--tracking-normal) - 0.025em);
+  --tracking-normal: var(--tracking-normal);
+  --tracking-wide: calc(var(--tracking-normal) + 0.025em);
+  --tracking-wider: calc(var(--tracking-normal) + 0.05em);
+  --tracking-widest: calc(var(--tracking-normal) + 0.1em);
+
+  /* ── Container sizes above the stock @7xl ──
+     Detail screens size themselves from their PANE, not the window: the
+     sidebar collapses, the list pane takes a slice, and a drawer can open.
+     At a 1920px window this canvas actually gets 1487px, so a viewport
+     breakpoint of 1920 would have dealt six columns into room for four.
+     `@container` + these sizes ask the only question that matters — how wide
+     is the thing the cards are actually sitting in.
+
+     Register the sizes as NAMES. Tailwind v4 emits arbitrary variants ahead
+     of the named scale, so `min-[1920px]:grid-cols-6` lost to `xl:grid-cols-4`
+     at equal specificity and silently did nothing — no error, just the old
+     layout. Named sizes sort by value with the rest of the scale. */
+  --container-8xl: 90rem;    /* 1440px */
+  --container-9xl: 100rem;   /* 1600px */
+  --container-10xl: 108rem;  /* 1728px */
+
+  /* ── Typography scale → Tailwind text-* utilities ── */
+  --text-micro: var(--typo-micro);
+  --text-micro--line-height: var(--typo-micro-lh);
+  --text-label: var(--typo-label);
+  --text-label--line-height: var(--typo-label-lh);
+  /* Every form control (Input, Textarea, SelectTrigger, native selects):
+     the size of the row label beside it, so a field never reads bigger or
+     smaller than its label. Touch devices still get 16px (the coarse-pointer
+     floor above), which is what keeps iOS from zooming. 13 px at Compact
+     (v67 form fields, row and card titles), the body size: 0.875rem of the
+     14.857 px Compact root, 14 px at Standard. */
+  --text-control: var(--typo-body);
+  --text-control--line-height: 1.25rem;
+  --text-body: var(--typo-body);
+  --text-body--line-height: var(--typo-body-lh);
+  --text-default: var(--typo-default);
+  --text-default--line-height: var(--typo-default-lh);
+  --text-heading: var(--typo-heading);
+  --text-heading--line-height: var(--typo-heading-lh);
+  --text-title: var(--typo-title);
+  --text-title--line-height: var(--typo-title-lh);
+  --text-title-phone: var(--typo-title-phone);
+  --text-title-phone--line-height: var(--typo-title-phone-lh);
+  --text-display: var(--typo-display);
+  --text-display--line-height: var(--typo-display-lh);
+}
+
+body {
+  letter-spacing: var(--tracking-normal);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+    background-image: var(--page-glow);
+    background-attachment: fixed;
+  }
+  /* v67: -0.005em. The old -0.02em pulled word spaces shut ("Auditlog"). */
+  h1, h2, h3 {
+    letter-spacing: -0.005em;
+    text-wrap: balance;
+  }
+
+  /* ── Scrollbars ──────────────────────────────────────────────────
+     Left on the browser default, an overflow region in this theme
+     announced itself with a near-black thumb on a near-black track, and
+     on macOS with nothing at all until you were already scrolling — by
+     which point you knew. Half the surfaces here are lists inside a
+     fixed-height panel, so "is there more below this" is a question the
+     UI has to answer standing still, not on hover.
+
+     Firefox and the WebKit pseudo-elements are both set because
+     `scrollbar-width`/`scrollbar-color` are the only knobs Firefox has,
+     and Chromium honours the pseudo-elements with finer control.
+     `-webkit-scrollbar` styling also opts Chromium/WebKit out of
+     overlay auto-hide, which is the "it vanished before I could
+     screenshot it" half of the complaint. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb);
+    border-radius: 999px;
+    /* Transparent border, clipped to the padding box: the thumb reads as
+       a 6px pill inside a 10px gutter without a second element. */
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--scrollbar-thumb-hover);
+  }
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+
+  /* `.scrollbar-none` still wins — it is a utility, and utilities layer
+     after base. */
+}
+
+@layer utilities {
+  /* ── Type roles ──────────────────────────────────────────────────
+     Named by the JOB the text does, not by its size. Every detail
+     surface picks a role; nobody picks a pixel value. Changing the
+     product's density is then this block, not 395 files.
+
+     The values are lifted verbatim from the routine detail screen —
+     the one surface that was designed as a whole rather than grown —
+     so adopting a role is a visual no-op there and a correction
+     everywhere else.
+
+       .type-title    24px  page heading
+       .type-row      14px  list rows, field values, prose
+       .type-section  13px  sentence-case card + section headers, labels
+       .type-meta     12px  timestamps, ids, stat captions, badges
+
+     Weight, tracking and casing ride along, because "12px" was never
+     the rule — "12px semibold uppercase wide-tracked muted" was, and
+     leaving three of those four to memory is how the surfaces drifted.
+
+     Bumped twice on 2026-07-29, 22/13/11/10 → 24/14/12/11 → 26/15/13/12.
+     The roles were lifted verbatim from the routine screen, which had been
+     designed tight; at that size a whole page of them read as fine print
+     rather than as dense, and the first step was still short. 15px rows with
+     12px metadata is comfortable reading, not a compromise — the density this
+     product wants comes from how much fits in a card, not from how small the
+     letters are.
+
+     This is the whole reason the roles exist: four values here, and every
+     detail surface in the product moves together. */
+  .type-title {
+    font-size: 1.5rem;
+    line-height: 2rem;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    text-wrap: balance;
+  }
+  .type-row {
+    font-size: 0.875rem;
+    line-height: 1.3rem;
+  }
+  /* Harbor 2 section / card / panel-group header: sentence-case sans, semibold
+     (v67 card-h). The mono-caps eyebrow is retired. Colour stays with the caller. */
+  .type-section {
+    font-size: 0.8125rem;
+    line-height: 1.2rem;
+    font-weight: 600;
+    letter-spacing: -0.005em;
+  }
+  /* A dialog's title (v67 .dlg-ht b): 15 px bold. */
+  .type-dialog-title {
+    font-size: 15px;
+    line-height: 1.3;
+    font-weight: 700;
+    letter-spacing: -0.005em;
+  }
+  /* Group header in a list panel (v67 `.pg`): 11.5 px, semibold, soft grey. */
+  .type-group-head {
+    font-size: max(11.5px, 0.72rem);
+    line-height: 1rem;
+    font-weight: 600;
+    letter-spacing: -0.005em;
+  }
+  .type-meta {
+    font-size: 0.75rem;
+    line-height: 1.1rem;
+  }
+  /* ── The navigation register ──
+     A second, quieter pair of sizes for the rails — the crews explorer, and
+     any nav list that follows it. Not an exception to the roles above: a
+     NAMED role, for a genuinely different reading task.
+
+     A detail card is read; a rail is scanned. In a card the text is the
+     content, so it carries the content sizes. In a rail the text is a label
+     on a target you are aiming at — you already know which agent you want,
+     and the portrait finds it faster than the name does. Sized down so the
+     row belongs to the face rather than competing with it.
+
+       .type-nav      13px  crew and agent names in a rail (at Compact)
+       .type-nav-sub  11px  the role line, counts, status words
+
+     Written here rather than typed into crews-explorer.tsx on purpose. The
+     moment a surface spells out text-[0.8125rem] for itself, it has left the
+     system, and the next surface copies the number instead of the reason —
+     which is how 12 different ways to write "small text" happened. */
+  .type-nav {
+    /* 13 px at Compact (v67 nav item and user row), 14 px at Standard. */
+    font-size: 0.875rem;
+    line-height: 1.15rem;
+  }
+  .type-nav-sub {
+    font-size: 0.6875rem;
+    line-height: 1rem;
+  }
+
+  /* Hairline: 211 uses of border-white/10 and 53 of border-white/8 existed
+     because the divider inside a card had no name — only the card's own
+     border did. Now it has one. */
+  .border-hairline { border-color: color-mix(in oklch, var(--border) 40%, transparent); }
+
+  /* The detail pane.
+     There is no width cap here, and that is the point. The dashboard — the
+     screen in this app that handles a wide monitor best — has never had one:
+     it fills the pane and lets each band of tiles decide its own column count
+     (grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 for the KPI row, lg:grid-cols-3
+     for the chart bands). Measured at a 2560 window it uses 2451px.
+
+     I had capped this at 1180 and then stepped the cap 1440/1780/2160, which
+     was just a slower way of leaving a gutter. A cap is the wrong tool: it
+     bounds the CONTAINER when the thing that actually needs bounding is a
+     column of text or a form row. So the pane fills, and the grids inside are
+     width-driven — a card can't get silly because the track has a max, not
+     because the page does. */
+  .detail-width {
+    width: 100%;
+    margin-inline: auto;
+  }
+
+  .scrollbar-none {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+    &::-webkit-scrollbar {
+      display: none;
+    }
+  }
+
+  /* ── Interaction states (single source of truth) ──
+     Composed by lib/interaction.ts constants.
+     Use these via the ListRow / FilterChip primitives, not directly. */
+
+  /* Selected row: one quiet signal — a neutral fill and full-strength
+     text. No outline, no edge bar, no accent: the accent is kept for
+     actions, so a selected row never competes with a button. */
+  .row-interactive {
+    position: relative;
+    display: flex;
+    cursor: pointer;
+    transition: background-color 150ms ease;
+  }
+
+  .row-interactive:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 2px var(--ring);
+  }
+
+  .row-hover:hover {
+    background-color: var(--row-hover-bg);
+  }
+
+  .row-selected {
+    background-color: var(--selection-bg);
+    color: var(--foreground);
+  }
+
+  .row-selected.row-hover:hover {
+    background-color: var(--selection-bg-hover);
+  }
+
+  .chip-idle {
+    color: var(--chip-idle-fg);
+    background-color: transparent;
+    transition: color 120ms ease, background-color 120ms ease;
+  }
+
+  .chip-idle:hover {
+    color: var(--foreground);
+  }
+
+  .chip-active {
+    color: var(--chip-active-fg);
+    background-color: var(--chip-active-bg);
+  }
+
+  /* Card variants — for grid cards (skills, crews, integrations) that
+     need a full border instead of a left-edge accent. Same color
+     scheme as rows, different border treatment. */
+  .card-interactive {
+    cursor: pointer;
+    border: 1px solid var(--border);
+    background-color: var(--card);
+    border-radius: 1rem;
+    transition: background-color 150ms ease, border-color 200ms var(--ease-harbor), transform 220ms var(--ease-harbor), box-shadow 220ms var(--ease-harbor);
+  }
+
+  .card-interactive:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--ring);
+  }
+
+  /* Harbor hover: borders carry structure, a shadow appears only while the
+     card is lifted. */
+  .card-hover:hover {
+    border-color: var(--line-strong);
+    transform: translateY(-2px);
+    box-shadow: 0 24px 48px -30px var(--shadow-color);
+  }
+
+  .card-selected {
+    background-color: var(--selection-bg);
+    border-color: color-mix(in oklch, var(--selection-border) 60%, transparent);
+  }
+
+  .card-selected.card-hover:hover {
+    background-color: var(--selection-bg-hover);
+  }
+
+  /* ── Harbor recipes ──────────────────────────────────────────────
+     The marketing site's shapes, as utilities the components compose. */
+
+  /* Eyebrow: section labels, table heads, card kickers. Sentence-case sans
+     (v67); the name stays so call sites do not churn. */
+  .eyebrow {
+    font-size: 0.75rem;
+    line-height: 1rem;
+    font-weight: 600;
+    letter-spacing: 0;
+    color: var(--primary-hover);
+  }
+
+  /* Deep panel ground (heroes, terminals, graph canvases). Text on it is
+     --panel-foreground in every theme. */
+  .panel-surface {
+    background: var(--panel-bg);
+    color: var(--panel-foreground);
+    border: 1px solid rgb(255 255 255 / 0.06);
+  }
+
+  /* Hero surface: the deep panel in dark, a light card washed with the accent
+     in light. .panel-surface stays deep in BOTH themes, which is right for a
+     terminal and wrong for a page header — the Admin overview's identity card
+     sat as a navy slab on the light theme, with light-theme muted text on it.
+     Text here uses the normal theme tokens. */
+  .hero-surface {
+    background:
+      radial-gradient(120% 140% at 0% 0%, color-mix(in oklab, var(--brand) 9%, var(--card)) 0%, var(--card) 62%);
+    border: 1px solid var(--border);
+  }
+  .dark .hero-surface {
+    background: var(--panel-bg);
+    border-color: rgb(255 255 255 / 0.06);
+  }
+
+  /* Card lift for anything clickable that is not a .card-interactive. */
+  .lift {
+    transition: transform 220ms var(--ease-harbor), border-color 200ms var(--ease-harbor), box-shadow 220ms var(--ease-harbor);
+  }
+  .lift:hover {
+    transform: translateY(-2px);
+    border-color: var(--line-strong);
+    box-shadow: 0 24px 48px -30px var(--shadow-color);
+  }
+
+  /* Icon tile: a glyph in a tinted square (a soft radial wash, no pattern). The tint is --ic (set by
+     ConceptIcon from the concept's accent); the glyph takes a lighter or
+     darker mix of it per theme. */
+  .icon-tile {
+    --ic: var(--primary);
+    position: relative;
+    overflow: hidden;
+    color: color-mix(in oklch, var(--ic) var(--tile-text-mix), var(--foreground));
+    background: radial-gradient(circle at 30% 20%, color-mix(in srgb, var(--ic) 20%, transparent), color-mix(in srgb, var(--ic) 7%, transparent) 70%);
+    border: 1px solid color-mix(in srgb, var(--ic) 32%, transparent);
+    box-shadow: var(--tile-inset);
+    transition: transform 300ms var(--ease-spring), border-color 300ms var(--ease-harbor);
+  }
+  :hover > .icon-tile,
+  .group:hover .icon-tile {
+    transform: scale(1.08) rotate(-4deg);
+    border-color: color-mix(in srgb, var(--ic) 55%, transparent);
+  }
+
+  /* The app rail (components/layout/rail.tsx). One grid in both states: a
+     2rem tile column at a fixed inset — half the difference between the
+     rail and the tile — and a label that only fades. The panel widening is
+     the whole animation. */
+  /* Harbor 2 sidebar (#3350; round 63, #3784). One axis in both states: an
+     8 px inset, rows 40 × 36 in the 56 px rail and full width open, each with
+     a 28 px lead slot 6 px in, so every icon, the workspace mark, the sail and
+     the avatar are centred on x = 28 whether the rail is open or not. Sizes
+     are px: the rail must not grow with the user's text size. */
+  .rail-inset {
+    /* The sidebar's own p-2 is the 8 px inset (v67 rail padding 8, icon at
+       x = 18); a second 8 px here pushed everything 7 px right. */
+    padding-inline: 0 !important;
+  }
+  /* That inset in px: p-2 follows --spacing (0.23rem), which drew it 6.8 px
+     in the built app and put the axis at x = 26.8 instead of 28. */
+  [data-variant="inset"] > [data-slot="sidebar-container"] { padding: 8px !important; }
+  .rail-row {
+    height: 36px !important;
+    padding: 0 6px !important;
+    gap: 8px !important;
+    border-radius: var(--radius-row) !important;
+    justify-content: flex-start !important;
+    overflow: visible !important;
+    color: var(--muted-foreground);
+    background: transparent;
+  }
+  [data-collapsible="icon"] .rail-row {
+    width: 40px !important;
+    height: 36px !important;
+    padding: 0 6px !important;
+  }
+  /* The workspace and the user rows carry a second line when open. */
+  .rail-row[data-size="lg"] { height: 40px !important; }
+  .rail-row:hover {
+    background: var(--row-hover-bg) !important;
+    color: var(--foreground) !important;
+  }
+  .rail-row[data-active="true"] {
+    background: var(--nav-selected) !important;
+    color: var(--foreground) !important;
+    font-weight: 550;
+    box-shadow: var(--shadow-sel);
+  }
+  .rail-tile {
+    position: relative;
+    display: inline-grid;
+    place-items: center;
+    flex-shrink: 0;
+    width: 28px;
+    height: 28px;
+    color: var(--muted-foreground-soft);
+  }
+  .rail-tile > svg { width: 18px; height: 18px; }
+  .rail-row:hover .rail-tile,
+  .rail-row[data-active="true"] .rail-tile { color: var(--foreground); }
+  /* The workspace mark, the sail and the avatar are the rail's three
+     identities: all 28 px. Workspace and sail are rounded squares, a person
+     is a circle. The workspace wears the style's colour; the sail does not. */
+  .rail-tile.rail-ws { border-radius: 8px; }
+  .rail-tile.rail-ws > img { width: 100%; height: 100%; border-radius: inherit; }
+  /* The Crewship sail in the top bar (owner, 19 Nov; #5552; it was at the
+     foot of the rail from 19 Oct): the brand's own blue tile, lit, the same
+     in every style, theme and accent, and the only coloured mark in the
+     strip. A newer release puts a dot on its corner. */
+  .bar-brand {
+    display: inline-grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 7px;
+    background: linear-gradient(180deg, #1B75FE, #2B90FF);
+    color: #fff;
+    box-shadow: 0 0 0 1px rgb(43 144 255 / 0.45), 0 0 12px 1px rgb(27 117 254 / 0.5);
+  }
+  .bar-brand > svg { width: 13px; height: auto; }
+  .bar-brand-dot {
+    position: absolute;
+    top: -1px;
+    right: -1px;
+    width: 9px;
+    height: 9px;
+    border-radius: 999px;
+    background: var(--primary);
+    box-shadow: 0 0 0 2px var(--background);
+  }
+  /* A count: an accent pill at the end of the open row; in the rail, the same
+     pill on the icon's corner. */
+  .rail-count {
+    margin-left: auto;
+    min-width: 18px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--primary-strong);
+    color: #fff;
+    font: 650 10.5px/16px var(--font-sans);
+    text-align: center;
+  }
+  .rail-badge {
+    display: none;
+    position: absolute;
+    top: -2px;
+    right: -5px;
+    min-width: 16px;
+    padding: 0 4px;
+    border-radius: 999px;
+    border: 2px solid var(--sidebar);
+    background: var(--primary-strong);
+    color: #fff;
+    font: 650 10px/12px var(--font-sans);
+    text-align: center;
+  }
+  [data-collapsible="icon"] .rail-badge { display: block; }
+  .rail-label {
+    opacity: 1;
+    transition: opacity 160ms ease 90ms;
+  }
+  /* Faded AND zero-width in the rail, so nothing in a row (a count, the ⌘B
+     hint) can make the rail scroll sideways under keyboard focus. */
+  [data-collapsible="icon"] .rail-label {
+    opacity: 0;
+    pointer-events: none;
+    max-width: 0;
+    margin-inline: 0;
+    padding-inline: 0;
+    overflow: hidden;
+    transition-delay: 0ms;
+  }
+  .rail-group-head {
+    display: flex;
+    align-items: center;
+    height: 28px;
+    padding: 10px 10px 2px;
+    white-space: nowrap;
+  }
+  .rail-group-name {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted-foreground-soft);
+  }
+  /* In the rail a group is a short hairline on the icon axis. */
+  .rail-group-rule { display: none; }
+  [data-collapsible="icon"] .rail-group-rule { display: flex; justify-content: center; width: 40px; }
+  [data-collapsible="icon"] .rail-group-rule > i { display: block; width: 20px; height: 1px; background: var(--border); }
+  /* Open, a group's head folds the group (remembered); the rail ignores it. */
+  .rail-group-toggle {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    width: 100%;
+    border-radius: 6px;
+    text-align: left;
+  }
+  .rail-group-toggle > svg { width: 12px; height: 12px; color: var(--muted-foreground-soft); transition: transform 160ms ease; }
+  .rail-group-toggle[aria-expanded="false"] > svg { transform: rotate(-90deg); }
+  .rail-group-toggle:hover .rail-group-name { color: var(--muted-foreground); }
+  [data-collapsible="icon"] .rail-group-toggle { pointer-events: none; }
+  [data-collapsible="icon"] .rail-group-head { padding: 10px 0 4px; }
+  /* Search under the workspace switcher: opens the ⌘K palette. Open, a
+     filled field with no border; in the rail, an icon like any other row. */
+  .rail-search {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    height: 32px;
+    padding: 0 6px;
+    border-radius: var(--radius-row);
+    background: var(--row-hover-bg);
+    color: var(--muted-foreground-soft);
+    font-size: 12.5px;
+  }
+  .rail-search:hover { color: var(--muted-foreground); background: var(--nav-selected); }
+  .rail-search > .rail-tile { width: 28px; height: 20px; }
+  .rail-search > .rail-tile > svg { width: 16px; height: 16px; }
+  [data-collapsible="icon"] .rail-search { width: 40px; height: 36px; background: transparent; }
+  [data-collapsible="icon"] .rail-search > .rail-tile { height: 28px; }
+  [data-collapsible="icon"] .rail-search > .rail-tile > svg { width: 18px; height: 18px; }
+  [data-collapsible="icon"] .rail-search:hover { background: var(--row-hover-bg); }
+  /* The app band between the fixed top (workspace, search) and the fixed foot
+     (sail, settings, you) scrolls; a fade marks more above or below. */
+  .rail-band { scrollbar-width: none; }
+  .rail-band::-webkit-scrollbar { display: none; }
+  .rail-band[data-more-above] { mask-image: linear-gradient(transparent, #000 20px); }
+  .rail-band[data-more-below] { mask-image: linear-gradient(#000 calc(100% - 20px), transparent); }
+  .rail-band[data-more-above][data-more-below] { mask-image: linear-gradient(transparent, #000 20px, #000 calc(100% - 20px), transparent); }
+  /* The signed-in person, last row of the footer. */
+  .rail-user {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 6px;
+    border-radius: 9px;
+    color: var(--muted-foreground);
+    text-align: left;
+  }
+  .rail-user:hover, .rail-user[data-state="open"] { background: var(--row-hover-bg); }
+  /* SecondaryPanel (Harbor 2 M3): the second column. */
+  .secondary-panel {
+    display: flex;
+    flex-direction: column;
+    flex: none;
+    width: 272px;
+    min-height: 0;
+    border-right: 1px solid var(--border);
+    background: var(--background);
+  }
+  .secondary-panel[data-collapsed="true"] { width: 44px; }
+  /* Tablet (768–1279, COM-05): the panel floats over the content, under the
+     48 px top bar and beside the 56 px rail, from the top-bar panel button. */
+  .secondary-panel-float {
+    position: fixed; top: 48px; bottom: 0; left: 56px; z-index: 40;
+    background: var(--card); box-shadow: var(--shadow-xl);
+  }
+  .secondary-panel-scrim {
+    position: fixed; top: 48px; right: 0; bottom: 0; left: 56px; z-index: 39;
+    background: color-mix(in srgb, var(--foreground) 6%, transparent);
+  }
+  /* v67 phone detail (core.js:331): one bar with the way back first and the
+     item's name; the area's name gives way while a page puts a back control
+     in the bar (SubBar `leading`, marked data-phone-back). */
+  header:has([data-phone-back]) [data-slot="area-crumb"] { display: none; }
+  /* An open artifact needs the row for its own name: the list and Search are
+     one step back, on the list itself. */
+  header:has([data-phone-item]) [data-phone-list] { display: none; }
+  .secondary-panel-phone { display: flex; flex-direction: column; flex: 1; min-height: 0; width: 100%; background: var(--background); }
+  .secondary-panel-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    height: 48px;
+    padding: 0 8px 0 10px;
+    border-bottom: 1px solid var(--border);
+  }
+  .secondary-panel-rail {
+    display: flex;
+    justify-content: center;
+    padding-top: 10px;
+  }
+  .secondary-panel-body {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: 4px 6px 14px;
+  }
+  /* Content that brings its own kit toolbar (existing explorers). */
+  .secondary-panel-content {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+  }
+  .secondary-panel-footer {
+    position: sticky;
+    bottom: 0;
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 10px;
+    border-top: 1px solid var(--border);
+    background: var(--card);
+  }
+  .secondary-panel-toggle {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    color: var(--muted-foreground);
+  }
+  @media (pointer: coarse) {
+    .secondary-panel[data-panel-id="chat"][data-collapsed="true"] { width: 45px; }
+    .secondary-panel[data-panel-id="chat"][data-collapsed="true"] .secondary-panel-toggle {
+      width: 44px;
+      height: 44px;
+    }
+  }
+  .secondary-panel-toggle:hover { background: var(--row-hover-bg); color: var(--foreground); }
+  .secondary-panel-toggle > svg { width: 16px; height: 16px; }
+  /* Page states (Harbor 2 kit, components/layout/page-state.tsx). */
+  .page-state { width: 100%; max-width: 640px; margin: 0 auto; padding: 32px 16px; }
+  .page-state-wide { max-width: none; padding: 20px 24px; }
+  .page-tile {
+    display: inline-grid; place-items: center; flex: none;
+    width: 48px; height: 48px; border-radius: 28%;
+    color: var(--brand-ink);
+    background: color-mix(in srgb, var(--brand) 13%, transparent);
+    border: 1px solid color-mix(in srgb, var(--brand) 26%, transparent);
+  }
+  .page-tile > svg { width: 22px; height: 22px; }
+  .page-tile-40 { width: 40px; height: 40px; }
+  .page-tile-40 > svg { width: 18px; height: 18px; }
+  .page-tile-danger {
+    color: var(--destructive);
+    background: color-mix(in srgb, var(--destructive) 12%, transparent);
+    border-color: color-mix(in srgb, var(--destructive) 26%, transparent);
+  }
+  .page-es {
+    display: grid; justify-items: center; gap: 10px; text-align: center;
+    padding: 48px 20px; border: 1px dashed var(--line-strong); border-radius: 16px; background: var(--card);
+  }
+  .page-es h2 { margin: 4px 0 0; font-size: var(--typo-heading); font-weight: 650; letter-spacing: -0.01em; color: var(--foreground); }
+  .page-es p { margin: 0; max-width: 46ch; color: var(--muted-foreground); }
+  .page-es-filtered { border-style: solid; padding: 32px 20px; }
+  .page-es-glyph { width: 22px; height: 22px; color: var(--muted-foreground-soft); }
+  .page-es-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 6px; }
+  .page-es-cli { font-size: var(--typo-label); color: var(--muted-foreground-soft); }
+  .page-es-cli code { font-family: var(--font-mono); color: var(--muted-foreground); }
+  .page-ee {
+    border: 1px solid color-mix(in srgb, var(--destructive) 35%, var(--border));
+    border-radius: 14px; background: var(--card); overflow: hidden;
+  }
+  .page-ee header { display: flex; align-items: center; gap: 12px; padding: 16px; }
+  .page-ee b { display: block; font-weight: 600; color: var(--foreground); }
+  .page-ee p { margin: 4px 0 0; color: var(--muted-foreground); }
+  .page-ee footer {
+    display: flex; align-items: center; gap: 8px; padding: 8px 16px;
+    border-top: 1px solid var(--border); background: var(--muted);
+    font-size: var(--typo-label); color: var(--muted-foreground);
+  }
+  .page-banner {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+    padding: 8px 14px; border-radius: 10px; font-size: var(--typo-body); color: var(--foreground);
+  }
+  .page-banner-warn { background: var(--chip-warn-bg); }
+  .page-banner-warn > svg { color: var(--chip-warn-fg); }
+  /* Banner tones (components/layout/app-banners.tsx). The sentence stays in
+     --foreground on every tint; only the icon carries the tone. */
+  .page-banner-ok { background: var(--chip-ok-bg); }
+  .page-banner-ok > svg { color: var(--chip-ok-fg); }
+  .page-banner-info { background: var(--chip-info-bg); }
+  .page-banner-info > svg { color: var(--chip-info-fg); }
+  /* neutral: the app is coping, nothing to act on yet (Reconnecting…). */
+  .page-banner-neutral { background: var(--chip-neutral-bg); }
+  .page-banner-neutral > svg { color: var(--chip-neutral-fg); }
+  /* bad: something failed and the page is incomplete (COM-03). */
+  .page-banner-bad { background: var(--chip-danger-bg); }
+  .page-banner-bad > svg { color: var(--chip-danger-fg); }
+  .page-banner-text { min-width: 0; }
+  .page-banner-spacer { flex: 1; }
+  .page-banner-dismiss { margin: -4px -6px -4px 0; color: var(--muted-foreground); }
+  @media (pointer: coarse) {
+    .page-banner .page-banner-action, .page-banner .page-banner-dismiss { min-height: 44px; min-width: 44px; }
+  }
+  @media (max-width: 767px) {
+    .page-banner-text { flex: 1 1 calc(100% - 60px); }
+    .page-banner-spacer { display: none; }
+  }
+  /* App banners sit under the top bar, inset like v67's .rt-banner. */
+  .app-banner-slot { padding: 12px 16px 0; }
+  .page-es-solid { border-style: solid; }
+  .page-ee footer { flex-wrap: wrap; }
+  .page-ee-actions { display: inline-flex; flex-wrap: wrap; gap: 12px; margin-left: auto; }
+  .page-link-btn {
+    padding: 0; border: 0; background: none; font: inherit; color: var(--brand-ink, var(--brand));
+    cursor: pointer; text-underline-offset: 2px;
+  }
+  .page-link-btn:hover { text-decoration: underline; }
+  @media (pointer: coarse) { .page-link-btn { min-height: 44px; } }
+  /* The app frame while the session or the workspaces load (app-frame.tsx):
+     the rail, top bar and phone tab bar drawn as skeletons, content empty. */
+  .app-frame { display: flex; min-height: 100dvh; background: var(--background); }
+  .app-frame-side {
+    display: flex; flex: none; flex-direction: column; gap: 6px; width: 240px; padding: 12px 10px;
+    border-right: 1px solid var(--border); background: var(--sidebar, var(--background));
+  }
+  .app-frame-ws { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .app-frame-tile { width: 34px; height: 34px; border-radius: 10px; flex: none; }
+  .app-frame-label { width: 60%; height: 12px; }
+  .app-frame-row { height: 30px; border-radius: 8px; }
+  .app-frame-main { display: flex; flex: 1; min-width: 0; flex-direction: column; }
+  .app-frame-top {
+    display: flex; flex: none; align-items: center; gap: 12px; height: 48px; padding: 0 16px;
+    border-bottom: 1px solid var(--border);
+  }
+  .app-frame-crumb { width: 22%; height: 14px; }
+  .app-frame-body { flex: 1; min-height: 0; overflow: auto; }
+  .app-frame-tabs { display: none; }
+  @media (min-width: 768px) and (max-width: 1279px) {
+    .app-frame-side { width: 56px; padding: 12px 8px; align-items: center; }
+    .app-frame-label { display: none; }
+    .app-frame-ws { margin-bottom: 10px; }
+    .app-frame-row { width: 36px; height: 36px; }
+  }
+  @media (max-width: 767px) {
+    .app-frame { flex-direction: column; }
+    .app-frame-side { display: none; }
+    .app-frame-top { height: 52px; }
+    .app-frame-crumb { width: 40%; }
+    .app-frame-tabs {
+      display: flex; flex: none; align-items: center; justify-content: space-around; height: 62px;
+      border-top: 1px solid var(--border); padding-bottom: env(safe-area-inset-bottom);
+    }
+    .app-frame-tab { width: 28px; height: 28px; border-radius: 8px; }
+  }
+  /* Outside the app frame (404 signed out, a crashed root): the bare ground
+     with the lockup above the state card. */
+  .bare-state { display: grid; grid-template-columns: min(640px, 100%); place-content: center; gap: 20px; min-height: 100dvh; padding: 24px 16px; background: var(--background); }
+  .bare-state-lockup { display: inline-flex; align-items: center; justify-content: center; gap: 8px; font-weight: 650; color: var(--foreground); }
+  .bare-state > .page-state { padding: 0; }
+  /* Signed-out and restarting screens (components/branding/signed-out-screen.tsx,
+     #3787): the sail breathes while the app waits for the server, and only
+     where the person allows motion. */
+  @keyframes signed-out-pulse { 50% { transform: scale(0.94); opacity: 0.75; } }
+  @media (prefers-reduced-motion: no-preference) {
+    .signed-out-pulse { display: block; animation: signed-out-pulse 2.2s ease-in-out infinite; }
+  }
+  .page-stale { opacity: 0.55; filter: saturate(0.6); pointer-events: none; }
+  .page-cf {
+    border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--border));
+    border-radius: 14px; background: var(--card); overflow: hidden;
+  }
+  .page-cf header { display: flex; gap: 10px; padding: 14px 16px; }
+  .page-cf b { display: block; font-weight: 600; color: var(--foreground); }
+  .page-cf p { margin: 3px 0 0; color: var(--muted-foreground); }
+  .page-cf-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: var(--border); border-block: 1px solid var(--border); }
+  .page-cf-grid > div { padding: 12px 16px; background: var(--card); font-size: var(--typo-body); }
+  .page-cf-grid small { display: block; margin-bottom: 4px; font-size: var(--typo-micro); font-weight: 600; color: var(--muted-foreground-soft); }
+  .page-cf footer { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 16px; }
+  @media (max-width: 767px) { .page-cf-grid { grid-template-columns: 1fr; } }
+  .page-sk {
+    display: block; border-radius: 6px;
+    background: linear-gradient(90deg, var(--muted), color-mix(in srgb, var(--foreground) 7%, var(--muted)), var(--muted));
+    background-size: 200% 100%;
+    animation: page-sk 1.4s linear infinite;
+  }
+  @keyframes page-sk { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+  .page-sk-h { width: 220px; height: 20px; margin-bottom: 8px; }
+  .page-sk-p { width: 360px; max-width: 80%; height: 12px; margin-bottom: 18px; }
+  .page-sk-list { border: 1px solid var(--border); border-radius: 10px; background: var(--card); }
+  .page-sk-row { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-bottom: 1px solid var(--border); }
+  .page-sk-row:last-child { border-bottom: 0; }
+  .page-sk-av { width: 22px; height: 22px; border-radius: 999px; flex: none; }
+  .page-sk-t { display: grid; flex: 1; gap: 6px; }
+  .page-sk-l { height: 10px; }
+  .page-sk-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+  .page-sk-card { height: 120px; border-radius: 10px; }
+  .page-sk-note { display: flex; align-items: center; gap: 6px; min-height: 20px; margin-top: 10px; font-size: var(--typo-label); color: var(--muted-foreground-soft); }
+  @media (prefers-reduced-motion: reduce) { .page-sk { animation: none; } }
+  :root[data-motion="reduce"] .page-sk { animation: none; }
+  /* Wizard step bar (components/ui/wizard-steps.tsx). */
+  .wizard-steps {
+    display: flex; align-items: center; gap: 6px; padding: 10px 20px;
+    border-bottom: 1px solid var(--border); background: var(--muted); overflow-x: auto; scrollbar-width: none;
+  }
+  .wizard-steps ol { display: flex; align-items: center; gap: 6px; margin: 0; padding: 0; list-style: none; }
+  .wizard-steps li { display: flex; align-items: center; gap: 6px; flex: none; }
+  .wizard-steps-rule { width: 18px; height: 1.5px; background: var(--line-strong); }
+  .wizard-steps li[data-state="done"] + li .wizard-steps-rule,
+  .wizard-steps li[data-state="done"] .wizard-steps-rule { background: var(--success); }
+  .wizard-steps-item {
+    display: inline-flex; align-items: center; gap: 8px; padding: 4px 10px 4px 4px; border-radius: 999px;
+    font-size: var(--typo-body); color: var(--muted-foreground-soft); white-space: nowrap;
+  }
+  button.wizard-steps-item:hover { background: var(--row-hover-bg); color: var(--foreground); }
+  .wizard-steps-n {
+    display: grid; place-items: center; width: 22px; height: 22px; border-radius: 999px;
+    border: 1.5px solid var(--line-strong); background: var(--card);
+    font-size: var(--typo-micro); font-weight: 650; color: var(--muted-foreground);
+  }
+  .wizard-steps-n > svg { width: 12px; height: 12px; }
+  li[data-state="done"] .wizard-steps-item { color: var(--muted-foreground); }
+  li[data-state="done"] .wizard-steps-n { background: var(--success); border-color: var(--success); color: #fff; }
+  li[data-state="current"] .wizard-steps-item { color: var(--foreground); font-weight: 600; background: var(--card); box-shadow: var(--shadow-sel); }
+  li[data-state="current"] .wizard-steps-n { background: var(--primary-strong); border-color: var(--primary-strong); color: #fff; }
+  .wizard-steps-count { display: none; margin-left: auto; font-size: var(--typo-body); color: var(--muted-foreground); }
+  @media (max-width: 767px) {
+    .wizard-steps li:not([data-state="current"]) { display: none; }
+    .wizard-steps li[data-state="current"] .wizard-steps-rule { display: none; }
+    .wizard-steps-count { display: block; }
+  }
+  /* The area's tile at the start of the top bar's breadcrumbs. */
+  .area-tile {
+    display: inline-grid;
+    place-items: center;
+    flex-shrink: 0;
+    width: 22px;
+    height: 22px;
+    border-radius: 28%;
+    /* Harbor 4 (rule 5): a neutral tile, colour stays for state and avatars. */
+    color: var(--muted-foreground);
+    background: var(--card);
+    border: 1px solid var(--border);
+  }
+  .area-tile > svg { width: 13px; height: 13px; }
+  /* A page that draws its own path after the area (SubBar `path`) turns the
+     area into a parent crumb: muted, still a link. */
+  header:has([data-slot="sub-bar-path"]) [data-slot="area-crumb-link"] {
+    font-weight: 400;
+    color: var(--muted-foreground);
+  }
+  header:has([data-slot="sub-bar-path"]) [data-slot="area-crumb-link"]:hover { color: var(--foreground); }
+  [data-collapsible="icon"] .rail-user { width: 40px; padding: 6px; }
+  @media (prefers-reduced-motion: reduce) {
+    .rail-label { transition: none; }
+  }
+
+  /* The phone More sheet (v67 pop-more): a four-column grid of tiles, then
+     two rows. Every target is at least 3rem tall. */
+  .more-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.25rem 0.5rem;
+    padding: 0.75rem 0.75rem 0.5rem;
+    list-style: none;
+  }
+  .more-it {
+    position: relative;
+    display: flex;
+    min-height: 3.5rem;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.375rem;
+    padding: 0.5rem 0.25rem;
+    border-radius: var(--radius-lg);
+    color: var(--muted-foreground);
+    font-size: var(--text-micro, 0.6875rem);
+    text-align: center;
+  }
+  .more-it:hover, .more-it-on { background: var(--row-hover-bg); color: var(--foreground); }
+  .more-count {
+    position: absolute;
+    top: 0.25rem;
+    right: calc(50% - 1.75rem);
+    min-width: 1.125rem;
+    padding: 0 0.3125rem;
+    border-radius: 999px;
+    background: var(--primary-strong, var(--primary));
+    color: var(--primary-foreground);
+    font-size: var(--text-micro, 0.6875rem);
+    font-weight: 650;
+    line-height: 1.125rem;
+    text-align: center;
+  }
+  .more-rows {
+    display: grid;
+    margin: 0.25rem 0.75rem 0;
+    padding: 0.5rem 0 max(0.75rem, env(safe-area-inset-bottom));
+    border-top: 1px solid var(--border);
+  }
+  .more-row, .more-rows .rail-user {
+    display: flex;
+    min-height: 3rem;
+    align-items: center;
+    gap: 0.625rem;
+    padding: 0 0.5rem;
+    border-radius: var(--radius-lg);
+    color: var(--foreground);
+    font-size: var(--text-label, 0.8125rem);
+  }
+  .more-row:hover { background: var(--row-hover-bg); }
+  .more-live {
+    width: 0.5rem;
+    height: 0.5rem;
+    margin: 0 0.375rem;
+    border-radius: 999px;
+    background: var(--success);
+  }
+}
+
+/* Streamdown markdown inside chat messages */
+.is-assistant pre {
+  border-radius: var(--radius);
+  overflow-x: auto;
+  margin-block: 0.75rem;
+  font-size: 0.8125rem;
+  line-height: 1.6;
+}
+
+.is-assistant :not(pre) > code {
+  padding: 0.15em 0.35em;
+  border-radius: calc(var(--radius) - 2px);
+  font-size: 0.85em;
+  background: var(--muted);
+}
+
+.is-assistant ol,
+.is-assistant ul {
+  padding-left: 1.5rem;
+  margin-block: 0.5rem;
+}
+
+.is-assistant ol {
+  list-style-type: decimal;
+}
+
+.is-assistant ul {
+  list-style-type: disc;
+}
+
+.is-assistant p + p {
+  margin-top: 0.75rem;
+}
+
+.is-assistant h1,
+.is-assistant h2,
+.is-assistant h3 {
+  font-weight: 600;
+  margin-top: 1rem;
+  margin-bottom: 0.5rem;
+}
+
+.is-assistant blockquote {
+  border-left: 3px solid var(--border);
+  padding-left: 1rem;
+  color: var(--muted-foreground);
+  margin-block: 0.5rem;
+}
+
+.is-user :not(pre) > code {
+  padding: 0.15em 0.35em;
+  border-radius: calc(var(--radius) - 2px);
+  font-size: 0.85em;
+  background: oklch(0 0 0 / 0.1);
+}
+
+/* ── Status color utilities ── */
+.status-success {
+  background-color: oklch(0.96 0.04 155);
+  color: oklch(0.42 0.12 155);
+}
+.dark .status-success {
+  background-color: oklch(0.22 0.05 155);
+  color: oklch(0.72 0.15 160);
+}
+.status-error {
+  background-color: oklch(0.96 0.02 25);
+  color: oklch(0.50 0.15 25);
+}
+.dark .status-error {
+  background-color: oklch(0.22 0.05 25);
+  color: oklch(0.72 0.15 25);
+}
+.status-warning {
+  background-color: oklch(0.96 0.04 85);
+  color: oklch(0.50 0.12 70);
+}
+.dark .status-warning {
+  background-color: oklch(0.22 0.05 70);
+  color: oklch(0.72 0.12 70);
+}
+
+@keyframes edgeFlow {
+  from { stroke-dashoffset: 28; }
+  to { stroke-dashoffset: 0; }
+}
+@keyframes edgeFlowSlow {
+  from { stroke-dashoffset: 20; }
+  to { stroke-dashoffset: 0; }
+}
+
+/* Active agent indicators — pulsing glow for IN_PROGRESS issues.
+ * Uses brand #1E7BFE so the "alive" cue matches Crewship blue, not the
+ * generic Tailwind blue-500 the rest of the app drifted to. */
+@keyframes agent-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(30, 123, 254, 0.12); }
+  50% { box-shadow: 0 0 12px 2px rgba(30, 123, 254, 0.22); }
+}
+
+@keyframes agent-dot-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.5; transform: scale(1.4); }
+}
+
+.agent-active-card {
+  animation: agent-pulse 2.5s ease-in-out infinite;
+  border-color: rgba(30, 123, 254, 0.25);
+}
+
+.agent-active-dot {
+  animation: agent-dot-pulse 2s ease-in-out infinite;
+}
+
+/*
+ * Respect the user's motion preference — infinite pulse animations can
+ * trigger vestibular symptoms. The color/border cue still communicates
+ * "active" without movement.
+ */
+@media (prefers-reduced-motion: reduce) {
+  .agent-active-card,
+  .agent-active-dot {
+    animation: none;
+  }
+}
+
+/*
+ * Nested-page panel rows (DrillNavItem) rise in one after another, so a
+ * filter that changes the list reads as a change rather than a flash. The
+ * delay is set inline per row.
+ */
+.drill-row-in {
+  animation: drill-row-in 0.24s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+@keyframes drill-row-in {
+  from { opacity: 0; transform: translateY(3px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .drill-row-in { animation: none; }
+}
+
+/* The page Save bar breathes a green halo so pending edits are hard to miss. */
+.save-bar-glow {
+  animation: save-bar-glow 2.4s ease-in-out infinite;
+}
+@keyframes save-bar-glow {
+  0%, 100% { box-shadow: 0 0 0 1px color-mix(in oklab, var(--save-bar-fg) 45%, transparent), 0 0 18px color-mix(in oklab, var(--save-bar-fg) 20%, transparent), 0 16px 40px rgb(0 0 0 / 0.45); }
+  50% { box-shadow: 0 0 0 1px color-mix(in oklab, var(--save-bar-fg) 85%, transparent), 0 0 30px color-mix(in oklab, var(--save-bar-fg) 40%, transparent), 0 16px 40px rgb(0 0 0 / 0.45); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .save-bar-glow { animation: none; box-shadow: 0 0 0 1px var(--save-bar-border), 0 16px 40px rgb(0 0 0 / 0.45); }
+}
+
+/*
+ * .surface-pane — the onboarding pane's treatment, restated so it can be
+ * worn by any surface in the product instead of only by /onboarding.
+ *
+ * Same idea, different arithmetic. The onboarding pane it came from was three literal
+ * dark hex stops, which is exactly right for a screen that only ever renders
+ * dark and wrong for anything reused. Converting those stops to OKLCH shows
+ * what they actually are: the middle one (#0b0c11) IS dark `--card`, and the
+ * outer two sit about +0.037 L above it and -0.010 L below. So the pane is
+ * not a colour, it is ONE SURFACE lifted toward the light along its top edge
+ * and falling away at its foot.
+ *
+ * Restating it that way is what makes it theme-safe, and it has to be,
+ * because the card/ground relationship INVERTS between the themes: dark
+ * `--card` (0.155) is lighter than dark `--background` (0.10), while light
+ * `--card` (0.9851) is DARKER than light `--background` (0.9911). A literal
+ * transplant of "top lighter, bottom darker" therefore reads as a raised
+ * panel in one theme and as a smudge in the other. Mixing per theme keeps the
+ * same *gesture* while letting each theme resolve its own direction — and in
+ * light the seam highlight becomes a seam shadow, because the light is coming
+ * from the other side of the surface.
+ *
+ * ANCHORED ABOVE `--card`. Both halves of that matter, and both were got
+ * wrong once each on the way here — worth writing down, because each mistake
+ * had a plausible reason.
+ *
+ * On `--card` rather than `--background`: the surround in the dashboard IS
+ * card — the app rail, the top bar and the chat column all compute to the same
+ * value — so the pane has to be defined against card or it has no stated
+ * relationship to the thing it sits inside. Anchoring on `--background`
+ * (0.10 in dark) made the conversation near-black and the gradient vanished
+ * into it; the whole treatment was technically present and visually absent.
+ *
+ * ABOVE it rather than straddling it: every stop is lifted, so the foot of
+ * the pane is still lighter than the frame. Straddling — the first cut, taken
+ * straight from the original onboarding pane, whose middle stop IS card — meant the
+ * centre of the conversation matched the column exactly, and the two ran
+ * together across the middle third of the screen where most of the reading
+ * happens.
+ *
+ * The spread is ~0.046 L, the same as the onboarding pane's, so it reads as
+ * the same surface: one panel lit along its top edge and falling away at its
+ * foot. It is only where that panel sits relative to its frame that changed.
+ *
+ * One recipe serves both themes here, unlike the seam treatment below. In
+ * dark, card is lighter than background; in light, card is DARKER than
+ * background — but "lifted toward the light" is the same direction in both,
+ * because what it is lifted away from is the chrome, and the chrome is card
+ * in both.
+ *
+ * Mount this on a NON-SCROLLING element. On a scroll container the gradient
+ * stretches to the full document height and the top highlight — the entire
+ * point of it — scrolls off the screen on any page taller than the viewport.
+ */
+.surface-pane {
+  background: linear-gradient(
+    180deg,
+    color-mix(in oklab, var(--card), white 7%) 0%,
+    color-mix(in oklab, var(--card), white 3.5%) 58%,
+    color-mix(in oklab, var(--card), white 1.5%) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.07),
+    inset 0 -80px 90px -70px rgb(0 0 0 / 0.55);
+}
+
+/* The seam does flip. A white inset highlight on a near-white surface is
+   invisible, so in light the shared edge is described by a shadow instead. */
+:root:not(.dark) .surface-pane {
+  box-shadow:
+    inset 0 1px 0 rgb(20 22 29 / 0.05),
+    inset 0 -80px 90px -70px rgb(20 22 29 / 0.12);
+}
+
+/*
+ * The transcript's thinking indicator (components/features/chat/v2).
+ *
+ * A ring that turns around the agent's avatar plus a slow breathe on the
+ * face itself. Two channels rather than one because a single spinning ring
+ * on a 32px square reads as a loading spinner bolted onto a portrait, where
+ * the pair reads as the portrait being alive.
+ *
+ * The ring is a conic gradient masked to its own outer 2px, which is one
+ * painted element — a bordered pseudo-element with a transparent side would
+ * need a second box to hide the seam, and an SVG stroke-dasharray would
+ * rasterise on every frame at this size.
+ *
+ * Periods are 1.5s and 2.6s. Deliberately not a ratio that divides, so the
+ * two never resynchronise into a single visible pulse — the same reason the
+ * three sails in components/branding/animated-mark.tsx run coprime periods.
+ */
+@keyframes thinking-ring-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes thinking-face-breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.055); }
+}
+
+.thinking-ring {
+  position: absolute;
+  inset: -3px;
+  border-radius: 13px;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    transparent 200deg,
+    color-mix(in oklab, var(--primary), transparent 30%) 300deg,
+    var(--primary) 340deg,
+    transparent 360deg
+  );
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 2px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - 2px), #000 calc(100% - 2px));
+  animation: thinking-ring-spin 2.4s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes thinking-glow-breathe {
+  0%, 100% { opacity: 0.35; transform: scale(0.96); }
+  50% { opacity: 0.8; transform: scale(1.08); }
+}
+
+/* A soft halo behind the face: what tells the reader, at a glance, that the
+   agent is on it. Calm on purpose: slow, no hard edge, theme colour only. */
+.thinking-glow {
+  position: absolute;
+  inset: -6px;
+  border-radius: 16px;
+  background: radial-gradient(closest-side, color-mix(in oklab, var(--primary), transparent 55%), transparent);
+  animation: thinking-glow-breathe 2.6s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.thinking-face {
+  transform-origin: 50% 50%;
+  animation: thinking-face-breathe 2.6s ease-in-out infinite;
+}
+
+/* Held still, not removed: a reader who suppresses motion still has to be
+   able to tell that the agent has not finished. */
+@media (prefers-reduced-motion: reduce) {
+  .thinking-ring,
+  .thinking-face,
+  .thinking-glow {
+    animation: none;
+  }
+}
+
+/*
+ * Touch targets in the unauthenticated forms.
+ *
+ * The shared Input is h-9 and Button's default size is h-9 — 36px, which is
+ * fine with a mouse and under every touch guideline there is (44pt on iOS,
+ * 48dp on Android). Sign-in, sign-up, first-run and setup are the screens
+ * most likely to be met on a phone, and they are the ones where a mis-tap
+ * costs you the user.
+ *
+ * Scoped to these forms rather than fixed in components/ui: the shared
+ * controls are used in dense authenticated tables where 44px would wreck the
+ * row rhythm, so raising them globally trades one problem for a worse one.
+ * Width is left alone — these controls are full-width here anyway.
+ *
+ * Keyed on `pointer: coarse`, not on width. Width was the first attempt and
+ * it missed the iPad: at 820px it is over any phone breakpoint you would
+ * pick, and it is still a finger. The thing that decides whether 36px is too
+ * small is the pointer, so ask about the pointer.
+ */
+@media (pointer: coarse) {
+  .touch-form input:not([type="checkbox"]):not([type="radio"]),
+  .touch-form select,
+  .touch-form textarea,
+  .touch-form button {
+    min-height: 44px;
+  }
+
+  /* Inline text links inside the form still need a tappable box without
+     turning into buttons — padding, not min-height, so the line box is
+     unaffected. A link drawn as a flex box (a button, AuthLink) already
+     has its height, and inline-block would break its centering. */
+  .touch-form a:not(.inline-flex, .flex) {
+    display: inline-block;
+    padding-block: 6px;
+  }
+
+  /* The sidebar kit — search, filter, view and collapse buttons, facet
+     options, list rows, active chips — measured 26–29px tall on a phone
+     (docs/ux/audit-conversations.md §2). Each carries `kit-tap`; under a
+     coarse pointer they grow to the 44px target. Desktop density is
+     untouched. */
+  .kit-tap {
+    min-height: 44px;
+  }
+
+  /* Button `tap` (phone pilot): the button box is the 44 × 44 target and the
+     drawn inner keeps 32 px, so neighbours cannot overlap. */
+  button[data-tap] {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  button[data-tap] > [data-slot="button-inner"] {
+    height: calc(var(--spacing) * 8);
+  }
+  button[data-tap][data-size^="icon"] > [data-slot="button-inner"] {
+    width: calc(var(--spacing) * 8);
+  }
+
+  /* Harbor 2: every control is a finger-sized target on a touch device, at
+     any width (#3333). Zero-specificity :where() so a component that already
+     sizes itself for touch is not fought; min-height/min-width only ever
+     grow a box. Checkboxes, radios and switches keep their drawn size and
+     get an invisible 44px hit area instead (switch: components/ui/switch).
+     Links count too: min-height has no effect on an inline text link, so only
+     links laid out as boxes — card links, list rows — grow. A <summary>
+     toggles its <details>, and Radix checkbox/radio menu items carry
+     menuitemcheckbox/menuitemradio, which [role="menuitem"] does not match.
+
+     These rules are outside every @layer, so they also win over Tailwind's
+     layered utilities whatever the specificity: `min-w-[112px]` on a button
+     computes to 44px here. A control that needs a LARGER floor than 44px
+     writes it as important (`min-w-[112px]!`), which
+     components/__tests__/touch-layout-guards.test.ts enforces. */
+  :where(
+    a[href],
+    button,
+    summary,
+    [role="button"],
+    [role="tab"],
+    [role="menuitem"],
+    [role="menuitemcheckbox"],
+    [role="menuitemradio"],
+    [role="option"],
+    [role="combobox"],
+    select,
+    input:not([type="hidden"], [type="checkbox"], [type="radio"], [type="range"], [type="color"])
+  ):not([role="checkbox"], [role="radio"], [role="switch"]) {
+    min-height: 44px;
+  }
+  :where(button, [role="button"], [role="tab"]):not([role="checkbox"], [role="radio"], [role="switch"]) {
+    min-width: 44px;
+  }
+  /* A text link that is a flex item ("2 skills · runs" in a meta row, a
+     breadcrumb step) is blockified, so the floor above makes it a 44px box
+     with its text at the top while the words beside it stay centred. Centre
+     the text in the box; links that lay out their own children (flex, grid)
+     are left alone. */
+  :where(a[href]):not([class*="flex"], [class*="grid"]) {
+    align-content: center;
+  }
+  :where([role="checkbox"], [role="radio"], input[type="checkbox"], input[type="radio"]) {
+    position: relative;
+  }
+  :where([role="checkbox"], [role="radio"], input[type="checkbox"], input[type="radio"])::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 44px; height: 44px;
+    transform: translate(-50%, -50%);
+  }
+}
+
+/* ─────────────────────────────────────────────────────────────────────────
+ * Print (PRD §10b.8) — "send the monthly close to the accountant" via the
+ * browser's own Print-to-PDF. Server-side PDF generation is explicitly out
+ * of scope; this is the whole feature. Every rule below is gated on
+ * `@media print` and changes nothing on screen.
+ *
+ * Four things a printed page must do that the screen view does not:
+ *
+ *   1. Paper is white — force the LIGHT palette even though the app always
+ *      carries `html.dark` (app/layout.tsx:31). `html.dark` (tag+class,
+ *      specificity 0-1-1) outranks the bare `.dark { … }` rule above
+ *      (0-1-0) regardless of where either is declared in this file, so this
+ *      wins without relying on source order.
+ *      NOTE: --chart-1..5 are deliberately NOT listed here. They are
+ *      currently identical between `:root` and `.dark` (a known bug fixed on
+ *      a different branch, #1940) — touching them here would conflict with
+ *      that PR for zero visual effect today.
+ *   2. The app chrome (icon rail, top toolbar, operational banners) is not
+ *      part of the document being printed.
+ *   3. Pages' 12-column grid (`components/features/pages/page-view.tsx`)
+ *      collapses to one column, and a panel breaks BETWEEN panels, never
+ *      through one. The panel components already carry `print:grid-cols-1` /
+ *      `print:break-inside-avoid` Tailwind utilities for this; the rules
+ *      below key off the same elements' stable `data-slot` attributes as a
+ *      second, independent path to the same result — including the specific
+ *      failure mode the grid's own comment already documents (a
+ *      `md:col-span-8` cell does not clamp inside a 1-column grid, it
+ *      creates seven implicit columns) — because a print preview is
+ *      typically rendered at a desktop-width viewport where `md:` utilities
+ *      are still active.
+ *   4. Every panel's provenance footer and age print, even where the screen
+ *      view only shows the age once a panel goes stale. A printed number
+ *      with no date next to it is the exact dishonesty §4 exists to
+ *      prevent.
+ * ───────────────────────────────────────────────────────────────────────── */
+@media print {
+  /* 1. Light palette, unconditionally — values copied verbatim from the
+     light block at the top of this file. Only the tokens print actually
+     uses (backgrounds, text, borders); --chart-1..5 excluded (see above). */
+  :root,
+  html.dark {
+    color-scheme: light;
+    --background: oklch(0.9911 0 0);
+    --foreground: oklch(0.1994 0.0470 270.6494);
+    --card: oklch(0.9851 0 0);
+    --card-foreground: oklch(0.1994 0.0470 270.6494);
+    --popover: oklch(1.0000 0 0);
+    --popover-foreground: oklch(0.1994 0.0470 270.6494);
+    --primary: #0E6BE8;
+    --mark: #0E6BE8;
+    --primary-foreground: oklch(1.0000 0 0);
+    --primary-hover: #1E7BFE;
+    --secondary: oklch(0.1994 0.0470 270.6494);
+    --secondary-foreground: oklch(1.0000 0 0);
+    --muted: oklch(1.0000 0 0);
+    --muted-foreground: oklch(0.1994 0.0470 270.6494);
+    --muted-foreground-soft: oklch(0.50 0.03 270);
+    --accent: oklch(1.0000 0 0);
+    --accent-foreground: #0E6BE8;
+    --border: oklch(0.9212 0.0033 17.2170);
+    --input: oklch(0.8452 0 0);
+    --ring: #0E6BE8;
+    --surface-subtle: oklch(0.975 0 0);
+    --surface-raised: oklch(1 0 0);
+  }
+
+  /* Chrome strips background colours from print by default; the freshness
+     dots and status tints (§3: "glyph + text, never colour alone" — colour
+     is a bonus, not the only signal, so losing it is not a correctness bug,
+     but keeping it is strictly better on a monthly close a human is about to
+     read) survive when told to. */
+  * {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  /* 2. App chrome. The icon rail is `[data-slot="sidebar"]`
+     (components/ui/sidebar.tsx). The top toolbar and every operational
+     banner (Runtime/Update/RealtimeStatus) are siblings rendered before the
+     routed page content inside `<main data-slot="sidebar-inset">`
+     (app/(dashboard)/layout.tsx) — the content div is always last, so this
+     holds regardless of which banners happen to be mounted. */
+  [data-slot="sidebar"] {
+    display: none !important;
+  }
+  [data-slot="sidebar-inset"] > *:not(:last-child) {
+    display: none !important;
+  }
+
+  /* 3. Single-column grid, and no cell allowed to span past it. */
+  [data-slot="panel-grid"] {
+    display: grid !important;
+    grid-template-columns: 1fr !important;
+  }
+  [data-slot="panel-cell"] {
+    grid-column: 1 / -1 !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  [data-slot="panel"] {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  /* 4. Provenance and age are the honesty, not decoration — never let them
+     print dimmer than the body text around them. */
+  [data-slot="panel-provenance"],
+  [data-slot="panel-age"] {
+    opacity: 1 !important;
+    color: var(--foreground) !important;
+  }
+}
+
+/* Preserve the state and loading label without requiring motion to read it.
+ * Covers CSS spinners and Radix enter/exit animations, including pseudo-elements.
+ *
+ * Settings › Appearance › Reduce motion (lib/theme/appearance.ts) drives the
+ * same rule from the app: On sets data-motion="reduce" on <html> and applies
+ * it whatever the OS says; Off sets data-motion="full", which lifts this
+ * catch-all for a user who wants motion here although their OS asks for less.
+ * The handful of per-component reduce rules above stay on the OS query — they
+ * only still a pulse or a slide, and the catch-all already covers them for On. */
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="full"]) *,
+  :root:not([data-motion="full"]) *::before,
+  :root:not([data-motion="full"]) *::after {
+    animation: none !important;
+    transition-duration: 0s !important;
+    transition-delay: 0s !important;
+    scroll-behavior: auto !important;
+  }
+}
+:root[data-motion="reduce"] *,
+:root[data-motion="reduce"] *::before,
+:root[data-motion="reduce"] *::after {
+  animation: none !important;
+  transition-duration: 0s !important;
+  transition-delay: 0s !important;
+  scroll-behavior: auto !important;
+}
+
+/* Text size — Settings › Appearance › Text size (data-text-size on <html>,
+ * lib/theme/appearance.ts). Every size and most spacing in the app are rem,
+ * so moving the root size scales the interface as one, like browser zoom but
+ * kept with the account. Standard (14 px body text) is the absence of the
+ * attribute; Compact is 13 px body text (13/14 of the root) and is what a new
+ * device starts at (Harbor 2); Large is 112.5 %. */
+:root[data-text-size="small"] { font-size: 92.857%; }
+:root[data-text-size="large"] { font-size: 112.5%; }
+
+/* ─────────────────────────────────────────────────────────────────────────
+ * Compact density — Settings › Appearance › Density (data-density="compact"
+ * on <html>, lib/theme/appearance.ts).
+ *
+ * Deliberately a short list of SHARED row shapes, not a second size for every
+ * component: tightening the kits moves every surface built on them, and a
+ * surface that spelled out its own padding keeps it. Only vertical padding
+ * changes — text sizes, control heights and touch targets stay as they are,
+ * so nothing gets harder to read or to hit; coarse pointers are excluded
+ * outright, because there the row height IS the touch target (.kit-tap).
+ *
+ *   - Sidebar kit rows (SidebarRow: `.kit-tap.type-nav`) — every rail list.
+ *   - Settings card rows and settings tables (SettingsRow and settingsTd are
+ *     `px-4 py-2.5` inside a [data-slot=settings-card]).
+ *   - shadcn table cells ([data-slot=table-cell]).
+ *
+ * Unlayered on purpose: it then outranks the Tailwind utilities it adjusts
+ * without !important. */
+@media (pointer: fine) {
+  :root[data-density="compact"] .kit-tap.type-nav {
+    padding-block: 0.125rem;
+  }
+  :root[data-density="compact"] [data-slot="settings-card"] .px-4.py-2\.5 {
+    padding-block: 0.375rem;
+  }
+  :root[data-density="compact"] [data-slot="table-cell"] {
+    padding-block: 0.25rem;
+  }
+}
+
+/* Harbor 2 content frame (#3350): the page sits in a 12 px frame inset 8 px
+ * from the grey ground, hairline instead of a shadow. Desktop and tablet only;
+ * on a phone the page is full-bleed. */
+@media (min-width: 768px) {
+  .peer[data-variant="inset"] ~ [data-slot="sidebar-inset"] {
+    margin: 8px 8px 8px 0;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    box-shadow: none;
+    overflow: hidden;
+    /* Pages size themselves as 100dvh − top bar − --mobile-tab-bar-h. A
+       desktop has no tab bar, but the frame takes 2 × 8 px of margin and
+       2 × 1 px of border; without this every page overflows by 18 px and
+       its bottom (the crews dock, panel footers) is cut off. */
+    --app-frame-y: 18px;
+    --mobile-tab-bar-h: var(--app-frame-y);
+  }
+}
+
+/* Auth screens (#3583): the sail panel beside the form. The ground is the
+   logo file's own tile gradient (#1B75FE → #2B90FF) deepened toward the top so
+   it does not glare next to a dark form; the shade only darkens the corner the
+   copy sits in, so the lower half of the mark stays white. A CSS gradient, not
+   canvas: without a 2D context the panel is still the brand colour. */
+.auth-panel {
+  background: linear-gradient(160deg, #062a86 0%, #1257c8 45%, #1e7bfe 80%, #2b90ff 100%);
+}
+.auth-panel-shade {
+  background: linear-gradient(to bottom right, transparent 55%, rgb(3 20 60 / 0.3) 100%);
+}
+
+/* A search result's target message: outline only, so it never touches React-owned classes. */
+[data-search-target="true"] {
+  outline: 2px solid color-mix(in oklab, var(--primary, currentColor) 60%, transparent);
+  outline-offset: 2px;
+  border-radius: 0.375rem;
+}
+
+/* Docs presence (#5166): another person's name above their caret, generated so it never becomes editor text. */
+.document-peer-caret-end {
+  position: relative;
+  box-shadow: 2px 0 0 var(--peer-color);
+}
+
+.document-peer-caret::after,
+.document-peer-caret-end::after {
+  content: attr(data-name);
+  /* Not announced: who is here is in the presence list. Browsers without alt text keep the line above. */
+  content: attr(data-name) / "";
+  position: absolute;
+  bottom: 100%;
+  left: -2px;
+  max-width: 12rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 5px;
+  border-radius: 4px 4px 4px 0;
+  font-size: 11px;
+  font-weight: 500;
+  font-style: normal;
+  line-height: 1.4;
+  color: #ffffff;
+  background-color: var(--peer-fill);
+  pointer-events: none;
+  user-select: none;
+}
+
+.document-peer-caret-end::after {
+  left: 100%;
+}
+
+/* Docs schema 5 marks: a palette name resolves to the theme's token. Nothing
+   in stored content is CSS. <mark> loses its browser yellow and keeps the text colour. */
+[data-text-color="gray"] { color: var(--doc-text-gray); }
+[data-text-color="red"] { color: var(--doc-text-red); }
+[data-text-color="orange"] { color: var(--doc-text-orange); }
+[data-text-color="yellow"] { color: var(--doc-text-yellow); }
+[data-text-color="green"] { color: var(--doc-text-green); }
+[data-text-color="blue"] { color: var(--doc-text-blue); }
+[data-text-color="purple"] { color: var(--doc-text-purple); }
+[data-text-color="pink"] { color: var(--doc-text-pink); }
+mark[data-highlight] { color: inherit; border-radius: 2px; padding: 0 1px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+mark[data-highlight="gray"] { background-color: var(--doc-mark-gray); }
+mark[data-highlight="red"] { background-color: var(--doc-mark-red); }
+mark[data-highlight="orange"] { background-color: var(--doc-mark-orange); }
+mark[data-highlight="yellow"] { background-color: var(--doc-mark-yellow); }
+mark[data-highlight="green"] { background-color: var(--doc-mark-green); }
+mark[data-highlight="blue"] { background-color: var(--doc-mark-blue); }
+mark[data-highlight="purple"] { background-color: var(--doc-mark-purple); }
+mark[data-highlight="pink"] { background-color: var(--doc-mark-pink); }
+
+/* The kept selection (D17): what stays selected while a toolbar menu has
+   focus. Default text gets a 20% accent tint, which keeps --foreground at
+   least 4.5:1 on every surface and highlight for every accent. Palette text
+   has only a 4.5:1 margin, so it gets no tint, only an accent underline bar
+   (at least 3:1 on every surface), and keeps its colour while you pick one.
+   While actively selecting, the browser selection shows palette text in
+   --foreground for the same reason. Checked by document-palette.test.ts. */
+.document-selection-kept { background-color: color-mix(in srgb, var(--primary) 20%, transparent); -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+:is([data-text-color] .document-selection-kept, .document-selection-kept[data-text-color], .document-selection-kept:has([data-text-color])) { background-color: transparent; box-shadow: inset 0 -2px 0 var(--ring); }
+.ProseMirror :is([data-text-color], [data-text-color] *)::selection { color: var(--foreground); }
+
+/* Docs schema 5 inline dates and mentions: one quiet chip style, readable in both themes. */
+:is(.document-chip, span[data-mention], time[data-date]) {
+  display: inline-block;
+  padding: 0 0.35em;
+  border-radius: 0.375em;
+  background-color: var(--muted);
+  color: var(--foreground);
+  font-size: 0.95em;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+.ProseMirror-selectednode.document-chip { outline: 2px solid var(--ring); outline-offset: 1px; }
+
+/* A page the browser brought back from its history, until the server says who is signed in (hooks/use-auth.tsx).
+   Covers dialogs and frames too. */
+html[data-return-check] body *:not([data-return-check-notice]):not([data-return-check-notice] *) {
+  visibility: hidden !important;
+  transition: none !important;
+}
+html[data-return-check] [data-return-check-notice] {
+  visibility: visible;
+}

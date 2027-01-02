@@ -1,0 +1,137 @@
+---
+title: "MCP across all 6 CLIs"
+description: "Side-by-side MCP config schema reference for every Crewship CLI adapter"
+icon: "plug-zap"
+stability: stable
+tag: Stable
+---
+
+Every CLI adapter implements MCP (Model Context Protocol) differently. Crewship's per-adapter `WriteMCPConfig` translates a single canonical MCP config into each CLI's expected file path + format. This page documents the per-CLI schema so operators can debug MCP issues directly.
+
+## Quick reference
+
+| CLI | Config file | Top-level key | Env-var syntax | Bearer token field | Approve flag |
+|---|---|---|---|---|---|
+| Claude Code | `/crew/runs/<slug>/<run-id>/.mcp.json` | `mcpServers` | `${VAR}` | (in `headers`) | none |
+| Codex | `/crew/runs/<slug>/<run-id>/.codex/config.toml` | `[mcp_servers.X]` | TOML literal | `bearer_token_env_var = "VAR"` | none |
+| Gemini | `/output/<slug>/runs/<run-id>/.gemini/settings.json` | `mcpServers` | `${VAR}` or `$VAR` | (in `headers`) | none |
+| OpenCode | `/output/<slug>/runs/<run-id>/opencode.json`; `OPENCODE_CONFIG_CONTENT` for Amazon Bedrock | `mcp` | `{file:...}`, written by Crewship | (in `headers`) | none |
+| Cursor | Disabled in headless mode | `mcpServers` | `${env:VAR}` | (in `headers`) | `--approve-mcps` |
+| Factory Droid | `/output/<slug>/runs/<run-id>/.factory/mcp.json` | `mcpServers` | `${VAR}` | (in `headers`) | none |
+
+Crewship protects generated configuration at the root of each run's output and at the older agent output root. A document such as `runs/<run-id>/docs/opencode.json` follows the usual file permissions. Run cleanup removes the temporary HOME and secrets directory. Configuration in retained output can outlive the run.
+
+If a download requires a container read and Crewship returns HTTP 409 because the sidecar is outdated, rebuild the crew with the updated runtime and retry.
+
+## Schema differences
+
+### Stdio servers (local subprocess)
+
+However the launch line reaches Crewship — the CLI's `integration add --command`, the
+web integration form's args field, or the MCP config editor — it is split into
+`command` + `args` by a quote-aware tokenizer, not a naive whitespace split:
+
+- **Single quotes** group and are fully literal inside (`'echo hi there'` → one token).
+- **Double quotes** group; inside them a backslash escapes only `"` and `\`, so
+  `"C:\Program Files\nodejs\npx.exe"` survives as one token with its backslashes.
+- An **unquoted backslash** escapes only a following space, tab, quote, or backslash;
+  otherwise it stays literal (`C:\npx.exe` needs no quoting).
+- An executable **path containing spaces must be quoted**, or validation rejects the
+  command as a crammed launch line.
+- `""` is kept as an intentional empty argument; an unterminated quote consumes the
+  rest of the input as one token (it is not an error).
+- There is **no shell**: no variable expansion, globbing, tilde/brace expansion, or
+  operators (`|`, `&&`, redirects). Env vars belong in the `env` field.
+
+**Claude / Cursor / Gemini / Droid** — separate `command` + `args`:
+```json
+{"command": "npx", "args": ["-y", "@scope/pkg"], "env": {"FOO": "${VAR}"}}
+```
+
+**OpenCode** — `command` is an array (binary + args together), env field is `environment`:
+```json
+{"type": "local", "command": ["npx", "-y", "@scope/pkg"], "environment": {"FOO": "{file:...}"}}
+```
+
+**Codex** (TOML):
+```toml
+[mcp_servers.fs]
+command = "npx"
+args = ["-y", "@scope/pkg"]
+env_vars = ["VAR"]                    # FOO: ${FOO}, copied from the agent's environment
+env = { "MODE" = "production" }       # literal values
+```
+
+### HTTP servers (remote)
+
+**Claude / Cursor / Droid** — `url` + `headers`:
+```json
+{"type": "http", "url": "https://mcp.example.com", "headers": {"Authorization": "Bearer ${TOKEN}"}}
+```
+
+**Gemini** — preferred `httpUrl` (current) or legacy `url` (SSE):
+```json
+{"httpUrl": "https://mcp.example.com", "headers": {"Authorization": "Bearer ${TOKEN}"}}
+```
+
+**OpenCode** — `type: remote`:
+```json
+{"type": "remote", "url": "https://mcp.example.com", "headers": {"Authorization": "{file:...}"}}
+```
+
+**Codex** — narrower schema, uses dedicated env-var fields:
+```toml
+[mcp_servers.linear]
+url = "https://mcp.example.com"
+bearer_token_env_var = "TOKEN"
+# Optional generic headers:
+env_http_headers = { "X-API-Key" = "API_KEY_VAR" }   # ${VAR} headers
+http_headers = { "X-Custom" = "literal-value" }      # literal headers
+```
+
+## Common pitfalls
+
+### 1. Cursor MCP is currently inert in `--print` mode
+
+`cursor-agent --print` does not invoke MCP servers at runtime even with `--approve-mcps` set — the binary lists registered servers via `cursor-agent mcp list` but never actually calls them in headless mode (forum #143045, #148397, confirmed against latest builds). The Crewship adapter reflects this honestly: `adapter_cursor.go` returns `SupportsMCP() == false`, which means the orchestrator skips `WriteMCPConfig` entirely — no `.cursor/mcp.json` is written. The `--approve-mcps` flag itself stays wired conditionally: `BuildCommand` still appends it whenever any MCP source is configured, so the moment upstream fixes headless MCP and `SupportsMCP` is flipped to `true`, MCP-equipped agents light up without a second commit. If a future Cursor release wires MCP into `--print`, flip `SupportsMCP` and the rest of the pipeline (config write, table row above) lights up automatically.
+
+### 2. Codex doesn't interpolate `${VAR}`
+
+If you write `env = { LINEAR_TOKEN = "${LINEAR_TOKEN}" }` to Codex's config, Codex passes the LITERAL string `"${LINEAR_TOKEN}"` as the env var to spawned MCP servers — they get the raw `${LINEAR_TOKEN}` string instead of the secret. Nor does Codex pass its own environment on: a stdio server starts with a few basics (`HOME`, `PATH`, `LANG`, …), the variables named in `env_vars` and the literal ones in `env` (measured on Codex 0.177.4).
+
+Crewship translates each variable:
+
+- `FOO: ${FOO}` is listed in `env_vars`.
+- `FOO: ${BAR}` or `FOO: "Bearer ${BAR}"` cannot be written for Codex, which has no way to rename a variable. The server is started through `/bin/sh`, which sets `FOO`, removes `BAR` and replaces itself with the server. The config holds names only, never the value.
+- A variable whose credential the agent does not have is left out, and the server log names it.
+- A name the shell reserves (`UID`, `PPID`, `OPTIND`, `IFS`, `BASH_ENV`, …) cannot be used together with a reference. The variable is left out and the server log names it.
+- The proxy variables of the crew's sidecar are passed on, so the server follows the crew's network policy.
+
+### Credentials assigned to an agent
+
+A credential assigned to an agent for one MCP server (instead of being named in the server's `env`) reaches the server only when the agent runs on Claude Code. On other CLIs the server starts without it and the run's activity shows a warning. For a stdio server, name the credential in `env` as `${NAME}`, or in `env_mapping` in a manifest, assign it to the agent, and remove the direct assignment; the warning stays until you do.
+
+### 3. OpenCode value files
+
+Cursor's `${env:VAR}` and Anthropic's `${VAR}` are NOT recognised by OpenCode. Crewship resolves the standard forms in headers and environment values itself, including substrings like `"Bearer ${LINEAR_TOKEN}"`, and stores each value in a private file that `opencode.json` names as `{file:...}`.
+
+### 4. Codex config in `$HOME`, not project root
+
+Codex's project-scoped `.codex/config.toml` is only loaded for "trusted" projects, with trust established interactively. Headless invocations skip it. Crewship writes to `/crew/runs/<slug>/<run-id>/.codex/config.toml` (HOME) so Codex picks it up unconditionally.
+
+## Verifying MCP config
+
+```bash
+crewship agent mcp <agent-slug> --resolved
+```
+
+Dumps the resolved MCP config that the adapter writes, in two labeled sections: the
+blob config (`crews`/`agents.mcp_config_json`, agent keys winning over crew keys) and
+the integration-table bindings (workspace/crew servers plus per-agent bindings, each
+line showing origin, transport, endpoint or command, and the bound credential). Useful
+for spot-checking env-var translation, file paths, and per-CLI schema differences
+before exec.
+
+## Adding an MCP server
+
+Crew settings → MCP Servers → Add. Crewship merges crew + agent configs and writes per-adapter via `mcp_writers.go`. Standard input format is the Anthropic/Claude shape — every other adapter's format is generated from it via the shared `normaliseMCPInputs` helper.

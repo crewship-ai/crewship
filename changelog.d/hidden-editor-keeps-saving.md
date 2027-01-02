@@ -1,0 +1,1 @@
+- **A Word or Sheet editor hidden by another tab of the side panel, or by closing it, is no longer slowed to about one step a second by Chrome.** Typing done just before is taken in as fast as while the editor is shown.

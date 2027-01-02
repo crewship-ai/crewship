@@ -1,0 +1,121 @@
+package api
+
+// Restore authorization beyond the bundle-to-workspace binding:
+//   - replace wipes the workspace and its membership, so it needs the
+//     workspace OWNER or an instance administrator, not just ADMIN;
+//   - a bundle whose manifest names no workspace cannot be bound to the
+//     caller's workspace, so only an instance administrator may restore it.
+
+import (
+	"bytes"
+	"context"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/crewship-ai/crewship/internal/backup"
+)
+
+// restoreAuthzRig is covBk2Rig with the one-time instance-admin bootstrap
+// already done. Otherwise the first admin lookup would promote the seeded
+// user, the OWNER of the only workspace, and every caller would look like
+// an instance administrator.
+func restoreAuthzRig(t *testing.T) (h *BackupHandler, userID, wsID, dir string) {
+	t.Helper()
+	h, userID, wsID, dir = covBk2Rig(t)
+	mustExec(t, h.db, `INSERT INTO app_settings (key, value) VALUES (?, 'test')`, instanceAdminBootstrapKey)
+	return h, userID, wsID, dir
+}
+
+// Nobody can replace a workspace in this version, whoever asks and also in a
+// dry run. A plain restore by an administrator goes on.
+func TestRestore_ReplaceIsRefusedForEverybody(t *testing.T) {
+	h, userID, wsID, dir := restoreAuthzRig(t)
+	path := covBk2WriteBundle(t, dir, wsID)
+	for _, instanceAdmin := range []string{"NULL", "'ADMIN'"} {
+		mustExec(t, h.db, `UPDATE users SET instance_role=`+instanceAdmin+` WHERE id=?`, userID)
+		for _, role := range []string{"ADMIN", "OWNER"} {
+			for _, dry := range []string{"true", "false"} {
+				rr := covRestorePost(t, h, userID, wsID, role, `{"path":"`+path+`","replace":true,"dry_run":`+dry+`}`)
+				if rr.Code != http.StatusConflict || !strings.Contains(rr.Body.String(), "cannot be replaced") {
+					t.Errorf("%s, instance role %s, dry run %s: %d %s", role, instanceAdmin, dry, rr.Code, rr.Body)
+				}
+			}
+		}
+	}
+	if rr := covRestorePost(t, h, userID, wsID, "ADMIN", `{"path":"`+path+`","dry_run":true}`); rr.Code == http.StatusForbidden {
+		t.Fatalf("a plain restore by ADMIN was refused; body=%s", rr.Body.String())
+	}
+}
+
+// writeAnchorlessBundle writes an inspectable bundle whose manifest has no
+// Contents.Workspace, as a hand-built or forged upload would.
+func writeAnchorlessBundle(t *testing.T, dir string) string {
+	t.Helper()
+	path := filepath.Join(dir, backup.BundleFileName(backup.ScopeCrew, "anchorless", time.Now().UTC()))
+	m := &backup.Manifest{
+		FormatVersion:           backup.FormatVersion,
+		CrewshipVersionAtBackup: "test-version",
+		Scope:                   backup.ScopeCrew,
+		ScopeLevel:              backup.ScopeLevelStandard,
+		CompatibleTargets:       []backup.Target{backup.TargetSameInstance},
+		CreatedAt:               time.Now().UTC(),
+		CreatedBy:               backup.Actor{UserID: "u", Email: "e@x", Role: "OWNER"},
+		Contents: backup.Contents{
+			Crews: []backup.CrewSummary{{ID: "crew-x", Slug: "x", Name: "X"}},
+		},
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	defer f.Close()
+	if err := backup.WriteBundle(f, m, bytes.NewReader([]byte("payload")), backup.WriteBundleOptions{NoEncrypt: true}); err != nil {
+		t.Fatalf("WriteBundle: %v", err)
+	}
+	return path
+}
+
+func TestAllowRestore_AnchorlessBundleDeniedOnPopulatedInstance(t *testing.T) {
+	h, userID, wsID, dir := restoreAuthzRig(t)
+	path := writeAnchorlessBundle(t, dir)
+
+	allowed, reason, err := allowRestore(context.Background(), h.db, path, wsID, false)
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if allowed {
+		t.Fatal("anchorless bundle allowed for a caller who is not an instance admin")
+	}
+	if !strings.Contains(reason, "instance administrator") {
+		t.Errorf("deny reason should say who may restore it; got %q", reason)
+	}
+
+	// Same for a files-only resume: the anchor check comes first.
+	if allowed, _, err := allowRestore(context.Background(), h.db, path, wsID, true); err != nil || allowed {
+		t.Fatalf("files-only anchorless restore: allowed=%v err=%v, want deny", allowed, err)
+	}
+
+	adminCtx := context.WithValue(context.Background(), ctxInstanceAdmin, true)
+	if allowed, reason, err := allowRestore(adminCtx, h.db, path, wsID, false); err != nil || !allowed {
+		t.Fatalf("instance admin: allowed=%v reason=%q err=%v, want allow", allowed, reason, err)
+	}
+
+	// Through the handler: a workspace OWNER is refused with 403.
+	rr := covRestorePost(t, h, userID, wsID, "OWNER", `{"path":"`+path+`","dry_run":true}`)
+	if rr.Code != http.StatusForbidden || !strings.Contains(rr.Body.String(), "names no workspace") {
+		t.Fatalf("OWNER anchorless restore: status=%d body=%s, want 403 naming the missing anchor", rr.Code, rr.Body.String())
+	}
+	// An instance admin who is also a member arrives without the router's
+	// mark; the handler must still recognise them from the users row.
+	if _, err := h.db.Exec(`UPDATE users SET instance_role = 'ADMIN' WHERE id = ?`, userID); err != nil {
+		t.Fatalf("promote: %v", err)
+	}
+	rr = covRestorePost(t, h, userID, wsID, "OWNER", `{"path":"`+path+`","dry_run":true}`)
+	if strings.Contains(rr.Body.String(), "names no workspace") {
+		t.Fatalf("instance admin anchorless restore refused by the anchor rule; status=%d body=%s", rr.Code, rr.Body.String())
+	}
+}

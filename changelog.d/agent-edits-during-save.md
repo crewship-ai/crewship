@@ -1,0 +1,1 @@
+- **Edits made to an agent while it saves are no longer lost.** The dialog stays open with them, and saving again changes the same agent, also a newly created one.

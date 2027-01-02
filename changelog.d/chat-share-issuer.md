@@ -1,0 +1,1 @@
+- ⚠️ **Behaviour change:** **A shared chat link works only while its issuer has full access.** It does not open while they are suspended or a guest. To keep a link working, have somebody else share the chat.

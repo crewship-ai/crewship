@@ -1,0 +1,1 @@
+- **Photos in App cards.** Cards with `"photos": true` show the photos kept beside each entry, such as a day in a diary: small ones in the card and the large one full screen. The owner decides with "Show to client" and "Hide from client" when a client sees an entry with photos.

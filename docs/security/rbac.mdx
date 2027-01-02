@@ -1,0 +1,672 @@
+---
+title: "Roles & Permissions"
+description: "5-tier role-based access control (RBAC) for workspaces, agent roles, and the Crewship equality philosophy."
+icon: "users"
+stability: stable
+tag: Stable
+---
+
+# Roles & Permissions
+
+Crewship implements role-based access control at two levels: **workspace roles** (human users) and **agent roles** (AI agents within crews).
+
+## Guest routine execution in v1
+
+Guests can use explicitly shared View, Results, Edit and Publish rights on
+routines and drafts. Publishing saves the reviewed version; it never launches
+execution. Guest-initiated runs of published routines are deferred from the v1
+contract. Routine runs in the supported v1 flow are initiated by team members
+or crew triggers, subject to their existing authorization and publication rules.
+
+Guest execution requires a separately qualified private runtime. A default
+installation refuses Guest run requests with HTTP 503 and code
+`restricted_runtime_unavailable`, without queuing or starting work. An
+administrator must explicitly configure the qualified runtime; a Run share
+alone does not install it. See the [private workflow contract](../specs/restricted-workflows.md).
+
+### Example of publishing and running a routine
+
+A Guest and a Member are preparing a weekly report. The Guest has **View**
+and **Edit** on the shared routine and can change the draft. To publish
+that draft, the Guest also needs **Publish** on the same routine. The
+server checks all three rights and the proposed definition. If publication
+succeeds, the report has a new version. No report has run yet.
+
+The Member wants to run it once. For a single manual run, a Member needs
+the `routine.run` capability. A Manager or higher meets the role check
+directly. The server still checks the run itself. The Guest's publication
+rights give neither person permission to start it.
+
+## Resource Access v1
+
+Resource Access v1 adds explicit resource sharing to the workspace roles below.
+**Guest** is the UI name for an account in restricted access mode, rather than
+another value in the workspace-role enum. Its restriction applies across the
+account; a grant does not change the account mode or grant a workspace role.
+
+The v1 release includes:
+
+- Per-object grants for agents, routines, and projects and their issues. An
+  unshared object remains unavailable through its supported Guest view. Routine
+  definition View, Results, Edit, Publish and Run are separate permissions.
+- Crew View/Use sharing for Guests and explicit Manage sharing for trusted
+  MEMBER/MANAGER recipients. Guest crew presets preview and confirm None,
+  View or Use; Manage remains a separate explicit share. View/Use covers current
+  and future agents, with each agent's authority and execution preflight still
+  required. Manage permits profile/configuration and ordinary membership, while
+  explicit role assignment/removal, deletion, budgets and workspace administration
+  keep their existing administrator guards.
+- Pages with their existing, separate ACL and issuer checks. This release does
+  not migrate Pages to the unified resource-grant model.
+- Routine Publish controls in the web UI, API and CLI. Publish requires Edit;
+  publishing also requires current View. Publishing a definition does not grant
+  execution. Existing triggers and member execution retain their own guards.
+- Atomic permission mutations and chained audit records, a sealed audit keyring
+  at rest, key rotation, tail verification and chain-break alerts. Verification
+  reports retain their distinction between verified continuation and older
+  unverified history; an alert or successful tail check is not proof that all
+  historical records have been verified.
+
+Resource sharing uses the same versioned policy across the web UI, API and CLI.
+Saved shares retain their issuers and become inactive when current issuer
+checks fail. Logout and revocation keep their existing account/session fences.
+For crew details, see [Guest sharing](#explicit-guest-crew-shares) and
+[trusted Manage](#explicit-trusted-crew-manage-shares); for audit operations,
+see [audit CLI](/cli/audit) and [encryption and rotation](/security/encryption).
+
+### Deferred to v1.1
+
+The following are **not delivered by Resource Access v1**:
+
+- Credential resource grants, including separate See, Use and Reveal rights.
+- Crews and workspaces as grant recipients; current resource grants target people.
+- A person Access card with complete inherited-source explanations and the
+  people × objects permissions grid. Existing explicit policy editors and the
+  Guest's own-access explanation do not provide that complete interface.
+- A universal leak guard across all GET routes and streams, and a universal
+  constant-query-count guard for resource lists.
+- Migration of Pages from their existing ACL to unified resource grants.
+- Guest execution of published routines and its provider-backed acceptance.
+  In a default installation, without a qualified restricted runtime, this
+  execution remains unavailable and Run is rejected with HTTP 503 before work
+  is created. Guests can still view shared definitions/results, edit shared
+  drafts and publish with the required rights. Members or existing triggers
+  start runs under the crew's normal execution policy.
+
+**Known risk accepted for this release:** there is no universal GET/stream leak
+or list-query-count guard. Existing leak regressions cover individual features
+where implemented, including the projects/issues response-body checks; they do
+not establish coverage of every read route or stream. Feature-specific SQL
+query-count tests likewise do not establish a universal performance guarantee.
+Enterprise phase 1 remains a separate scope; this release does not claim it.
+
+## Workspace Roles (Human Users)
+
+The table describes the trusted workspace-role baseline; restricted Guest mode
+and explicit resource grants apply the additional boundaries described above.
+Users are assigned one of five roles within a workspace:
+
+| Role | Level | Permissions |
+|------|-------|-------------|
+| **OWNER** | Highest | Full control, billing, delete workspace |
+| **ADMIN** | High | Manage users, crews, credentials, integrations |
+| **MANAGER** | Medium | Create and manage crews, view credentials |
+| **MEMBER** | Standard | Read access to the workspace's shared data. Private and group chats and what comes from them, agent memory and agent logs have [their own rules](#who-can-read-a-private-chat) |
+| **VIEWER** | Lowest | The same read access as MEMBER |
+
+Roles are defined as the `OrgRole` enum in the Prisma schema:
+
+```prisma
+enum OrgRole {
+  OWNER
+  ADMIN
+  MANAGER
+  MEMBER
+  VIEWER
+}
+```
+
+### Permission Mapping (Code Implementation)
+
+The `canRole()` function in Go (`internal/api/helpers.go`) maps roles to internal actions, grouped into three permission tiers:
+
+| Action | Allowed Roles | Used For |
+|--------|---------------|----------|
+| `read` | All authenticated members | View crews, agents, missions |
+| `create` / `update` | OWNER, ADMIN, MANAGER | Create and update crews, agents, credentials, missions |
+| `manage` / `delete` | OWNER, ADMIN | Delete resources, manage members, update settings |
+
+<Note>
+  In the current implementation, MEMBER and VIEWER have identical permissions (both map to `read` only). The distinction exists in the schema for future granularity (e.g., MEMBER may gain `send_message` or `run_agent` permissions).
+</Note>
+
+### Who changes an agent
+
+OWNER and ADMIN change every agent. A MANAGER changes the agents they created and the agents of crews where they hold the ADMIN or OWNER role. The same rule covers the agent's settings, persona, skills and integrations. The persona of a whole crew needs MANAGER and membership in that crew.
+
+The same rule covers skills and the crew's lead. Importing a skill that already exists replaces its text only when you may edit every agent that uses it, and making an agent the lead of a crew requires that you may edit the lead it replaces.
+
+### Mutation routes declare their role at registration (complete mediation)
+
+Every state-changing endpoint (`POST`/`PUT`/`PATCH`/`DELETE`) declares the
+role it requires **at route registration**, and a single middleware enforces
+that declaration before the handler runs. This is Saltzer & Schroeder
+*complete mediation*: authorization is a property of the route table, not a
+hand-placed check a new handler might forget.
+
+Workspace-scoped mutations register through `authedMut(method, pattern, role, handler)`
+(`internal/api/rbac_routes.go`), which records `{method, pattern, role}` into a
+walkable table and mounts the route behind `RequireAuth → RequireWorkspace →
+requireRoleMW(role)`. The declared role is one of:
+
+- **`create`** — `MANAGER`+ (the create/update tier). A `MEMBER`/`VIEWER` is refused `403`.
+- **`manage`** — `ADMIN`+ (the manage/delete tier, e.g. workspace/member administration, feature flags, backups, approvals, hooks, GDPR data deletion).
+- **`self`** — self-scoped: the handler enforces ownership by `user_id` (own preferences, reactions, a saved view the caller owns, inbox items the caller can see).
+- **`agent-editor`** — whoever may edit the agent in the path: OWNER, ADMIN, or a MANAGER who created the agent or holds the ADMIN or OWNER role on its crew. Declared by every route that changes an agent's settings, persona, skills, integrations, avatar or webhook secret.
+- **`inline`** — the handler runs a layered gate the middleware must not pre-empt: the role-**or**-capability gate (a `MEMBER` holding an explicit capability passes) or the per-agent owner / per-crew-elevation gate. The middleware guarantees workspace membership and passes through; the handler decides.
+
+`manage` does not include editing other people's Pages and artifacts. An ADMIN
+or OWNER reads them, and the read is audited; changing one needs ownership, the
+owning crew or a `write` grant, which they may give themselves (audited). See
+[Administrators read, and edit only with Edit](/guides/pages#administrators-read-and-edit-only-with-edit).
+A Page write decides the right again in the transaction that stores the change:
+if it was taken away after the request arrived, the answer is 403 and nothing
+is stored.
+
+Control-plane mutations gated at `MANAGER`+ include crew-template deploy, crew
+policy, routine execution/control (`run`, `replay`, `bulk_replay`, `signal`,
+`metadata`, `dry_run`, `test_run`, tags, step overrides), checkpoints, agent /
+crew persona edits, and crew-composition suggestions.
+
+<Note>
+  Two tests make this a **build-time invariant**
+  (`internal/api/route_authz_invariant_test.go`):
+  `TestEveryMutationRouteDeclaresRole` walks the recorded route table and fails
+  if any mutation route lacks a declared role, and
+  `TestNoLegacyAuthedMutationRegistration` fails if a mutation route is
+  registered through the old `authed(...)` chain instead of `authedMut` /
+  `authedSelfMut`. Adding a new mutation route without declaring its role
+  **fails the build** — the omission that previously slipped past review can no
+  longer ship. The pre-existing inline `requireRole` / `canRole` checks are
+  kept as belt-and-suspenders behind the middleware.
+</Note>
+
+The X-Internal-Token sidecar surface and the public token/HMAC dispatch routes
+(webhooks, waitpoint callbacks, bootstrap/signup) are a separate trust boundary,
+each uniformly mediated by its own single wrapper, and are out of scope for the
+workspace-role invariant.
+
+### Signup Control
+
+New user registration is controlled by the `CREWSHIP_ALLOW_SIGNUP` environment variable (or `auth.allow_signup` in YAML config). When disabled, only existing users can invite new members.
+
+## Agent Roles
+
+Every AI agent has one of two functional roles:
+
+<CardGroup cols={2}>
+  <Card title="AGENT" icon="robot">
+    Individual contributor. Executes tasks, writes code, runs tools. The standard role for most agents.
+  </Card>
+  <Card title="LEAD" icon="crown">
+    Crew orchestrator. Assigns tasks to agents, creates missions, monitors progress. Has access to the full sidecar API.
+  </Card>
+</CardGroup>
+
+### Agent Role Capabilities
+
+| Capability | AGENT | LEAD |
+|-----------|-------|------|
+| Execute tasks | Yes | Yes |
+| Use memory | Yes | Yes |
+| Peer queries | Yes | Yes |
+| Assign tasks | No | Yes |
+| Create missions | No | Yes |
+| See crew members | Via peers | Full list |
+
+### The Equality Principle
+
+<Note>
+  Agent roles are **functional, not hierarchical**. A Lead is an equal colleague with orchestration responsibility -- not a boss. This is a core Crewship philosophy.
+</Note>
+
+The system prompt for each role reflects this equality:
+
+**AGENT:**
+> You are part of a crew on the Crewship -- an expedition with a shared purpose that transcends any individual.
+
+**LEAD:**
+> You are a crew member with orchestration responsibility. You are not a boss -- you are an equal colleague who carries the soul and mission of the expedition to the whole team.
+
+## Who can read a private chat
+
+A private or group chat is not hidden from the people responsible for the workspace.
+
+| Who | Reads it | Writes in it |
+|---|---|---|
+| Its author | Yes | Yes |
+| People added to a group chat | Yes | Yes |
+| OWNER, ADMIN | Yes, recorded | Yes |
+| MANAGER | Yes, recorded, across the whole workspace | No |
+| Other members, viewers and guests | No | No |
+
+For a MANAGER this covers the messages, the live reply, the chat list, message
+search and the journal. The chat page says so in place of the message box. A manager cannot rename, delete, share or continue the
+chat, and gets no access to its attachments through it. Credential values, private artifacts, a chat that works on a private artifact,
+memory and terminals keep their own rules.
+
+On these surfaces every read through a role, including one by an OWNER or
+ADMIN, is written to the audit log as `chat.oversight_read` before anything is
+sent. If the record cannot be written, nothing is sent.
+
+Reading a routine run through a role is recorded as `run.oversight_read`: a run
+from somebody else's private chat, or one whose start was not recorded. It is one
+record an hour per person and run, for the run page, its files and every list
+together, and one for a start that still waits in the queue. A run you started, a
+run that belongs to the workspace and a run from your own chat leave no record. An answer
+that does not carry the run, such as an error or a list that ends before it,
+leaves none either.
+
+Asking to repeat such a run is recorded each time, before anything starts, with
+`surface` `run_replay` and `result` `requested`. Without the record nothing
+starts. A change to the run's metadata and its record are written together, or
+neither is.
+
+The record covers the
+surfaces above, not every place where such text can appear. Owners, admins and
+managers also meet text from private chats in work agents hand
+to each other, in questions and approvals, in the errors and logs of agent runs and in agent
+memory. Those reads are not recorded, and neither are chat attachments opened by
+an OWNER or ADMIN, or counts. The
+record holds who read, when, in which workspace, the id of the chat, their role,
+the place (`surface`) and the result. It never holds text, search words or
+titles. A chat or a journal entry that is opened is recorded at most once a
+minute per person; lists, searches, live streams, automation previews and notifications from the journal at most
+once an hour per person, chat and place. For a chat that is followed live, the
+record says that the person was allowed to follow it, not that they read what
+came.
+
+```bash
+crewship audit --action chat.oversight_read
+crewship audit --action run.oversight_read
+```
+
+## Agent access to artifacts from chat
+
+Behind the workspace feature flag `artifact_agent_access_modes`, on by
+default (`crewship feature-flag disable artifact_agent_access_modes` turns it
+off for one workspace). Native Sheets and other Craft documents also follow the
+instance switch for agents in Word and Sheet (on wherever an application is
+installed; `crewship admin instance applications disable agents`): while an administrator has it off, agents in every workspace lose the Word and
+Sheet tools and a message that attaches such a document for an agent is refused
+at once, also where the workspace turned the flag on itself. The switch does
+not stop two things: work on one document that a person explicitly approved (an
+exact-run consent or a mandate), and, in a workspace that turned the flag on
+itself, reading a document the agent was already given. With the instance switch on,
+a native Sheet attached to a message in the person's own private chat works
+even where the flag's instance default is off, unless the workspace has an
+explicit override turning it off. Every other rule below needs the flag. With it off the `artifact_refs` message key is ignored, and turning it off later
+starts already-referenced runs the ordinary way, binding nothing.
+
+- An agent reaches an artifact from a chat run only through a **structured
+  reference** the human attached to the message (a composer chip, resolved by
+  the server when the message is sent), never through text the model reads.
+- The server checks each reference against the human **as an ordinary
+  member**. Access the human holds only through the ADMIN or OWNER role is
+  never delegated.
+- A refused reference gets one error whether the artifact is missing,
+  unreadable or in another workspace.
+- Only the human message admission records references and binds them to the
+  run, checking each one again at run start. Database triggers refuse any
+  reference that is not the human's own message and workspace page, and any
+  other run scope row. Agents and internal tokens cannot widen it.
+- References are accepted only in the human's own private chat with the agent.
+- With the flag on, a chat run reads an artifact only if it was attached, was
+  created by the agent in this chat and is still the human's, or the agent
+  holds its own grant on it; the human's member-level access is rechecked on
+  every use. An attached artifact is read only, except a native Craft
+  document attached with **Allow agent edits**. Other writes are limited to the
+  human's own artifacts that the agent created in this chat or was given
+  through "edit with agent"; agents never share or publish.
+- The owner of a private native Craft document can grant one named live agent
+  `read`, `propose` or `write` on it; the document stays private, and every
+  other grant on a private page is refused (409). Only the owner's own browser session
+  may add or remove it, never a token, an agent or a workspace administrator.
+  The grant counts only for a run that answers a message the owner wrote in
+  their own private chat with that agent, never in a group chat, a routine or
+  delegated work, and only while the owner who issued it still owns the document. It is
+  read again on every call and in the transaction that saves. The journal
+  records each change by identifiers, without the document's name.
+- A folder can let the agents of its owning crew read its non-private
+  pages (`crewship page folder agent-access`, or **Can suggest** / **Viewer** in Folder settings; admin or the crew's
+  MANAGER+). Never edit, never another crew's agents, never Personal pages;
+  in a chat run the human's access is still required. At `propose`, agents
+  can read; on Docs they can propose changes for an editor to accept: only
+  through the human's explicit iteration request, only while the human edits
+  the Document as an ordinary member (never through the ADMIN or OWNER role),
+  re-checked on every proposal, and accepted only by a person with Edit. The
+  run never commits, checkpoints or accepts through a folder. On every other
+  kind `propose` is the same as `read`; the folder dialog says so and offers
+  **Can suggest** only for the kinds the server names in
+  `agent_propose_kinds` (Docs).
+  On an artifact with versions, a Design included, the folder opens only the
+  shared one, with its files, comments, data and export, even when the agent
+  works for the owner or an editor. A Doc has no shared version: the agent
+  reads what every viewer of the Doc reads. An artifact attached to the message, or a grant to the agent, is
+  not narrowed by this.
+- With the flag on, a run under any propose mandate (every iteration on a
+  schema 4–6 Document: through a page grant, a folder at `propose`, or on the
+  human's own Document) cannot take or renew a Document's writer lease, so it
+  can never block a person who edits or accepts; it may still release one.
+- A run without a human (a routine a person started, a schedule's fire, an
+  agent's webhook or cron run) reaches artifacts only
+  when crewshipd recorded the run (agent, crew, trigger, source) before its
+  agent started and minted a random capability for that one run. A
+  schedule's fire (cron or "run now") counts only when a person created the
+  schedule or last changed what it runs (cron, timezone, inputs, target,
+  pin, wake check) with their own session or CLI token, and when each step
+  starts that person still holds the same membership (not left and
+  rejoined), a MANAGER+ role, trusted (not restricted) access, is not
+  suspended and has had no access revocation since. Enabling, disabling or
+  renaming a schedule, or changing its failure limit, catch-up policy or
+  spread, does not change its creator. A schedule an agent
+  saved, or one saved before the creator was recorded, never counts until a
+  person changes what it runs. A step already running keeps its capability
+  until it ends (at most 2 hours); a run resumed after a wait or approval
+  gets none. A delayed or
+  debounced run, a queued occurrence, a webhook, `call_pipeline`, an issue,
+  an automation or another agent records nothing and reaches no artifact,
+  and neither does a routine an agent authored, whoever runs it. A sidecar
+  restart loses the run's capability: later calls get 403
+  `run_capability_lost` and the run reaches nothing more. The
+  capability goes to the crew's sidecar, never the agent's environment, and
+  ends with the run (its end, its terminal journal entry, or its own timeout
+  plus 5 minutes, at most 2 hours).
+  A run token alone is not enough, because the crew container holds the key
+  that derives run tokens for any agent and run of the crew. Such a run reads
+  only artifacts its agent holds its own live grant on, or non-private pages
+  of a folder that lets its crew's agents read, never Personal artifacts and
+  never anything through a role. A routine a person started also needs that
+  person's own access, checked on every use: they must be able to read the
+  artifact as an ordinary member (access held only through the ADMIN or OWNER
+  role does not count), and to edit it for a write or for an unshared latest
+  version. It ends when they lose that access, leave, are suspended, become
+  restricted or have their access revoked. Work such a routine hands on (a task
+  for another agent, a question to one, or an issue or comment that wakes one)
+  stays that person's: the next agent opens the project source of a Page only
+  if they may edit it, however many times the work is handed on, and nothing
+  once they can no longer be confirmed. "Run now" on a schedule always runs the
+  schedule's saved inputs and is not the start of the person who pressed it;
+  a run started through the run API is always its caller's own start, whatever
+  `triggered_via` says. A scheduled run needs
+  the same access from the person who saved the schedule, besides their
+  standing above; for a schedule set on an agent itself that is whoever last
+  saved its time or prompt; turning it on or off changes nobody. They vouch for
+  what they saved: when the agent's instructions, model, tools, skills,
+  integrations or persona changed since, the schedule runs without artifacts
+  until a person saves it again. For a routine's schedule that covers its
+  definition, every agent its steps name (in any branch, loop or check), and the
+  same for each routine it calls; one that cannot be found counts as changed.
+  Nobody vouches for a script's file, which can change without the routine: a
+  scheduled routine with a script step, its own or in a routine it calls, runs
+  without artifacts, and its history says so. A person who starts such a routine
+  themselves vouches for the script's file as it is at that moment too. What a
+  script prints reaches a later agent step marked as untrusted data, however the
+  routine started.
+  A run that may reach artifacts without a person reads no memory, neither the
+  agent's nor the crew's, because others may write there. Crewship saves none for
+  it and feeds no learning from it either, and the same goes for a chat run once it
+  opened an artifact
+  that was attached or that its agent has standing access to. In a chat where any
+  run did so, later messages feed no automatic learning (outcome summary,
+  learning after the run) either. The agent can still save to memory in such a
+  later message; it is told to do so only when a person asks for it in that chat
+  and to say what it saved, which is an instruction and not a guarantee. Other
+  runs keep theirs. All of this is about writes through Crewship, see
+  [what a process in the container can change](/guides/agent-memory#common-pitfalls).
+  When Crewship cannot confirm that a run may write memory, nothing
+  is saved and the agent is told so. A schedule with no
+  recorded person, one an agent changed last, or one changed after the run began
+  reaches nothing. A webhook's run needs the same access and standing from the
+  person who issued the agent's webhook secret or last confirmed it, and the
+  agent must be set up as it was then. Someone who may issue a secret can confirm
+  the current one (`crewship agent confirm-webhook-secret`) and then vouches for
+  it; the sender changes nothing. A secret nobody has vouched for since the
+  upgrade, or the replaced secret of a rotation overlap, reaches nothing.
+  Replaying a run reaches artifacts only when the original was a person's own
+  start, never for a scheduled run. All
+  of this applies only in a workspace that turned the flag on itself: the
+  instance default opens chat, never a run without a person. Such a run
+  reaches at most `run_read_limit` distinct artifacts
+  per run (429 `artifact_run_limit`). A run a webhook started only reads. Any
+  other writes only through a live `write` grant the artifact's owner gave the
+  agent on that artifact, never through a folder, and none does create, share, restore, comment or touch dashboard
+  data. Not solved: agents of one crew container share UID 1001, so a
+  sibling that steals another agent's run token (for example from
+  `/proc/<pid>/environ`) also gets that run's capability through the
+  sidecar. The capability adds nothing beyond the token; this is the same
+  exposure chat runs have.
+- Taking access away stops further reads. It does not erase what an agent already
+  read: its memory, its earlier answers, and files it wrote stay. The security
+  boundary is the crew: its agents share one container and its files, so give an
+  agent access only to what its whole crew may know.
+- One run reads at most 50 distinct artifacts through standing access and
+  creates at most 25. A workspace that saved a policy (`crewship workspace
+  artifact-policy`) can set other limits, and there a crew also creates at most
+  20 pages per hour unless it set another number. Without a saved policy there
+  is no hourly limit.
+- A Design is reached the same way as an artifact project. A run reads the
+  version its human is entitled to: the shared version for a Viewer or
+  Commenter, the latest for an Editor (edit held only through the ADMIN or
+  OWNER role does not count). In a project a person with Edit can also open the
+  shared version by its number; a run acting for them cannot. Through "edit with
+  agent" a run also changes a Design its human does not own, if that human has
+  Edit there themselves and the Design's owner gave the agent Edit. Agents still
+  never create a Design.
+- Word documents, Sheets (GridCraft) and Mooring documents are read through
+  the run's scope like any other artifact, with the human's own read of that
+  kind rechecked on every use: a Word document as an ordinary member reads
+  it, a Sheet only as its owner or an owner-named editor, a Mooring document
+  only as its owner. Agent grants and folders never reach a Sheet or Mooring
+  document. Changing one still needs its own exact-run consent (a drafting or
+  iteration consent, or a mandate), which binds every write's targets, base
+  revision and lease, so an agent write under another person's lease ends as
+  a proposal, never a direct edit. Without it a Sheet or Mooring change
+  answers `proposal_required` and a Word document change is refused; no lease
+  is taken. The run sidecar forwards only a single `page_id` on the Word
+  draft view (`crewship doc draft view --page`) and refuses every other
+  query; the server alone decides reach, and an unreached page is answered
+  like a missing one. Scope reach serves only that view: a Word document's
+  export, comments and checkpoints are never read through it, and a page one
+  of the run's own consents names is served by that consent alone, with its
+  block limit. With the flag off the server refuses all of this as before,
+  but some refusals now come from the server instead of the sidecar, with
+  another status or body (listed in `docs/specs/pages.md` §7.1c). Native Word
+  and Sheet Craft tasks are unchanged.
+- Every access through this path is audited as `artifact.agent_run_accessed`,
+  naming the human the agent acted for, the agent, run, reach and operation,
+  in the same transaction; no audit record, no access. This covers artifact
+  projects, Designs, Word documents, Sheets and Mooring documents (under a
+  consent or mandate with reach `consented`, a created Word document with
+  `created`, a read through the scope with its reach, a Docs proposal through
+  a folder with `folder`). A Docs proposal is recorded with operation
+  `propose`, never `write`.
+  A run without a human has no user on the record; its metadata names the
+  trigger and source, a scheduled run also its `schedule_id`, and a routine a
+  person started that person as `started_by_user_id`.
+  With the flag off, an access under an exact-run consent or mandate is
+  recorded the same way.
+  Reads and writes are recorded once per run and artifact, creates every
+  time. Native Craft tasks are not covered. An agent opening the project source
+  of its crew's Page for a person is recorded the same way, with reach `crew`,
+  and is refused when that person may not edit the Page. Read them with
+  `crewship audit --action artifact.agent_run_accessed -f json`.
+
+Specification: `docs/specs/pages.md` §7.1c.
+
+## Panel rules on Pages
+
+`refresh:` on a panel runs a routine; `wake:` and `on_failure:` create an issue
+in a crew. Adding or changing one needs the right to do that directly, in
+addition to the right to edit the page:
+
+| Panel field | Needed to add or change it |
+|---|---|
+| `refresh:` | MANAGER or above, or the `routine.run` capability |
+| `wake:`, `on_failure:` | MANAGER or above, or the `issue.create` capability |
+| `public: true`, or the owner, producer or schema of a public panel | The page's owner, a MANAGER or above in the crew that owns it, a holder of that crew's Manage grant, or a workspace ADMIN or OWNER |
+
+A command-line token limited to scopes also needs the scope of the direct action
+to add, change or allow one: `workspace:admin` for `refresh:` and `public:`,
+`crews:write` for `wake:` and `on_failure:`.
+
+Anyone who may edit the page may change everything else on it, and may remove a
+rule. A rule acts for the person who set it, and only while they are an active
+member who still holds the right; otherwise it does nothing and the page's
+owner, or the managers of the crew that owns it, are told why.
+
+A rule in a page an agent or a routine saves never acts by itself, whoever
+started the run and whatever the crew's autonomy level. The page is created, the
+rule is on hold, and it starts after a person who holds the right allows it.
+Rules an agent saved before the upgrade keep acting with the current authority of
+the crew that owns the page, while the agent is in that crew.
+
+A rule stays with the crew it was set for. If the crew's slug is given to another
+crew, the rule waits to be allowed again.
+
+Allowing is a decision about one rule: **Allow** in the page editor, or
+`crewship page rule approve`. Saving the page, rolling it back or publishing it
+does not allow a rule that is on hold, and neither does editing it: the edited
+rule waits with its new content. A rule brought back by a rollback, and one
+in a project draft that no person with the right wrote, start on hold as well.
+Each approval is in the audit log and in the hash-chained journal as
+`page.rule_approved`, with the person who gave it. Agents, routines and services cannot approve. A command-line token acts
+as the person it belongs to, so an approval made with it is recorded as theirs.
+
+A public link shows a panel only while the person who marked it public may still
+publish the page and can see the panel. A panel an agent marked stays
+off public links until a person with the right approves it.
+
+Specification: `docs/specs/pages.md` §7.1d and §7.3.2.
+
+## Internal API Authentication
+
+The internal API (sidecar-to-crewshipd communication) uses token-based authentication:
+
+```
+X-Internal-Token: {auto-generated-64-char-hex-token}
+```
+
+This token is:
+1. Auto-generated cryptographically at startup if not configured
+2. Passed to sidecar processes via the IPC config
+3. Verified on every internal API request
+
+<Warning>
+  Never hardcode the internal token. The auto-generation ensures each deployment gets a unique token. If you need to set it explicitly (e.g., for multi-server setups), use `CREWSHIP_INTERNAL_TOKEN`.
+</Warning>
+
+## Container Security Boundaries
+
+Agent processes run as UID 1001, while the sidecar runs as UID 1002. This prevents agents from:
+
+- Reading the sidecar's credential store
+- Modifying network policy configuration
+- Accessing the IPC token
+- Tampering with the proxy's authentication headers
+
+See [Container Isolation](/security/container-isolation) for details.
+
+## Credential Access Control
+
+Credentials are protected by multiple layers, but neither assignment nor
+delivery has one universal shape:
+
+1. **Workspace scoping:** Every credential belongs to a workspace, and each
+   delivery query proves the receiving agent belongs to that workspace.
+2. **Three delivery sources:** An agent can receive a credential from an
+   explicit `agent_credentials` grant, a resolved binding scoped to an agent,
+   crew or workspace, or a legacy `credential_crews` link. An explicit grant
+   is the most specific source; it is not the only source.
+3. **Encryption at rest:** Secret material uses AES-256-GCM with versioned
+   keys.
+4. **Channel-specific delivery:** Supported reverse-proxy routes keep the real
+   provider key in the sidecar. OAuth/CLI tokens, file credentials and API keys
+   for adapters without a routable endpoint can enter the agent environment or
+   `/secrets` tree. See the [adapter matrix](/guides/credentials#adapter-delivery-matrix).
+5. **Optional Keeper mediation:** Keeper is off by default. When enabled, the
+   delivery-policy table withholds `SECRET` credentials and mediates their use;
+   other known credential types are not Keeper-gated today. L1-L4 changes the
+   decision policy for a Keeper request, not whether every credential type is
+   delivered at boot.
+6. **Audit:** Delivery, Keeper, lease, reveal and mutation paths emit audit
+   records. A direct read by a process that already holds an env/file value is
+   not a new brokered access event and cannot be logged as one.
+
+Agents in one crew share UID 1001. These rules constrain what Crewship delivers
+to a token identity, but do not make sibling agents separate OS principals; a
+running sibling can steal direct credential material or another agent's bearer
+token from the shared process space.
+
+## JWT Authentication
+
+User authentication uses JWT tokens signed with `NEXTAUTH_SECRET`:
+
+- WebSocket connections use short-lived tokens (`ws_token_expiry`, default 5 minutes)
+- API requests use session-based JWT tokens
+- Token validation is handled by the middleware layer
+
+
+## Explicit Guest crew shares
+
+Workspace OWNER/ADMIN users can open **Share** in a crew's Settings profile,
+or select **Crew** in a person's resource Access editor. These controls use the
+same member-policy API as `crewship share crew` and `crewship unshare crew`.
+They change only explicit View/Use shares for Guest accounts and preserve all
+other resource operations. Saving a share never changes the person's account
+mode or grants a crew role.
+
+View shares crew identity and current agent identities/status. Use additionally
+shares Chat and Run for current and future agents in that crew, with each
+agent's authority and execution preflight still required. Newly added agents
+become discoverable. Neither choice grants Delegate, credential visibility,
+existing conversations, activity or crew administration. Execution can still use the
+crew's configured credentials after normal preflight. The sharing dialog states
+this dynamic audience before the administrator saves it.
+
+Saved grants keep their issuer. An inactive share requires an explicit
+**Reissue as me** choice; a revision conflict requires reloading and reviewing
+the current policy. A Guest can see the crew source and an explanation of inherited agent capabilities in
+**Settings → Your access**, without receiving access to another person's policy.
+
+## Explicit trusted crew Manage shares
+
+The crew **Share** dialog also displays trusted recipients. OWNER/ADMIN can
+select **Manage crew** for a trusted MEMBER or MANAGER. The person Access
+editor also offers Crew / Manage for these trusted recipients, using the same versioned
+member-policy API and `crewship share crew --operation manage` CLI. The control
+preserves trusted mode and shares for other resources. It does not grant a crew
+role, agent Delegate, credential visibility or additional reveal scope.
+
+Manage permits that crew's profile/configuration and ordinary membership,
+without assigning/removing explicit crew roles, deleting the crew, changing
+budgets/policy or administering the workspace. Saved inactive shares remain
+visible after a recipient becomes VIEWER, ADMIN or OWNER: they can be removed,
+but a new or reissued Manage share requires a trusted MEMBER/MANAGER. The API
+rechecks current recipient and issuer authority on every save. Conflicts require
+an explicit reload, and account mode is never changed by the Share dialog.
+
+A trusted recipient with a currently allowed Manage share sees **Add Member**
+and **Remove** for ordinary crew members in Crew Settings. Memberships with
+an explicit crew role can be removed or edited only by the existing
+administrator controls. The UI checks the signed-in actor's own effective
+access and hides grant-based controls while checking, after a failed refresh,
+or after an account, crew or workspace switch. The API remains authoritative
+and rechecks every mutation; an earlier successful display never authorizes a
+later request. Budgets, deletion and workspace administration keep their guards.
+The corresponding CLI commands remain `crewship crew member add` and
+`crewship crew member remove` under the same server policy.
+
+Losing management authority closes and discards an open Add Member draft.
+Losing the administrator floor also discards an open role editor, even if an
+ordinary Manage share remains. Restoring access never reopens those drafts.

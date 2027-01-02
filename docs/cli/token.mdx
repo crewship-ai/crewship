@@ -1,0 +1,152 @@
+---
+title: "Token"
+description: "Manage CLI authentication tokens — list, create, revoke, rotate, validate."
+icon: "key"
+stability: stable
+tag: Stable
+---
+
+# Token
+
+Manage the CLI-token surface (`/api/v1/auth/cli-tokens`). These are the long-lived bearers `crewship login --token` consumes and that you create in **Settings → CLI tokens** in the web UI. Tokens are user-scoped, not workspace-scoped — every subcommand clears `WorkspaceID` on the client.
+
+```bash
+crewship token <subcommand> [flags]
+```
+
+<Note>
+  Defined in `cmd/crewship/cmd_token.go`. All subcommands require an active login.
+</Note>
+
+## Subcommands
+
+| Command | Description |
+|---|---|
+| `list` | List your CLI tokens with last-used and staleness flags. |
+| `create [name]` | Mint a new token (the full bearer is shown once). |
+| `revoke <token-id>` | Revoke a token immediately. |
+| `rotate <token-id>` | Create a replacement token, then revoke the old one. |
+| `validate` | Confirm the active token is still valid. |
+
+---
+
+## `crewship token list`
+
+`GET /api/v1/auth/cli-tokens`. Columns: `ID` (first 12 chars), `NAME`, `SCOPES` (comma-separated, or `all` for a token that carries your full role), `CREATED`, `LAST USED`, `STATUS`.
+
+```bash
+crewship token list
+crewship token list --format json
+crewship token list --warn-stale-days 30
+```
+
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--warn-stale-days` | int | `90` | Flag tokens older / unused longer than N days. `0` disables the staleness check. |
+
+---
+
+## `crewship token create [name]`
+
+`POST /api/v1/auth/cli-token`. Name defaults to `"CLI token"`. Returns the full bearer **once** — stored only at creation.
+
+```bash
+crewship token create
+crewship token create "ci-runner"
+```
+
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--output-file <path>` | string | (unset) | Write the bare token to this file (mode `0600`) instead of stdout. Stdout gets only a confirmation line. |
+| `--quiet` | bool | `false` | Print **only** the bare token to stdout (for `$(...)` capture); the "sensitive" advisory rides stderr. |
+
+Output (default mode — the token value and its warning go to **stderr**, the metadata to stdout, so a naive `> file` redirect doesn't silently persist the bearer):
+
+```
+Token created: ci-runner
+ID:     tok_abc12345
+Token:  crewship_cli_eyJ...
+
+Store this token securely — it won't be shown again. (Use --output-file to write it straight to a 0600 file, or --quiet for capture.)
+```
+
+<Tip>
+  The bearer is stored only at creation. Capture it now — there is no way to retrieve it later. For CI, prefer `--output-file` (0600 file) or `TOKEN=$(crewship token create --quiet)`.
+</Tip>
+
+---
+
+## `crewship token revoke <token-id>`
+
+`DELETE /api/v1/auth/cli-tokens/{id}`. Prompts for confirmation unless `-y`.
+
+```bash
+crewship token revoke tok_abc12345
+# ✓ Token revoked.
+crewship token revoke tok_abc12345 --yes   # skip the prompt (CI)
+```
+
+| Flag | Short | Type | Default | Effect |
+|---|---|---|---|---|
+| `--yes` | `-y` | bool | `false` | Skip the confirmation prompt. |
+
+<Warning>
+  Anything still using the token starts getting 401 immediately. Update clients before revoking.
+</Warning>
+
+---
+
+## `crewship token rotate <token-id>`
+
+Atomic-ish replacement: creates a new token (carrying the old name with a rotation timestamp suffix), prints it, then revokes the old. No dedicated server rotate endpoint exists — this is the same shape the web UI uses.
+
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--name <text>` | string | `"<old name> (rotated YYYY-MM-DD)"` | Override the new token's name. |
+| `--output-file <path>` | string | (unset) | Write the bare new token to this file (mode `0600`) instead of stdout. |
+| `--quiet` | bool | `false` | Print only the bare new token to stdout (for `$(...)` capture); advisory goes to stderr. |
+
+```bash
+crewship token rotate tok_abc12345
+crewship token rotate tok_abc12345 --name "ci-runner v2"
+crewship token rotate tok_abc12345 --output-file ~/.crewship-ci-token
+```
+
+<Warning>
+  Safety notes (printed in `--help` and embedded in the rotation flow):
+
+  - The new token is printed **before** revoke is attempted. If revoke fails, the new one is already valid — re-run `crewship token revoke <old-id>` manually to finish.
+  - We do **not** roll back the new token on revoke failure — that would leave you with neither.
+  - Anything still using the old token will start getting 401 the moment revoke lands. Update clients first, then rotate — or rotate then immediately update clients.
+</Warning>
+
+Errors:
+
+- **`token <id> is already revoked`** — pick a different token or just `create` a fresh one.
+- **`token <id> not found (run 'crewship token list')`** — typo or the token belongs to another user.
+- **`revoke old token (new token IS active, re-run 'crewship token revoke <old-id>'): <err>`** — exactly the case described above; the new token is fine, finish manually.
+
+---
+
+## `crewship token validate`
+
+`GET /api/v1/auth/cli-token/validate`. Returns `user_id`, `email`, and (when present) `expires_at`.
+
+```bash
+crewship token validate
+# ✓ Token is valid.
+#   User: petra@example.com
+crewship token validate --json
+```
+
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--json` | bool | `false` | Emit machine-readable JSON to stdout instead of human-readable text. |
+
+`401` / `403` map to `token is invalid or expired`.
+
+## See also
+
+- [`crewship login`](/cli/login) — how a token becomes the active credential.
+- [`crewship whoami`](/cli/login) — confirm which token/identity is in use.
+- [`crewship config`](/cli/config) — view/edit the `token` key in `cli-config.yaml`.

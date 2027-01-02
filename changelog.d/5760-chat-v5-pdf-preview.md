@@ -1,0 +1,1 @@
+- **An attached PDF opens in the chat v5 side panel.** Opening a PDF from its tile showed a broken page, because the browser blocked the frame it was shown in. The panel now draws the PDF itself, with page and zoom controls.

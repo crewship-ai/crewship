@@ -1,0 +1,738 @@
+---
+title: "Workspace Manifests"
+description: "Declare crews, agents, skills, credentials and sidecar services as YAML. Apply converges your workspace toward the manifest — like Terraform, for AI agents."
+icon: "file-code"
+stability: stable
+tag: Stable
+---
+
+# Workspace Manifests
+
+A **manifest** is a single YAML file that describes a Crewship workspace as data — agents, skills, credentials, MCP servers, and sidecar containers (Redis, Postgres, etc.). `crewship apply --file manifest.yaml` converges the live workspace toward the file's declared state through the same REST API the UI uses; nothing skips RBAC, nothing writes to the database directly.
+
+This guide is the narrative tour. For per-field reference, see [Configuration → Manifest Schema](/configuration/manifest-schema). For the apply / export CLI flags, see [CLI → apply](/cli/apply) and [CLI → export](/cli/export).
+
+## When to use it
+
+<CardGroup cols={2}>
+  <Card title="One file = one workspace" icon="copy">
+    Copy-paste a crew between teams, machines, or environments without re-clicking through the UI.
+  </Card>
+  <Card title="Git as source of truth" icon="code-branch">
+    Commit your crews next to your code. Diff agent prompts. PR-review skill changes.
+  </Card>
+  <Card title="Reproducible setups" icon="rotate">
+    `crewship apply` is idempotent — re-running the same manifest produces the same workspace.
+  </Card>
+  <Card title="CI-friendly" icon="server">
+    Run from a pipeline with `--yes --from-env` to provision a fresh workspace per branch.
+  </Card>
+</CardGroup>
+
+## Mental model
+
+```
++-----------------------+        +-----------------------+
+|   manifest.yaml       |        |   Crewship workspace  |
+|   (your repo)         |   →    |   (live state)        |
+|                       |        |                       |
+|  apiVersion: v1       |        |  crews                |
+|  kind: Crew           |        |  agents               |
+|  metadata: {…}        |        |  skills               |
+|  spec:                |        |  credentials (PENDING |
+|    credentials: […]   |        |    until you fill in) |
+|    services:    […]   |        |  agent_skills         |
+|    agents:      […]   |        |  agent_credentials    |
+|    skills:      […]   |        |  crew_integrations    |
+|    mcp_servers: […]   |        |  crew sidecars        |
+|    files:       […]   |        |  crew shared files    |
++-----------------------+        +-----------------------+
+
+   crewship apply --file manifest.yaml
+   1. Parse + validate
+   2. Fetch current state
+   3. Compute plan (create / update / unchanged / delete)
+   4. Prompt on destructive ops (skipped with --yes)
+   5. Execute through normal REST endpoints
+```
+
+The two kinds this guide tours:
+
+| `kind:` | Use when |
+| ------- | -------- |
+| `Crew`  | Single crew + its agents + its skills |
+| `Workspace` | Multiple crews sharing workspace-scope credentials and skills |
+
+They are the workhorses, but not the whole vocabulary — the manifest system
+accepts **20 kinds** (`internal/manifest/schema.go`), applied in dependency
+order by the same planner: `Crew`, `Agent`, `Integration`, `Workspace`,
+`Project`, `Label`, `Milestone`, `WorkflowTemplate`, `TriageRule`,
+`RecurringIssue`, `SavedView`, `Routine`, `FeatureFlag`, `InstanceSetting`,
+`Recipe`, `CrewTemplate`, `Connector`, `Hook`, `Skill`, `Issue`.
+`examples/manifests/full-complete.yaml` exercises most of them in one file;
+per-kind field reference lives in the
+[manifest schema](/configuration/manifest-schema).
+
+## Your first manifest
+
+Save this as `code-review.crew.yaml`:
+
+```yaml
+# yaml-language-server: $schema=https://schemas.crewship.ai/v1/manifest.json
+apiVersion: crewship/v1
+kind: Crew
+
+metadata:
+  name: Code Review Crew
+  slug: code-review
+  icon: git-pull-request
+  color: blue
+
+spec:
+  devcontainer:
+    image: mcr.microsoft.com/devcontainers/javascript-node:22-bookworm
+
+  credentials:
+    - env: ANTHROPIC_API_KEY
+      provider: ANTHROPIC
+      type: API_KEY
+    - env: GH_TOKEN
+      provider: GITHUB
+      type: CLI_TOKEN
+
+  mcp_servers:
+    - name: github
+      transport: stdio
+      command: npx
+      args: [-y, "@modelcontextprotocol/server-github"]
+      env_mapping:
+        GITHUB_PERSONAL_ACCESS_TOKEN: GH_TOKEN
+
+  agents:
+    - slug: daniel
+      name: Daniel
+      role_title: Code Reviewer
+      agent_role: LEAD
+      cli_adapter: CLAUDE_CODE
+      llm:
+        provider: ANTHROPIC
+        model: claude-haiku-4-5
+      tool_profile: MINIMAL
+      env_refs: [ANTHROPIC_API_KEY, GH_TOKEN]
+      prompt: |
+        You are Daniel, a senior code reviewer. Walk through every
+        changed file and report findings inline, grouped by severity.
+```
+
+Apply it:
+
+```bash
+crewship apply --file code-review.crew.yaml --from-env
+```
+
+Output:
+
+```
+Plan:
+  + credential ANTHROPIC_API_KEY (ANTHROPIC)
+  + credential GH_TOKEN (GITHUB)
+  + crew code-review
+  + mcp code-review/github
+  + agent code-review/daniel
+  + agent_credential code-review/daniel:ANTHROPIC_API_KEY
+  + agent_credential code-review/daniel:GH_TOKEN
+
+Plan: 7 to create, 0 to update, 0 unchanged, 0 to delete.
+Applied: 7 created, 0 updated, 0 unchanged, 0 deleted.
+```
+
+`--from-env` reads `ANTHROPIC_API_KEY` and `GH_TOKEN` from the process environment. Skip it (or set `--secrets-file env.list`) and the credentials are created as **PENDING slots** that show up in the UI as "Needs value" with a CTA to fill them in.
+
+## Apply modes
+
+Re-running apply is idempotent and **convergent** — the manifest is the source of truth, so resources missing from the live workspace get created, drifted ones updated, and resources that disappeared from the manifest get deleted.
+
+| Existing state | Default (`sync`) | `--strict` | `--replace` |
+| --- | --- | --- | --- |
+| Missing | create | create | create |
+| Exists, identical | no-op | error 409 | delete + create |
+| Exists, drift | update in place | error 409 | delete + create |
+| Workspace has X, manifest doesn't | delete (prompts) | keep | keep |
+
+<Warning>
+Destructive operations (delete, replace) **always prompt for confirmation** unless `--yes` is passed. The plan is printed first so you can see exactly what will be mutated.
+</Warning>
+
+What sync **does** delete when missing from the manifest:
+
+- crews (per workspace bundle)
+- agents within each declared crew
+- agent skill bindings (`agent_skills` join)
+- agent credential bindings (`agent_credentials` join)
+- MCP servers on each declared crew
+
+What sync **does not** delete (additive only — drop them through the UI or other CLI commands):
+
+- skills at workspace scope (often shared across multiple crews)
+- credentials themselves (their values may live elsewhere)
+
+## Credential safety
+
+<Warning>
+Manifests **never** carry secret values. The `credentials:` block declares slots — `env`, `provider`, `type`, `label`. Commit the manifest to git; the secrets stay out of it.
+</Warning>
+
+Values arrive at apply-time through one of three paths:
+
+```bash
+# 1. From the process environment (matches credential.env name)
+crewship apply --file team.yaml --from-env
+
+# 2. From a KEY=VALUE file (docker-compose --env-file shape)
+crewship apply --file team.yaml --secrets-file ./secrets.env
+
+# 3. Slot only — value supplied later via UI or `crewship credential update`
+crewship apply --file team.yaml
+```
+
+The third mode creates credentials with `status=PENDING`. Agents that need a pending credential fail with `credential not configured` until the user fills it in; the PENDING sentinel is never injected into the agent's environment, so the LLM can't read or exfiltrate it.
+
+After apply, the CLI prints the list of pending env vars so you know what's still left to fill in:
+
+```
+PENDING credentials (set values in the UI, or via 'crewship credential update'):
+  - ANTHROPIC_API_KEY
+  - GH_TOKEN
+```
+
+## Skills: three sources
+
+Every skill entry picks **one** source:
+
+```yaml
+skills:
+  # Multi-file: SKILL.md in a sibling directory. Recommended for skills
+  # longer than a paragraph.
+  - slug: security-review
+    path: ./skills/security-review/SKILL.md
+
+  # URL: fetched at apply time. Pin with ref + digest for reproducibility.
+  - slug: canvas-design
+    source: https://github.com/anthropics/skills/blob/main/skills/canvas-design/SKILL.md
+    ref: main
+
+  # Inline: SKILL.md body in the manifest itself. Hard cap 8 KB.
+  - slug: house-style
+    inline: |
+      ---
+      name: house-style
+      description: Internal naming conventions
+      license: MIT
+      ---
+      Use named exports only.
+```
+
+Agents reference skills by slug:
+
+```yaml
+agents:
+  - slug: daniel
+    skills: [security-review, house-style]
+```
+
+<Info>
+The validator rejects dangling references (agent points at a skill the manifest doesn't declare) — no half-applied state.
+</Info>
+
+## Sidecar services (Redis, Postgres, etc.)
+
+Declare sidecar containers that run alongside the agent on the crew bridge network. Agents reach them by service name — `redis:6379`, `postgres:5432` — over a private network that's never published to the host.
+
+```yaml
+spec:
+  devcontainer:
+    image: mcr.microsoft.com/devcontainers/python:3.12
+    # The agent assembles its connection strings at runtime from the
+    # injected credential (POSTGRES_PASSWORD and REDIS_PASSWORD arrive
+    # in the agent's env — see auto-managed credentials below).
+    # DATABASE_HOST/PORT/USER/NAME are literals here; manifest
+    # devcontainer.env does NOT expand ${VAR} substitution — runtime
+    # code does.
+    env:
+      DATABASE_HOST: postgres
+      DATABASE_PORT: "5432"
+      DATABASE_USER: postgres
+      DATABASE_NAME: app
+      REDIS_HOST: redis
+
+  services:
+    - name: redis
+      image: redis:7-alpine
+      ports: ["6379"]
+      # A password-protected Redis answers NOAUTH, not PONG — which
+      # still proves it is up and enforcing auth.
+      healthcheck:
+        test: ["CMD-SHELL", "redis-cli ping 2>&1 | grep -qE 'PONG|NOAUTH'"]
+        interval: 5s
+        retries: 5
+
+    - name: postgres
+      image: postgres:16
+      env:
+        POSTGRES_DB: app          # POSTGRES_USER comes from the catalog
+      ports: ["5432"]
+      volumes:
+        - name: pg-data
+          mount: /var/lib/postgresql/data
+      healthcheck:
+        test: ["CMD-SHELL", "pg_isready -U postgres"]
+        interval: 5s
+        retries: 10
+        start_period: 10s
+```
+
+<Note>
+No `credentials:` block, and no `env_refs` for the passwords: both images
+are in the auto-managed catalog, so apply generates `POSTGRES_PASSWORD` and
+`REDIS_PASSWORD`, boots each sidecar with its own secret and adds both to
+every agent in the crew. Declaring one of those names in `credentials:` as
+well is **rejected at validate time** — the manual row and the generated one
+would race for the same workspace credential (#1712).
+</Note>
+
+What the provisioner does for each service:
+
+1. Pull the image (best-effort: tolerates registry outages when a local copy exists).
+2. Create per-crew named volumes (`crewship-svc-{crew-slug}-{crew-id}-vol-{name}`).
+3. Start the container with a DNS alias matching `name`, on the crew bridge.
+4. Wait for `healthcheck.test` to report HEALTHY — **capped at 60 s across all sidecars** in the crew (`internal/provider/docker/sidecar.go:EnsureCrewServices`).
+5. Only then start the agent runtime.
+
+<Warning>
+A failed healthcheck (timeout, non-zero exit) **prevents the agent from starting** — the error surfaces as `sidecar "X" not healthy: ...`. This is intentional: silently proceeding would mask half-broken setups that look fine until the first DB query times out. Test your healthcheck command locally before committing the manifest.
+</Warning>
+
+<Note>
+Services declared **without** a `healthcheck:` block aren't gated — Crewship considers them ready as soon as Docker reports the container running. Use a healthcheck whenever the agent's first call depends on the service being initialized (Postgres after `initdb`, Redis after AOF replay, etc.).
+</Note>
+
+<Note>
+Volumes are **always named volumes**. The validator rejects bind-mount paths so manifests stay portable across machines.
+</Note>
+
+### Auto-managed service credentials
+
+Rather than hand-declaring a `GENERIC_SECRET` credential and wiring
+`env_refs`, a service asks Crewship to **generate and manage the secret**
+itself — which is what the crew above relies on:
+
+```yaml
+services:
+  - name: postgres
+    image: postgres:16
+    auto_credentials:
+      - { name: POSTGRES_PASSWORD }
+```
+
+Each entry produces an `AUTO_MANAGED` credential row at apply time (attributed
+to the crew's lead agent), is injected into the sidecar (as an env var by
+default, or as a command arg via `inject_as_command` for images like Redis),
+and is appended to every crew agent's `env_refs` automatically so agents can
+reach the service with the right value. Fields and defaults:
+
+| Field | Default | Meaning |
+| ----- | ------- | ------- |
+| `name` | _(required)_ | Workspace-unique credential name AND the default env-var name (SCREAMING_SNAKE_CASE) |
+| `inject_as_env` | = `name` | Override the env-var name the sidecar receives (e.g. `MARIADB_ROOT_PASSWORD`) |
+| `inject_as_command` | _(none)_ | Command-arg template for images that read the secret from a CLI flag instead of env. `{{value}}` is replaced by the generated secret and the rendered argv becomes the sidecar's `command`. Used for Redis (`["redis-server", "--requirepass", "{{value}}"]`); the sidecar env is skipped in this mode. |
+| `inject_to_agents` | `true` | Set `false` when only the sidecar should see the secret |
+| `length` | `32` bytes (64 hex chars) | Random bytes generated; minimum 16, maximum 512 |
+| `description` | sugar-filled | Shown in the credentials UI |
+
+You rarely write this by hand: for well-known images (`postgres:*`, `mysql:*`,
+`mariadb:*`, `mongo:*`, `redis:*`, `rabbitmq:*`, …) the parser merges a **sugar
+default** in automatically — see [auto-managed credentials](/guides/auto-managed-credentials)
+for the full image catalog. Explicit entries win over sugar defaults with the
+same `name`.
+
+<Note>
+**Datastores are always password-protected**, Redis included. A stock
+`redis:*` sidecar boots with `--requirepass <generated>` and hands agents
+the secret as a `REDIS_PASSWORD` env credential — bridge isolation is never
+the only gate. Supply your own `command:` on the service to opt out and
+manage the password yourself.
+</Note>
+
+<Warning>
+A service that **publishes a port to the host** cannot use `auto_credentials`
+— the validator refuses the combination. Once the sidecar leaves the crew
+bridge, the external attack surface deserves an operator-chosen credential.
+</Warning>
+
+### When sidecars start — and when they are removed
+
+Sidecars come up with the crew's container, whatever woke it: a chat
+message, `crewship issue start`, a scheduled agent, an inbound webhook, a
+routine's agent or script step, the web terminal, or the dashboard's start
+button. All of those go through the same crew-start contract
+(`internal/crewstart`), so a crew that declares `services:` gets them on every
+path.
+
+<Note>
+Before v1.x this was true of the **chat path only** — a crew whose first
+activity was `issue start`, a schedule or a webhook came up with no sidecars at
+all and no error anywhere, so `redis:6379` simply did not resolve inside the
+container (#1708). If you drove Crewship headlessly and concluded `services:`
+did not work, this is why. Verify with `crewship crew services <crew>`: it
+reads the live container runtime, not your manifest.
+</Note>
+
+Starting them is idempotent — a sidecar that is already up is reattached to,
+not recreated — as long as its spec has not changed. The spec includes the
+service's environment, which is why `env_refs` resolve against the **crew's**
+credentials (the `credential_crews` link a workspace secret gets when it is
+attached to a crew) rather than against whichever agent happened to trigger the
+start: a per-agent value would give the same crew a different Postgres per
+agent and restart it whenever the trigger changed.
+
+On a container provider without sidecar support (Apple Containers today) the
+crew still starts. The drop is logged, and chat shows *"Sidecar services
+declared but this container provider doesn't support them yet"* rather than
+letting the crew believe it has a database.
+
+A sidecar that fails to start (image pull, port clash, failing healthcheck)
+fails the crew start everywhere **except the web terminal**, which opens the
+shell anyway and says so — that is the surface you use to diagnose the failure,
+and the crew's own container is up by then.
+
+<Warning>
+**`crewship crew delete` now destroys the crew's sidecars and their named
+volumes.** The containers are force-removed and
+`crewship-svc-{crew}-{crew-id}-vol-*` —
+including a Postgres data directory — is deleted with them. Previously both
+were left running forever (#1709), which leaked disk and a live,
+still-authenticated database per deleted crew; the flip side is that deleting a
+crew is now the same decision as dropping its datastores. Back up first
+(`crewship backup create`) if the data matters. The crew's own runtime
+container is not removed — it has an idle TTL and a reaper; sidecars have
+neither, which is why they are handled here.
+</Warning>
+
+The confirmation prompt says this too, and names the volumes, so it does not
+depend on having read this page:
+
+```text
+$ crewship crew delete data-crew
+Delete crew "data-crew"?
+
+This also destroys the crew's sidecar services — their containers are
+force-removed and their named volumes are deleted with them:
+
+  redis        redis:7-alpine
+  postgres     postgres:16
+               volume crewship-svc-data-crew-clx3k9f0000abc-vol-pg-data
+
+Whatever those volumes hold — a database, a queue, an index — is gone for
+good; it cannot be recovered afterwards. Back it up first if it matters:
+  crewship backup create
+[y/N]:
+```
+
+A crew with no `services:` gets the plain one-line prompt it always had, and
+`--yes` skips the confirmation as it always did — so a script that already
+passes `--yes` deletes volumes without asking. Audit those before upgrading.
+
+<Note>
+**Two crews with the same slug are separate all the way down.** `crews` is
+unique on (workspace, slug), not on slug alone, so two workspaces can both hold
+a `data-crew` — and one crewshipd serves every workspace against one Docker
+daemon. Sidecar containers and volumes therefore carry the globally-unique crew
+id, the way the crew's own container has since audit C1:
+
+| | Name | Ownership label |
+| --- | --- | --- |
+| Sidecar container | `<prefix>-svc-<slug>-<crew-id>-<service>` | `crewship.crew-id=<crew-id>` |
+| Sidecar volume | `<prefix>-svc-<slug>-<crew-id>-vol-<name>` | `crewship.crew-id=<crew-id>` |
+
+Start, stop, list and delete all select on that label by exact equality — never
+by a name prefix, because slugs may contain hyphens and one crew's prefix can
+prefix another's names (`data` vs `data-vol-x`). Deleting one workspace's
+`data-crew` leaves the other workspace's `data-crew` Postgres running with its
+data intact, and each crew's own cleanup still happens (#1732; before it, the
+delete refused outright whenever a slug was shared).
+</Note>
+
+<Warning>
+**Upgrading across #1732 re-keys sidecars on the crew's next start.** Instances
+that ran an earlier build have sidecars under the old slug-only names. The
+first `EnsureCrewServices` after upgrade migrates them, per crew, per service:
+
+- the legacy container is stopped and removed — it is ephemeral compute, and
+  the id-scoped replacement starts moments later in the same call. Leaving it
+  would put two containers on the crew bridge answering to the same service
+  alias, and the agent would round-robin between its real database and a
+  freshly-initialised empty one;
+- the legacy volume's **data is copied** into the id-scoped volume by a
+  short-lived helper running the sidecar's own image, and the legacy volume is
+  pruned only after that copy exits 0.
+
+If the copy cannot complete, the legacy volume is left untouched and the crew's
+services **do not start**, with an error naming both volumes — a paused start is
+recoverable, an emptied database is not. If the id-scoped volume already exists,
+the legacy one is left in place and logged rather than clobbering it.
+
+Two crews that shared a slug before the upgrade see the same legacy volume, and
+nothing on the daemon can say which owned it: the first to start claims the
+data, the other gets a clean volume, and the log says so. Back up first
+(`crewship backup create`) if that ambiguity applies to you. `crewship crew
+delete` will not sweep pre-#1732 sidecars for the same reason — start the crew
+once to migrate them, or remove them by hand.
+</Warning>
+
+### Inventory: what's actually running
+
+The manifest above is what you *declared*. What's actually running can
+drift from it — a sidecar you stopped by hand while debugging, or one
+Docker OOM-killed, still shows up as "configured" if you only look at the
+crew's stored config. `crewship crew services` answers the live question
+instead, reading straight from Docker rather than any stored snapshot:
+
+```bash
+crewship crew services <crew-slug-or-id>
+```
+
+```text
+NAME       TYPE      STATUS    IMAGE            PORTS
+redis      redis     running   redis:7-alpine   6379/tcp
+postgres   postgres  stopped   postgres:16      5432/tcp
+```
+
+- **STATUS** is the container's current state (`running` / `stopped` /
+  `creating` / `error`) — the same vocabulary `crewship crew
+  container-status` uses for the crew's own runtime container.
+- **TYPE** is inferred from the image (`postgres` / `redis` / `mysql` /
+  `mongodb` / `other`), the same inference the capabilities endpoint
+  uses for a crew's datastore capabilities.
+- **PORTS** are the container-internal ports the sidecar exposes — never
+  a host mapping, since sidecars are never published to the host (see
+  above).
+
+This is a read: it never starts, stops, or recreates anything. A service
+your manifest declares but whose container isn't running yet (first
+apply still in flight, or it failed to start) simply doesn't appear
+until Docker reports it. The CLI wraps `GET
+/api/v1/crews/{crewId}/services`, which any agent can call directly for
+the same live facts as JSON.
+
+### Delivering files into the crew: `files:`
+
+A crew spec can carry local files (scripts, fixtures, configs) that apply
+delivers into the crew's **shared volume** — visible in-container under
+`/crew/shared`. This is how a routine's deterministic scripts travel *with*
+the workspace manifest instead of a manual `crew files save` after every
+rebuild:
+
+```yaml
+spec:
+  files:
+    - src: scripts/parse.py                  # relative to the manifest file
+      dest: shared/scripts/parse.py          # optional; default shared/<basename>
+    - src: fixtures/sample.json              # → shared/sample.json
+```
+
+Rules the planner enforces:
+
+- `dest` must stay under `shared/` (`/crew/shared/...` spellings are
+  normalized). The crew's `/output`, `/secrets`, and agent homes are
+  off-limits to declarative delivery on purpose; traversal is rejected.
+- Each file is capped at **1 MiB** — the same budget as an inline code-step
+  body. Bigger assets belong in object storage or the devcontainer image.
+- On a **running** crew, an overwrite routes through the container
+  (`PUT /api/v1/crews/{crewId}/files/save`) so in-container permissions stay
+  correct. Re-delivering **byte-identical** content is a no-op and succeeds
+  even on a stopped crew; delivering *changed* content to a stopped crew
+  returns `409` — start the crew and re-apply.
+
+### Alternative: in-container databases via devcontainer features
+
+If you prefer the database's lifecycle to match the agent's container (a smaller setup, but DB restarts whenever the agent restarts), you can use [devcontainer features](/guides/devcontainers) instead:
+
+```yaml
+devcontainer:
+  image: mcr.microsoft.com/devcontainers/python:3.12
+  features:
+    "ghcr.io/itsmechlark/features/postgresql:1": { version: "16" }
+    "ghcr.io/itsmechlark/features/redis-server:1": {}
+```
+
+The agent reaches both at `localhost:5432` and `localhost:6379`. Works today with zero provisioner changes, but the DB lives inside the same container as the agent.
+
+## Workspace bundles: multi-crew setups
+
+When you want to ship more than one crew in a single file, switch to `kind: Workspace`:
+
+```yaml
+apiVersion: crewship/v1
+kind: Workspace
+
+metadata:
+  name: ACME Engineering
+  slug: acme-engineering
+
+spec:
+  credentials:
+    - { env: ANTHROPIC_API_KEY, provider: ANTHROPIC, type: API_KEY }
+    - { env: GH_TOKEN, provider: GITHUB, type: CLI_TOKEN }
+
+  skills:
+    - slug: house-style
+      inline: |
+        ---
+        name: house-style
+        description: ACME's code style + commit conventions
+        license: MIT
+        ---
+        Imperative commit messages, max 400 LOC per PR.
+
+  crews:
+    - slug: code-review
+      name: Code Review
+      agents:
+        - slug: daniel
+          name: Daniel
+          agent_role: LEAD
+          cli_adapter: CLAUDE_CODE
+          skills: [house-style]
+          env_refs: [ANTHROPIC_API_KEY, GH_TOKEN]
+          prompt: |
+            You are Daniel. Apply house-style.
+
+    - slug: triage
+      name: Triage
+      agents:
+        - slug: alice
+          name: Alice
+          agent_role: LEAD
+          cli_adapter: CLAUDE_CODE
+          skills: [house-style]
+          env_refs: [ANTHROPIC_API_KEY]
+          prompt: |
+            You triage the Linear backlog.
+```
+
+Workspace-scoped credentials and skills are available to every nested crew. A nested crew can override or add to them in its own `credentials:` / `skills:` block.
+
+## Plan → confirm → apply
+
+Apply is two-pass: it computes the full plan first, prints it, asks for confirmation on anything destructive, and only then mutates. The flow mirrors `terraform plan && terraform apply` so you can always see what's about to change.
+
+```
+$ crewship apply --file acme.workspace.yaml
+
+Plan:
+  + credential ANTHROPIC_API_KEY (ANTHROPIC)
+  + credential GH_TOKEN (GITHUB)
+  + crew code-review
+  + crew triage
+  + skill house-style (workspace)
+  + agent code-review/daniel
+  + agent triage/alice
+  ~ agent code-review/petra        ← updated, body changed
+  - agent code-review/old-bot      ← in workspace but not in manifest
+
+Plan includes 1 destructive operation. Continue? [y/N]
+```
+
+A field the manifest format does not have stops the apply before anything is
+planned. The error names the document, the line and the field, and suggests a
+near match:
+
+```
+document 2 (Agent "lead"), line 11: unknown field "spec.tool_profil" (did you mean "tool_profile"?)
+```
+
+This holds for crew and workspace bundles as well as for the single-resource
+kinds. The exception is `kind: Routine`: its `spec` is the routine DSL and is
+passed to the server whole, so a key that DSL does not know is a plan warning.
+A manifest written for a newer Crewship needs a CLI of that version.
+
+`--dry-run` runs the plan phase only — perfect for code review or CI:
+
+```bash
+crewship apply --file acme.workspace.yaml --dry-run
+```
+
+## Exporting an existing workspace
+
+`crewship export` is the round-trip partner of apply. It pulls the current workspace state and renders it as a manifest — useful for backing up, snapshotting, or migrating a workspace someone else built in the UI.
+
+```bash
+# One crew
+crewship export crew code-review > code-review.crew.yaml
+
+# Everything in the active workspace
+crewship export workspace > acme.workspace.yaml
+```
+
+The export includes credential **slots** (without values — they never travel in the file) and skill bodies. Re-applying the exported file on a fresh workspace recreates the same shape:
+
+```bash
+crewship export crew code-review > backup.yaml
+# ... later, on a different machine
+crewship apply --file backup.yaml --from-env
+```
+
+## IDE autocomplete
+
+<Note>
+The hosted JSON Schema endpoint (`https://schemas.crewship.ai/v1/manifest.json`) is not live yet — it ships in a follow-up release. Until then, validation falls back to the YAML language server's basic shape checks. The `crewship apply --dry-run` path is the authoritative validator in the meantime.
+</Note>
+
+Once published, add this line at the top of any manifest and your editor (VS Code, Cursor, JetBrains with the YAML language server) will get autocomplete and inline validation:
+
+```yaml
+# yaml-language-server: $schema=https://schemas.crewship.ai/v1/manifest.json
+```
+
+## CI patterns
+
+```bash
+# Strict create — fail if anything already exists. Use for "one workspace per PR".
+crewship apply --file team.yaml --strict --from-env
+
+# Idempotent re-apply — converges drifted state, skips identical.
+crewship apply --file team.yaml --from-env --yes
+
+# Dry-run as a PR check
+crewship apply --file team.yaml --dry-run
+```
+
+Pair with secret managers via `--secrets-file`:
+
+```bash
+# Pull secrets into a temp file from your vault, then apply
+op inject -i secrets.tpl.env > /tmp/secrets.env
+crewship apply --file team.yaml --secrets-file /tmp/secrets.env --yes
+rm /tmp/secrets.env
+```
+
+## Examples
+
+The repo ships with these reference manifests under `examples/manifests/`:
+
+| File | Demonstrates |
+| --- | --- |
+| `code-review.crew.yaml` | Multi-file pattern (`path:` skill + `prompt_file:`) |
+| `triage.crew.yaml` | Inline skill body |
+| `full-team.workspace.yaml` | Workspace bundle with 2 crews sharing creds + skill |
+| `python-with-features.crew.yaml` | In-container Redis + Postgres via devcontainer features |
+| `python-with-services.crew.yaml` | Sidecar Redis + Postgres on a crew bridge network |
+| `full-complete.yaml` | One document of every manifest kind in a single file |
+
+## See also
+
+- [CLI → apply](/cli/apply) — every flag and exit code
+- [CLI → export](/cli/export) — round-trip the other way
+- [Configuration → Manifest Schema](/configuration/manifest-schema) — flat reference of every field
+- [Guides → Devcontainers](/guides/devcontainers) — for in-container database workflows
+- [Guides → Credentials](/guides/credentials) — credential lifecycle, status, rotation

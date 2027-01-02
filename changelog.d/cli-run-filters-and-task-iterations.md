@@ -1,0 +1,8 @@
+- **Finding a run required paging through unrelated runs.** `crewship run list` now filters by `--status`, `--agent`, `--mission`, `--trigger` and `--tag`. Use `--limit` with `--page` to choose how many matches to fetch.
+- **Mission task iteration limits required direct API calls.** Both `crewship mission add-task` and `crewship mission task-update` now accept `--max-iterations` from 0 to 50. Omitting the flag leaves the field out of the request.
+- **Run JSON dropped links to missions, crews and routines.** Run lists and details retain those fields and the routine status when available. Use `run list --view running_agents` for active agent runs.
+- **Mission lists lacked status filtering and task details.** Use `--status` on either list and `--include-tasks` on the workspace list. `mission list --status COMPLETED` is an alias for `mission list --status DONE`. `mission task-update --depends-on` can replace or clear dependencies before a task starts.
+- **Journal history stopped after one page.** Use `--until` to bound the time range and the `--cursor` printed on stderr to fetch older entries.
+- **MCP registry searches and lists stopped at the first page.** Both support `--offset` and `--featured`. ⚠️ **Behaviour change:** Explicit `--featured=false` now selects non-featured entries. Omit the flag to see both.
+- **Project lists lacked server-side filtering and sorting.** Use `--status` and `--sort`. JSON lists and details now retain `updated_at`.
+- **Invalid list filters now fail with an explanation.** Mission and project lists report valid statuses, project lists report valid sort fields, and run lists reject unknown missions. Journal follow mode rejects `--until` and `--cursor`.

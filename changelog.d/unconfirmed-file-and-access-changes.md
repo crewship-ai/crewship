@@ -1,0 +1,1 @@
+- **Copying a file again after a lost reply could create a second copy.** Crew shared and agent home now check the destination first. Client links, invitations, membership, sharing and renames now tell you when the result is uncertain.

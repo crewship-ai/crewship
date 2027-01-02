@@ -1,0 +1,1 @@
+- **A PDF in an App opens under its own title, in the language of the App.** The viewer no longer shows the file name and the version number there. In every PDF preview, the page buttons are now arrows that fit a phone, and a PDF of one page has none.

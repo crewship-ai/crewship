@@ -1,0 +1,932 @@
+format: crewship-page-bundle/v2
+page:
+  name: Crewship Lab
+  slug: custom-operations
+  description: A live blue dashboard for your Crewship fleet, with per-container CPU and memory plus a detailed Ops resource sample.
+  panels:
+  - id: services
+    schema: status.v1
+    title: Crewship fleet and Ops resources
+    owner: crew/ops
+    producer: routine/pages-operations-sample
+    sla_seconds: 180
+    span: 12
+    actions:
+    - id: refresh
+      kind: call
+      label: Refresh metrics
+      confirm:
+        title: Refresh Crewship Lab now?
+        body: The routine reads the Ops container and workspace crew telemetry, then updates this Page. It changes no configuration and uses no model.
+      routine: pages-operations-sample
+  - id: memory
+    schema: metric.v1
+    title: Ops container memory used
+    owner: crew/ops
+    producer: routine/pages-operations-sample
+    sla_seconds: 180
+    span: 12
+  - id: fleet
+    schema: table.v1
+    title: Crew containers and resources
+    owner: crew/ops
+    producer: routine/pages-operations-sample
+    sla_seconds: 180
+    span: 12
+references:
+- ref: crew/ops
+  kind: crew
+  bindable: true
+  used_by:
+  - services
+  - memory
+  - fleet
+- ref: routine/pages-operations-sample
+  kind: routine
+  bindable: true
+  used_by:
+  - services
+  - memory
+  - fleet
+metadata:
+  exported_at: '2026-09-09T10:18:30Z'
+  panel_count: 3
+project:
+  format: crewship-page-source/v1
+  runtime: react-vite-typescript/v1
+  files:
+  - path: index.html
+    encoding: utf8
+    content: |
+      <!doctype html><html><head><meta charset="UTF-8"></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>
+  - path: package.json
+    encoding: utf8
+    content: |
+      {
+        "name": "crewship-page-profile",
+        "private": true,
+        "type": "module",
+        "packageManager": "pnpm@10.11.0",
+        "dependencies": {"react": "19.2.8", "react-dom": "19.2.8"},
+        "devDependencies": {"vite": "8.4.4", "typescript": "7.0.2", "@types/react": "19.2.14", "@types/react-dom": "19.2.3"},
+        "pnpm": {"overrides": {"source-map-js": "1.2.2"}}
+      }
+  - path: pnpm-lock.yaml
+    encoding: utf8
+    content: |
+      lockfileVersion: '9.0'
+
+      settings:
+        autoInstallPeers: true
+        excludeLinksFromLockfile: false
+
+      overrides:
+        source-map-js: 1.2.2
+
+      importers:
+
+        .:
+          dependencies:
+            react:
+              specifier: 19.2.8
+              version: 19.2.8
+            react-dom:
+              specifier: 19.2.8
+              version: 19.2.8(react@19.2.8)
+          devDependencies:
+            '@types/react':
+              specifier: 19.2.14
+              version: 19.2.14
+            '@types/react-dom':
+              specifier: 19.2.3
+              version: 19.2.3(@types/react@19.2.14)
+            typescript:
+              specifier: 7.0.2
+              version: 7.0.2
+            vite:
+              specifier: 8.4.4
+              version: 8.4.4
+
+      packages:
+
+        '@oxc-project/types@0.163.0':
+          resolution: {integrity: sha512-qhrnX/CaAe5hmDfzReWpZifJ7hJ7hfR4ChsDF355GjyoQAJjB2wXy5aFvJqpNCu1sEevUO45REl7JgtF1X+y8w==}
+
+        '@rolldown/binding-android-arm-eabi@1.5.1':
+          resolution: {integrity: sha512-ZGJ1GJMeVhFHiNbnHbct7YzanG2lBXfP1hiKVck278QOe2jQhPttXQ+euA1UbwrR9QgL057bMzJZVICpFnbXAQ==}
+          engines: {node: ^20.19.0 || >=22.12.0}
+          cpu: [arm]
+          os: [android]
+
+        '@rolldown/binding-android-arm64@1.5.1':
+          resolution: {integrity: sha512-ZGDeOW5VTJjqNGBccaRLQ2xCU8FmeZ/7uKLGt8ud2CrhCtOf77ejZvVqifZPfKDtVd3DLC+zRYuRj3VDpFcGbw==}
+          engines: {node: ^20.19.0 || >=22.12.0}
+          cpu: [arm64]
+          os: [android]
+
+        '@rolldown/binding-darwin-arm64@1.5.1':
+          resolution: {integrity: sha512-rLXMSLD/YiQp+rvjB8lQZXILCLvt1fXTUkHF72tkCo0YaKA4zHD/L3KltDIWybiiFCixlfFeZxcC/wNnTNRzuA==}
+          engines: {node: ^20.19.0 || >=22.12.0}
+          cpu: [arm64]
+          os: [darwin]
+
+        '@rolldown/binding-darwin-x64@1.5.1':
+          resolution: {integrity: sha512-0jj1HVC0M+ofl/6/URm/LtD3YvOhyUsVjBtVvJyaNE4OAY8xLTz7M0+25YxHTPV/ryiAyEvGOSv1HTnUNd2DXQ==}
+          engines: {node: ^20.19.0 || >=22.12.0}
+          cpu: [x64]
+          os: [darwin]
+
+        '@rolldown/binding-freebsd-x64@1.5.1':
+          resolution: {integrity: sha512-pkyga8EVQe6g6JlPm8Qsx1UQSPKKV56b3FsZi7Gwm6ojrZYgsuxiqLsFlFmTT3yy3IqIJKgG+NHfUwocCtODxg==}
+          engines: {node: ^20.19.0 || >=22.12.0}
+          cpu: [x64]
+          os: [freebsd]
+
+        '@rolldown/binding-linux-arm-gnueabihf@1.5.1':
+          resolution: {integrity: sha512-rZmS50ekyXBRBIiVCIV1PJT/JBnaON/5wTHJprgz1vXGo8c+MsFviaR0BV9oveelE+uc1pg3cW/nPBrTAk7lgQ==}
+          engines: {node: ^20.19.0 || >=22.12.0}
+          cpu: [arm]
+          os: [linux]
+
+        '@rolldown/binding-linux-arm64-gnu@1.5.1':
+          resolution: {integrity: sha512-vvm+sVfYdnlvOS4dnwQcbb073UofKXT/zKkexXfOpo1JvYfLjQZypfQoKNLCmuft1+T4uvcNvmJKVAPox2gXbQ==}
+          engines: {node: ^20.19.0 || >=22.12.0}
+          cpu: [arm64]
+          os: [linux]
+
+        '@rolldown/binding-linux-arm64-musl@1.5.1':
+          resolution: {integrity: sha512-JSgb8j4QgWrgy7jAahyXi9rzDO7NBWVcUsuQXm+D7EDMii26mmUzPgHdEHkHuSioRPMr294zYw6lE7biBM70wQ==}
+          engines: {node: ^20.19.0 || >=22.12.0}
+          cpu: [arm64]
+          os: [linux]
+
+        '@rolldown/binding-linux-ppc64-gnu@1.5.1':
+          resolution: {integrity: sha512-czYIoOm19bvWk25s7SANOyC7qVQsOXY53jB9qS2T78cR01JtuK4L0XITSatoc+/35HnigrKFIA/aIhzhm/TvTA==}
+          engines: {node: ^20.19.0 || >=22.12.0}
+          cpu: [ppc64]
+          os: [linux]
+
+        '@rolldown/binding-linux-s390x-gnu@1.5.1':
+          resolution: {integrity: sha512-RIlcvgIY44YYm+BpfnMjA8q99+5mXB+ZCmD51hQgva4Hvly1sGxsMEvfYdW+dVlxlvw2xkW7u2LrxSK1MP/ofA==}
+          engines: {node: ^20.19.0 || >=22.12.0}
+          cpu: [s390x]
+          os: [linux]
+
+        '@rolldown/binding-linux-x64-gnu@1.5.1':
+          resolution: {integrity: sha512-yzBS3zezW2JNz2r7yaMNafe5A6bJ+Tno/ZaKPsNDF6Kocor7Km+Hom+OBOw00FwtwfFT7d0uIlT+7S8yT+D45Q==}
+          engines: {node: ^20.19.0 || >=22.12.0}
+          cpu: [x64]
+          os: [linux]
+
+        '@rolldown/binding-linux-x64-musl@1.5.1':
+          resolution: {integrity: sha512-kdjVQjMca17YQINBABfgA8VTjD+T99DEtIqvRfb7RSOuzNu1L0X7SqPJ05uAVkMX9U3TddfWB4dGiBhNwZo1jg==}
+          engines: {node: ^20.19.0 || >=22.12.0}
+          cpu: [x64]
+          os: [linux]
+
+        '@rolldown/binding-openharmony-arm64@1.5.1':
+          resolution: {integrity: sha512-MuRe65OibGqW1SaXKIZHnnVqMYlbXeSWZyHs5eKjCDVtY/iQGNsK8Tuz2DphcZI9XXBKccpEPQXw2tFwoPmgHQ==}
+          engines: {node: ^20.19.0 || >=22.12.0}
+          cpu: [arm64]
+          os: [openharmony]
+
+        '@rolldown/binding-wasm32-wasi@1.5.1':
+          resolution: {integrity: sha512-Uo9BtMJVVStHrMSkvo2Q2vzPt5lfpUyQe1QYP9qBQhJP2uYmJNrCY+uZjoc79qSJS3b7zDZKgXAWjS0nbqrQqg==}
+          engines: {node: ^20.19.0 || ^22.13.0 || >=23.5.0}
+          cpu: [wasm32]
+
+        '@rolldown/binding-win32-arm64-msvc@1.5.1':
+          resolution: {integrity: sha512-69FF2FOqQQRH/HOyqBmhYrjc9bm4nJC78xT4dd+CBtulJR7Srzo1wDAzonfR3aPR9F1BMINQPI4ktAZ9genu7A==}
+          engines: {node: ^20.19.0 || >=22.12.0}
+          cpu: [arm64]
+          os: [win32]
+
+        '@rolldown/binding-win32-x64-msvc@1.5.1':
+          resolution: {integrity: sha512-I2xXFSIQL7tWyHfSSlDvzPH/wi9dF4vUNtMjKwQHQxCenDcRKeOjPNquunqPk6hbHDMkMp5nsz3laQ6WXU0Kig==}
+          engines: {node: ^20.19.0 || >=22.12.0}
+          cpu: [x64]
+          os: [win32]
+
+        '@rolldown/pluginutils@1.0.1':
+          resolution: {integrity: sha512-2j9bGt5Jh8hj+vPtgzPtl72j0yRxHAyumoo6TNfAjsLB04UtpSvPbPcDcBMxz7n+9CYB0c1GxQFxYRg2jimqGw==}
+
+        '@types/react-dom@19.2.3':
+          resolution: {integrity: sha512-jp2L/eY6fn+KgVVQAOqYItbF0VY/YApe5Mz2F0aykSO8gx31bYCZyvSeYxCHKvzHG5eZjc+zyaS5BrBWya2+kQ==}
+          peerDependencies:
+            '@types/react': ^19.2.0
+
+        '@types/react@19.2.14':
+          resolution: {integrity: sha512-ilcTH/UniCkMdtexkoCN0bI7pMcJDvmQFPvuPvmEaYA/NSfFTAgdUSLAoVjaRJm7+6PvcM+q1zYOwS4wTYMF9w==}
+
+        '@typescript/typescript-aix-ppc64@7.0.2':
+          resolution: {integrity: sha512-MTKKkWB7p/0E9xi1d1tHtZ5PiLkGEMIq88pK2CubZjOsLtYTLqhgIgi6zepFa+9GHZ6h05NMCkQxGKiPXMxXtQ==}
+          engines: {node: '>=16.20.0'}
+          cpu: [ppc64]
+          os: [aix]
+
+        '@typescript/typescript-darwin-arm64@7.0.2':
+          resolution: {integrity: sha512-gowzar9MwS/aRWp6f3a4KUqzRjAZjOsmGNCM6LcTgXum+dBfgsBVMN+AgvOCCbguXyick6LJhpBszxMebJ8syA==}
+          engines: {node: '>=16.20.0'}
+          cpu: [arm64]
+          os: [darwin]
+
+        '@typescript/typescript-darwin-x64@7.0.2':
+          resolution: {integrity: sha512-SZ9xZInqApNlNGc9s0W1VSsktYSOe9cFqNOIqmN1Gs8SmkjKZYFt017G4VwPxASInODuAdbTW7sXiFUf893RgA==}
+          engines: {node: '>=16.20.0'}
+          cpu: [x64]
+          os: [darwin]
+
+        '@typescript/typescript-freebsd-arm64@7.0.2':
+          resolution: {integrity: sha512-W5NH4y/J0plIIS5b2xvTEkU7JFxyqdMAOgf+Ilhl0vHQXKO5dZoxd+C/jEtq56c4F3wk71RB4BMRQ2XdI+bwYQ==}
+          engines: {node: '>=16.20.0'}
+          cpu: [arm64]
+          os: [freebsd]
+
+        '@typescript/typescript-freebsd-x64@7.0.2':
+          resolution: {integrity: sha512-UMGDx5sTpzNw3WiPebH7l90IWfJggEd+egHt/q6p7/Cm3zqoV7VxkGXt+3DxPIw8CcmvAB0j3sVVfbhX+M4Tpw==}
+          engines: {node: '>=16.20.0'}
+          cpu: [x64]
+          os: [freebsd]
+
+        '@typescript/typescript-linux-arm64@7.0.2':
+          resolution: {integrity: sha512-Qh4eU4/y3yDjnfjjyPYihMj5/ODIlmt+Bzu17OI+fiSRDW57QmU5SiN63exPRNJPKUzcc1INa1NXdrJ+MqHjUQ==}
+          engines: {node: '>=16.20.0'}
+          cpu: [arm64]
+          os: [linux]
+
+        '@typescript/typescript-linux-arm@7.0.2':
+          resolution: {integrity: sha512-gffT3xPz9sR7j/YJExkyPntrI0P2EP9XbOyWzth2/Gs0RstK+90RBcO0ncXoXy/beYll1SXw846Nf2zdnEz0QQ==}
+          engines: {node: '>=16.20.0'}
+          cpu: [arm]
+          os: [linux]
+
+        '@typescript/typescript-linux-loong64@7.0.2':
+          resolution: {integrity: sha512-uEHck9i8hoAzXPiYRib1O7miOnz23SxIeVl6F4LXox+qov1K35jHcEW6VHKvZI+pyvl7fZEP4MCU5LYvIq1GuQ==}
+          engines: {node: '>=16.20.0'}
+          cpu: [loong64]
+          os: [linux]
+
+        '@typescript/typescript-linux-mips64el@7.0.2':
+          resolution: {integrity: sha512-R4KvAMnE43W5Qeqb0Ly56O3mWMWIAgsMyz36DCaycd5nbg/9kzm0liw3JocfRqyJY0KPmzFjbswozXyW0DnIYA==}
+          engines: {node: '>=16.20.0'}
+          cpu: [mips64el]
+          os: [linux]
+
+        '@typescript/typescript-linux-ppc64@7.0.2':
+          resolution: {integrity: sha512-DORx5b3sd/4S7eayxm4FQv+A7CrkUIGRaHiwI8oiHTAI1fAPWhF4J0vAlkC8biAlHSVVwxMQ3tjZ2/DVbnQiiA==}
+          engines: {node: '>=16.20.0'}
+          cpu: [ppc64]
+          os: [linux]
+
+        '@typescript/typescript-linux-riscv64@7.0.2':
+          resolution: {integrity: sha512-wf0jqEDOjrPRnKwYRyyJDRo11KMbvMFrU+q4zqKyChODBzvlkbhNQfKvLxQCcwTpdDaXSHZTVuh0JoCrKCUMHQ==}
+          engines: {node: '>=16.20.0'}
+          cpu: [riscv64]
+          os: [linux]
+
+        '@typescript/typescript-linux-s390x@7.0.2':
+          resolution: {integrity: sha512-IkwJc3L7yhytWd/ewjyxNDfOmswCm9GWMJT/ue/dU4aZNbwZeYAetq42VyLmsmSjvoX7z74X6ZaYCtzAr0EuGw==}
+          engines: {node: '>=16.20.0'}
+          cpu: [s390x]
+          os: [linux]
+
+        '@typescript/typescript-linux-x64@7.0.2':
+          resolution: {integrity: sha512-EYdf2cNg7rgCWJnxCdJ+F3V39O8ihb37eHAu1LK8oAFizgTQbPOK7zHHXbPt8rX24COqODXeI3sIf0fCXG7H/A==}
+          engines: {node: '>=16.20.0'}
+          cpu: [x64]
+          os: [linux]
+
+        '@typescript/typescript-netbsd-arm64@7.0.2':
+          resolution: {integrity: sha512-+polYF4MF04aPpO5FTkHran9yUQDSXqy5GiSDKpsll5jy3l3+g9QLhpf39T+ePtefhXLOGrLl0QIjkQP6VnelA==}
+          engines: {node: '>=16.20.0'}
+          cpu: [arm64]
+          os: [netbsd]
+
+        '@typescript/typescript-netbsd-x64@7.0.2':
+          resolution: {integrity: sha512-8YIT0EHM/3dq10ZOVF/A7pc/YSMtbcecct4rWtexrnSCHOPcpC2KTLXfTCR6vDpnSiY12heNb1GiN/wu+T/FyA==}
+          engines: {node: '>=16.20.0'}
+          cpu: [x64]
+          os: [netbsd]
+
+        '@typescript/typescript-openbsd-arm64@7.0.2':
+          resolution: {integrity: sha512-APT8+ClYnuYm1u9+kgGXoMj2VzWzcymwh2gNSQVySHfkRDGOTVkoWLjCmOQSaO+PoqQ57B0flRp9SA+7GnnkzQ==}
+          engines: {node: '>=16.20.0'}
+          cpu: [arm64]
+          os: [openbsd]
+
+        '@typescript/typescript-openbsd-x64@7.0.2':
+          resolution: {integrity: sha512-yX7s+Q0Dln0Dt9tEzZsAjXXR/+ytBM7AlglaqyeMPxQszJ1JhlJdZ6jLA+IzldHtflX81em7lDao1xXu+aRRkg==}
+          engines: {node: '>=16.20.0'}
+          cpu: [x64]
+          os: [openbsd]
+
+        '@typescript/typescript-sunos-x64@7.0.2':
+          resolution: {integrity: sha512-dLJDGaLZ1D4HPQn62u1n8mBDkJREwMsAkCdkwd4Ieqw+x3TUyTsqY0YiBCtE6H6OzzgGk3iuZ3vFWRS+E8/d1g==}
+          engines: {node: '>=16.20.0'}
+          cpu: [x64]
+          os: [sunos]
+
+        '@typescript/typescript-win32-arm64@7.0.2':
+          resolution: {integrity: sha512-Gyl1Vy6OsWesLzmq+EP0Fb7b4Nid5232AvcA2SFcdYreldpNtYFFofPjnt62y9hQy7VTaZp65ICJjuAQRaVcIQ==}
+          engines: {node: '>=16.20.0'}
+          cpu: [arm64]
+          os: [win32]
+
+        '@typescript/typescript-win32-x64@7.0.2':
+          resolution: {integrity: sha512-0BQ3HkAHHlKLSp1qRvf3SUhGpGsDuhB/jgFw75guyqbxJqEaS0Cw/VFO8i2nHglJUzQCRtMMR/IBAKE3ETMC4g==}
+          engines: {node: '>=16.20.0'}
+          cpu: [x64]
+          os: [win32]
+
+        csstype@3.2.3:
+          resolution: {integrity: sha512-z1HGKcYy2xA8AGQfwrn0PAy+PB7X/GSj3UVJW9qKyn43xWa+gl5nXmU4qqLMRzWVLFC8KusUX8T/0kCiOYpAIQ==}
+
+        detect-libc@2.1.2:
+          resolution: {integrity: sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ==}
+          engines: {node: '>=8'}
+
+        fdir@6.5.0:
+          resolution: {integrity: sha512-tIbYtZbucOs0BRGqPJkshJUYdL+SDH7dVM8gjy+ERp3WAUjLEFJE+02kanyHtwjWOnwrKYBiwAmM0p4kLJAnXg==}
+          engines: {node: '>=12.0.0'}
+          peerDependencies:
+            picomatch: ^3 || ^4
+          peerDependenciesMeta:
+            picomatch:
+              optional: true
+
+        fsevents@2.3.3:
+          resolution: {integrity: sha512-5xoDfX+fL7faATnagmWPpbFtwh/R77WmMMqqHGS65C3vvB0YHrgF+B1YmZ3441tMj5n63k0212XNoJwzlhffQw==}
+          engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
+          os: [darwin]
+
+        lightningcss-android-arm64@1.33.0:
+          resolution: {integrity: sha512-gEpRTalKdosp4Bb8qWtc2iOgE5SeIHlpS1up9bFq2wAyYhl1UdTObYiHe98zEM9SQvSoqQZ1IQD0JNpg3Ml5pg==}
+          engines: {node: '>= 12.0.0'}
+          cpu: [arm64]
+          os: [android]
+
+        lightningcss-darwin-arm64@1.33.0:
+          resolution: {integrity: sha512-Sciaz8eenNTKn9b3t7+xr0ipTp9YxKQY4npwQ3mrRuL0BAVHBLyZxofhaKBAVtzmtRZ/zTyo0/to4B1uWG/Djg==}
+          engines: {node: '>= 12.0.0'}
+          cpu: [arm64]
+          os: [darwin]
+
+        lightningcss-darwin-x64@1.33.0:
+          resolution: {integrity: sha512-Z5UPAxzrjlWNNyGy6i65cJzzvgJ5D3T6wMvs+gWpY9d7qRhANrxqAp6LhxIgZhWEw18RfJTGcRxjuLIBr+m8XQ==}
+          engines: {node: '>= 12.0.0'}
+          cpu: [x64]
+          os: [darwin]
+
+        lightningcss-freebsd-x64@1.33.0:
+          resolution: {integrity: sha512-QQM/Ti/hQajJwCY+RiWuCZ9sdtI/XQk7nDK5vC8kkdwixezOlDgvDx7+RT+QjK6FcFT4MpsuoBnHIo/O3StRRg==}
+          engines: {node: '>= 12.0.0'}
+          cpu: [x64]
+          os: [freebsd]
+
+        lightningcss-linux-arm-gnueabihf@1.33.0:
+          resolution: {integrity: sha512-N7FVBe6iS24MlM6R/4RBTxGhQheZGs7tiQ9U32UtF75NzP5Q7xWPRqLBCKxlRQRk3rY1jCIPLzx7WzOhuUIRLQ==}
+          engines: {node: '>= 12.0.0'}
+          cpu: [arm]
+          os: [linux]
+
+        lightningcss-linux-arm64-gnu@1.33.0:
+          resolution: {integrity: sha512-j2v/itmy4HlNxlc6voKXYgBqNi0Ng2LShg4z7GufpEgs05P+2suBVyi9I6YHq5uoVFx9ETin3eCEhLVyXGQnKg==}
+          engines: {node: '>= 12.0.0'}
+          cpu: [arm64]
+          os: [linux]
+
+        lightningcss-linux-arm64-musl@1.33.0:
+          resolution: {integrity: sha512-yiO5ROMuYQgXbC60yjZU5CYSFZGKXL0HFATXt9mHJn1+zW55oCtMI9NfcVhYLMFDL7gV7oBPon/EmMMGg2OvtQ==}
+          engines: {node: '>= 12.0.0'}
+          cpu: [arm64]
+          os: [linux]
+
+        lightningcss-linux-x64-gnu@1.33.0:
+          resolution: {integrity: sha512-ar+Ju7LmcN0Jo4FpL4hpFybwNG9/3A/Br5KW2n2jyODg3MEZXaDYADdemoNS+BDNfMgKvylJLj4S5tyRActuAg==}
+          engines: {node: '>= 12.0.0'}
+          cpu: [x64]
+          os: [linux]
+
+        lightningcss-linux-x64-musl@1.33.0:
+          resolution: {integrity: sha512-RYiYbkokw0trfKqqzfF55lginwEPrD3OJDfTuJzFs1MK6iFnDenaz1fqLLtX4ITG3OktJQXOeTaw1awrBAlZPw==}
+          engines: {node: '>= 12.0.0'}
+          cpu: [x64]
+          os: [linux]
+
+        lightningcss-win32-arm64-msvc@1.33.0:
+          resolution: {integrity: sha512-1K+MPfLSFVpphzpdbfkhlWk6wBrTObBzS2T6db10PNOZgR9GoVsAWzwNyuhUYYbTp23j+4RrncfujZ4uAzXvwA==}
+          engines: {node: '>= 12.0.0'}
+          cpu: [arm64]
+          os: [win32]
+
+        lightningcss-win32-x64-msvc@1.33.0:
+          resolution: {integrity: sha512-OlEICDx/Xl0FqSp4bry8zFnCvGpig3Gl4gCquvYwHuqJKEC1+n9NgDniFvqHGmMv1ZkqDJrDqKKSykTDX+ehuA==}
+          engines: {node: '>= 12.0.0'}
+          cpu: [x64]
+          os: [win32]
+
+        lightningcss@1.33.0:
+          resolution: {integrity: sha512-WkUDrojuJs0xkgGf2udWxa3yGBRxPtxUkB79i6aCZLRgc7PM8fZe9TosfPDcvEpQZbuFASnHYmRLBLUbmLOIIA==}
+          engines: {node: '>= 12.0.0'}
+
+        nanoid@3.3.20:
+          resolution: {integrity: sha512-uKdg2G3GNCKQn9byYOpxbGqrT2fGO5KRt5J/8b3pok8rT6qxGWF6hxMyJiEYtAf+FVyYuD9hRaDqX5uPFYJ4ZQ==}
+          engines: {node: ^10 || ^12 || ^13.7 || ^14 || >=15.0.1}
+          hasBin: true
+
+        napi-windows-process-start-time@0.1.0:
+          resolution: {integrity: sha512-zHxhzKsIFu3elch3eFw69WEUGc79DFhbc3nD/WEOzWL/pFFLZRW13EHnuO0c+0YjncE5uCaS9ICHxOBXkb6vPw==}
+          engines: {node: '>=20'}
+          cpu: [x64, arm64]
+          os: [win32]
+
+        picocolors@1.1.1:
+          resolution: {integrity: sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA==}
+
+        picomatch@4.0.7:
+          resolution: {integrity: sha512-qcJu88Q2IWqJsDD529JKMdwGm/dvInW4HvQnRwiH9JtihJvzGOscDtHE3x1pBKeUOTysQ8kVmLnJ2kJu7yhcGA==}
+          engines: {node: '>=12'}
+
+        postcss@8.5.35:
+          resolution: {integrity: sha512-BcO2AITrmcLMT9E6ePMePF2b8zIO3bDQrwcojnCZFncJ0V5cdITS09TOST7mj1wm/lCCMPmwkYUX3kY5zdLifA==}
+          engines: {node: ^10 || ^12 || >=14}
+
+        react-dom@19.2.8:
+          resolution: {integrity: sha512-rVprimfGBG3DR+Tq0IQG2DT5PxKth1WIGDmj5yPmlzr4YBe7uyE+Du4oVqTDXZSHGGGXRtTJEGSSePyQCMBglQ==}
+          peerDependencies:
+            react: ^19.2.8
+
+        react@19.2.8:
+          resolution: {integrity: sha512-PWaYA1L/q9u2u7xYQi+Y3L3Yfnie7XyLeaJICV1MGD6LprsBxcAqGjYyr0eY3p+QdsA+x/Irkt4Qif8D63+Sbw==}
+          engines: {node: '>=0.10.0'}
+
+        rolldown@1.5.1:
+          resolution: {integrity: sha512-KWyt0TfYKmhdnGQk1+fXT2KWrH6bwdBL3hbUk4or2hA5NO3pVaKSY4905CwzntZi1pXIp9tcKNazviqlm0JAwQ==}
+          engines: {node: ^20.19.0 || >=22.12.0}
+          hasBin: true
+
+        scheduler@0.27.0:
+          resolution: {integrity: sha512-eNv+WrVbKu1f3vbYJT/xtiF5syA5HPIMtf9IgY/nKg0sWqzAUEvqY/xm7OcZc/qafLx/iO9FgOmeSAp4v5ti/Q==}
+
+        source-map-js@1.2.2:
+          resolution: {integrity: sha512-KGj/8Y43x35aZVDtt+J4mK1hoLGHULMYfSkODJNQjNDC3oW1PqPoxMwo0pLUsWM/UEGzON/NxeHywEfNXNP3Vw==}
+          engines: {node: '>=0.10.0'}
+
+        tinyglobby@0.2.17:
+          resolution: {integrity: sha512-wXR/dYpcqKmfWpEdZjiKJOwCNFndD0DMnrW/cYjVGttEkBfVgcLFHoNrlj47mjOVic9yyNu65alsgF4NQyTa2g==}
+          engines: {node: '>=12.0.0'}
+
+        typescript@7.0.2:
+          resolution: {integrity: sha512-8FYau96o3NKOhbjKi/qNvG/W5jhzxkbdm5sj9AbZ/5T5sWqn3hJgLfGx27sRKZWTvyzCP8dLRBTf5tBTSRVUNA==}
+          engines: {node: '>=16.20.0'}
+          hasBin: true
+
+        vite@8.4.4:
+          resolution: {integrity: sha512-UTXAyqEBRcwJNo562rfFirbxBDHRJg7RbYGBdSDsBp+UyZQqc3aOX39Mi0ga4gPT8T0/9w8lMTaDC/RTaJO+RQ==}
+          engines: {node: ^20.19.0 || >=22.12.0}
+          hasBin: true
+          peerDependencies:
+            '@types/node': ^20.19.0 || >=22.12.0
+            '@vitejs/devtools': ^0.7.1 || ^0.8.0 || ^0.9.0
+            esbuild: ^0.27.0 || ^0.28.0
+            jiti: '>=1.21.0'
+            less: ^4.0.0
+            sass: ^1.70.0
+            sass-embedded: ^1.70.0
+            stylus: '>=0.54.8'
+            sugarss: ^5.0.0
+            terser: ^5.16.0
+            tsx: ^4.8.1
+            yaml: ^2.4.2
+          peerDependenciesMeta:
+            '@types/node':
+              optional: true
+            '@vitejs/devtools':
+              optional: true
+            esbuild:
+              optional: true
+            jiti:
+              optional: true
+            less:
+              optional: true
+            sass:
+              optional: true
+            sass-embedded:
+              optional: true
+            stylus:
+              optional: true
+            sugarss:
+              optional: true
+            terser:
+              optional: true
+            tsx:
+              optional: true
+            yaml:
+              optional: true
+
+      snapshots:
+
+        '@oxc-project/types@0.163.0': {}
+
+        '@rolldown/binding-android-arm-eabi@1.5.1':
+          optional: true
+
+        '@rolldown/binding-android-arm64@1.5.1':
+          optional: true
+
+        '@rolldown/binding-darwin-arm64@1.5.1':
+          optional: true
+
+        '@rolldown/binding-darwin-x64@1.5.1':
+          optional: true
+
+        '@rolldown/binding-freebsd-x64@1.5.1':
+          optional: true
+
+        '@rolldown/binding-linux-arm-gnueabihf@1.5.1':
+          optional: true
+
+        '@rolldown/binding-linux-arm64-gnu@1.5.1':
+          optional: true
+
+        '@rolldown/binding-linux-arm64-musl@1.5.1':
+          optional: true
+
+        '@rolldown/binding-linux-ppc64-gnu@1.5.1':
+          optional: true
+
+        '@rolldown/binding-linux-s390x-gnu@1.5.1':
+          optional: true
+
+        '@rolldown/binding-linux-x64-gnu@1.5.1':
+          optional: true
+
+        '@rolldown/binding-linux-x64-musl@1.5.1':
+          optional: true
+
+        '@rolldown/binding-openharmony-arm64@1.5.1':
+          optional: true
+
+        '@rolldown/binding-wasm32-wasi@1.5.1':
+          dependencies:
+            '@oxc-project/types': 0.163.0
+          optional: true
+
+        '@rolldown/binding-win32-arm64-msvc@1.5.1':
+          optional: true
+
+        '@rolldown/binding-win32-x64-msvc@1.5.1':
+          optional: true
+
+        '@rolldown/pluginutils@1.0.1': {}
+
+        '@types/react-dom@19.2.3(@types/react@19.2.14)':
+          dependencies:
+            '@types/react': 19.2.14
+
+        '@types/react@19.2.14':
+          dependencies:
+            csstype: 3.2.3
+
+        '@typescript/typescript-aix-ppc64@7.0.2':
+          optional: true
+
+        '@typescript/typescript-darwin-arm64@7.0.2':
+          optional: true
+
+        '@typescript/typescript-darwin-x64@7.0.2':
+          optional: true
+
+        '@typescript/typescript-freebsd-arm64@7.0.2':
+          optional: true
+
+        '@typescript/typescript-freebsd-x64@7.0.2':
+          optional: true
+
+        '@typescript/typescript-linux-arm64@7.0.2':
+          optional: true
+
+        '@typescript/typescript-linux-arm@7.0.2':
+          optional: true
+
+        '@typescript/typescript-linux-loong64@7.0.2':
+          optional: true
+
+        '@typescript/typescript-linux-mips64el@7.0.2':
+          optional: true
+
+        '@typescript/typescript-linux-ppc64@7.0.2':
+          optional: true
+
+        '@typescript/typescript-linux-riscv64@7.0.2':
+          optional: true
+
+        '@typescript/typescript-linux-s390x@7.0.2':
+          optional: true
+
+        '@typescript/typescript-linux-x64@7.0.2':
+          optional: true
+
+        '@typescript/typescript-netbsd-arm64@7.0.2':
+          optional: true
+
+        '@typescript/typescript-netbsd-x64@7.0.2':
+          optional: true
+
+        '@typescript/typescript-openbsd-arm64@7.0.2':
+          optional: true
+
+        '@typescript/typescript-openbsd-x64@7.0.2':
+          optional: true
+
+        '@typescript/typescript-sunos-x64@7.0.2':
+          optional: true
+
+        '@typescript/typescript-win32-arm64@7.0.2':
+          optional: true
+
+        '@typescript/typescript-win32-x64@7.0.2':
+          optional: true
+
+        csstype@3.2.3: {}
+
+        detect-libc@2.1.2: {}
+
+        fdir@6.5.0(picomatch@4.0.7):
+          optionalDependencies:
+            picomatch: 4.0.7
+
+        fsevents@2.3.3:
+          optional: true
+
+        lightningcss-android-arm64@1.33.0:
+          optional: true
+
+        lightningcss-darwin-arm64@1.33.0:
+          optional: true
+
+        lightningcss-darwin-x64@1.33.0:
+          optional: true
+
+        lightningcss-freebsd-x64@1.33.0:
+          optional: true
+
+        lightningcss-linux-arm-gnueabihf@1.33.0:
+          optional: true
+
+        lightningcss-linux-arm64-gnu@1.33.0:
+          optional: true
+
+        lightningcss-linux-arm64-musl@1.33.0:
+          optional: true
+
+        lightningcss-linux-x64-gnu@1.33.0:
+          optional: true
+
+        lightningcss-linux-x64-musl@1.33.0:
+          optional: true
+
+        lightningcss-win32-arm64-msvc@1.33.0:
+          optional: true
+
+        lightningcss-win32-x64-msvc@1.33.0:
+          optional: true
+
+        lightningcss@1.33.0:
+          dependencies:
+            detect-libc: 2.1.2
+          optionalDependencies:
+            lightningcss-android-arm64: 1.33.0
+            lightningcss-darwin-arm64: 1.33.0
+            lightningcss-darwin-x64: 1.33.0
+            lightningcss-freebsd-x64: 1.33.0
+            lightningcss-linux-arm-gnueabihf: 1.33.0
+            lightningcss-linux-arm64-gnu: 1.33.0
+            lightningcss-linux-arm64-musl: 1.33.0
+            lightningcss-linux-x64-gnu: 1.33.0
+            lightningcss-linux-x64-musl: 1.33.0
+            lightningcss-win32-arm64-msvc: 1.33.0
+            lightningcss-win32-x64-msvc: 1.33.0
+
+        nanoid@3.3.20: {}
+
+        napi-windows-process-start-time@0.1.0:
+          optional: true
+
+        picocolors@1.1.1: {}
+
+        picomatch@4.0.7: {}
+
+        postcss@8.5.35:
+          dependencies:
+            nanoid: 3.3.20
+            picocolors: 1.1.1
+            source-map-js: 1.2.2
+
+        react-dom@19.2.8(react@19.2.8):
+          dependencies:
+            react: 19.2.8
+            scheduler: 0.27.0
+
+        react@19.2.8: {}
+
+        rolldown@1.5.1:
+          dependencies:
+            '@oxc-project/types': 0.163.0
+            '@rolldown/pluginutils': 1.0.1
+          optionalDependencies:
+            '@rolldown/binding-android-arm-eabi': 1.5.1
+            '@rolldown/binding-android-arm64': 1.5.1
+            '@rolldown/binding-darwin-arm64': 1.5.1
+            '@rolldown/binding-darwin-x64': 1.5.1
+            '@rolldown/binding-freebsd-x64': 1.5.1
+            '@rolldown/binding-linux-arm-gnueabihf': 1.5.1
+            '@rolldown/binding-linux-arm64-gnu': 1.5.1
+            '@rolldown/binding-linux-arm64-musl': 1.5.1
+            '@rolldown/binding-linux-ppc64-gnu': 1.5.1
+            '@rolldown/binding-linux-s390x-gnu': 1.5.1
+            '@rolldown/binding-linux-x64-gnu': 1.5.1
+            '@rolldown/binding-linux-x64-musl': 1.5.1
+            '@rolldown/binding-openharmony-arm64': 1.5.1
+            '@rolldown/binding-wasm32-wasi': 1.5.1
+            '@rolldown/binding-win32-arm64-msvc': 1.5.1
+            '@rolldown/binding-win32-x64-msvc': 1.5.1
+
+        scheduler@0.27.0: {}
+
+        source-map-js@1.2.2: {}
+
+        tinyglobby@0.2.17:
+          dependencies:
+            fdir: 6.5.0(picomatch@4.0.7)
+            picomatch: 4.0.7
+
+        typescript@7.0.2:
+          optionalDependencies:
+            '@typescript/typescript-aix-ppc64': 7.0.2
+            '@typescript/typescript-darwin-arm64': 7.0.2
+            '@typescript/typescript-darwin-x64': 7.0.2
+            '@typescript/typescript-freebsd-arm64': 7.0.2
+            '@typescript/typescript-freebsd-x64': 7.0.2
+            '@typescript/typescript-linux-arm': 7.0.2
+            '@typescript/typescript-linux-arm64': 7.0.2
+            '@typescript/typescript-linux-loong64': 7.0.2
+            '@typescript/typescript-linux-mips64el': 7.0.2
+            '@typescript/typescript-linux-ppc64': 7.0.2
+            '@typescript/typescript-linux-riscv64': 7.0.2
+            '@typescript/typescript-linux-s390x': 7.0.2
+            '@typescript/typescript-linux-x64': 7.0.2
+            '@typescript/typescript-netbsd-arm64': 7.0.2
+            '@typescript/typescript-netbsd-x64': 7.0.2
+            '@typescript/typescript-openbsd-arm64': 7.0.2
+            '@typescript/typescript-openbsd-x64': 7.0.2
+            '@typescript/typescript-sunos-x64': 7.0.2
+            '@typescript/typescript-win32-arm64': 7.0.2
+            '@typescript/typescript-win32-x64': 7.0.2
+
+        vite@8.4.4:
+          dependencies:
+            lightningcss: 1.33.0
+            picomatch: 4.0.7
+            postcss: 8.5.35
+            rolldown: 1.5.1
+            tinyglobby: 0.2.17
+          optionalDependencies:
+            fsevents: 2.3.3
+            napi-windows-process-start-time: 0.1.0
+  - path: src/main.tsx
+    encoding: utf8
+    content: |
+      import React, { useState } from 'react'
+      import { createRoot } from 'react-dom/client'
+      import { usePageSnapshot, getPanelHistory, runAction, getActionStatus, type PanelHistory } from '@crewship/pages'
+      import './style.css'
+
+      type Service = { name: string; state: string; label?: string }
+      function App() {
+        const page = usePageSnapshot()
+        const [tab, setTab] = useState('Overview')
+        const [filter, setFilter] = useState('')
+        const [history, setHistory] = useState<PanelHistory | null>(null)
+        const [busy, setBusy] = useState(false)
+        const [error, setError] = useState('')
+        const [starting, setStarting] = useState(false)
+        const [pending, setPending] = useState('')
+        const [runMessage, setRunMessage] = useState('')
+        const services = page?.panels.find(p => p.id === 'services')
+        const data = services?.data as { items?: Service[] } | undefined
+        const items = data?.items ?? []
+        // The seed fills the panels with a labelled example until the first reading.
+        const isSample = items[0]?.name === 'Sample result'
+        const sampleItems = (page?.panels.find(p => p.id === 'sample')?.data as { items?: Service[] } | undefined)?.items?.filter(item => item.name !== 'Sample result') ?? []
+        const recent = !!services?.producedAt && Date.now() - new Date(services.producedAt).getTime() < 180000
+        const metric = (name: string) => items.find(item => item.name === name)
+        const fleetPanel = page?.panels.find(p => p.id === 'fleet')
+        const fleetData = fleetPanel?.data as { rows?: { crew: string; container: string | null; status: string; cpu: string | null; memory: string | null }[] } | undefined
+        const fleetRows = fleetData?.rows ?? []
+        const memory = page?.panels.find(p => p.id === 'memory')
+        const sample = memory?.data as { value?: number; unit?: string; sparkline?: number[] } | undefined
+        const values = sample?.sparkline ?? []
+        const max = Math.max(...values, 1)
+        const min = Math.min(...values, 0)
+        const points = values.map((v, i) => `${24 + i * 552 / Math.max(values.length - 1, 1)},${150 - (v - min) / (max - min || 1) * 120}`).join(' ')
+        const snapshotTime = services?.producedAt ? new Date(services.producedAt).toLocaleString('en-US') : null
+        const cards = [
+          { label: 'Crews in workspace', value: metric('Crews in workspace')?.label ?? '—', icon: '◫', detail: isSample ? 'Sample value' : 'Live workspace inventory' },
+          { label: 'Ops memory', value: metric('Ops memory used')?.label ?? '—', icon: '▥', detail: isSample ? 'Sample value' : 'Measured inside the container' },
+          { label: 'Ops CPU', value: metric('Ops CPU used')?.label ?? '—', icon: '◉', detail: isSample ? 'Sample value' : 'Measured over this run' },
+          { label: 'Running containers', value: metric('Running containers')?.label ?? '—', icon: '▤', detail: isSample ? 'Sample value' : 'Across workspace crews' },
+        ]
+        async function loadHistory() {
+          setBusy(true); setError('')
+          try { setHistory(await getPanelHistory('services', { limit: 10 })); setTab('History') }
+          catch (e) { setError(e instanceof Error ? e.message : 'Could not load history.') }
+          finally { setBusy(false) }
+        }
+        async function refresh() {
+          setStarting(true); setError('')
+          try {
+            const receipt = await runAction('services', 'refresh')
+            setPending(receipt.pending_id)
+            setRunMessage('Collection queued. The dashboard updates when the routine finishes.')
+          } catch (e) { setError(e instanceof Error ? e.message : 'Could not start collection.') }
+          finally { setStarting(false) }
+        }
+        async function checkRun() {
+          setStarting(true); setError('')
+          try {
+            const result = await getActionStatus(pending)
+            setRunMessage(`Request: ${result.pending_status}. Run: ${result.run_status || 'waiting to start'}.`)
+          } catch (e) { setError(e instanceof Error ? e.message : 'Run status is unavailable.') }
+          finally { setStarting(false) }
+        }
+        return <main className="lab">
+          <div className="topline"><span className="brand"><Logo/><strong>CREWSHIP</strong><b>/</b> LAB</span><span className="pill"><span className="pulse"/> {isSample ? 'SAMPLE DATA' : 'LIVE WORKSPACE DEMO'}</span></div>
+          <header className="hero">
+            <div className="intro"><div className="eyebrow">YOUR AGENT FLEET, IN VIEW</div><h1>See your crews<br/><span>at work.</span></h1><p>A live Crewship Page showing every crew container's CPU and memory, plus a detailed sample from Ops. Refresh it with a governed routine.</p><div className="hero-tags"><span>CREWS</span><span>CONTAINERS</span><span>ROUTINES</span><span>PAGES</span></div></div>
+            <div className="hero-panel"><div className="hero-panel-top"><span>{isSample ? 'SAMPLE RESULT' : 'LIVE SIGNAL'}</span><span className="signal"><i/> OPS CREW</span></div><div className="hero-panel-value">{metric('Ops memory used')?.label ?? '—'}</div><div className="hero-panel-caption">{isSample ? 'sample memory, not measured here' : 'memory used in the running Ops container'}</div><div className="hero-panel-bars">{values.map((value, index) => <span key={index} style={{ height: `${Math.max(12, value / max * 100)}%` }}/>)}</div><div className="hero-panel-foot">{isSample ? 'Press Refresh live data for a real reading' : snapshotTime ? `Last reading · ${snapshotTime}` : 'Waiting for the first reading'}</div></div>
+          </header>
+          <div className="toolbar"><nav aria-label="Dashboard view">{['Overview', 'Fleet', 'History'].map(t => <button key={t} className={tab === t ? 'active' : ''} onClick={() => setTab(t)}>{t}</button>)}</nav><div className="controls"><button className="secondary" disabled={busy || !services} onClick={loadHistory}>{busy ? 'Loading…' : 'View history'}</button><button className="primary" disabled={starting || !services} onClick={refresh}>{starting ? 'Starting…' : 'Refresh live data'} <span>↗</span></button></div></div>
+          {error && <p role="alert" className="error">{error}</p>}{pending && <div className="run-status"><p role="status">{runMessage}</p><button className="secondary" disabled={starting} onClick={checkRun}>Check run</button></div>}
+          <div className="freshness"><span><i className={`dot ${isSample || recent ? '' : 'old'}`}/>{isSample ? 'Sample result · no live reading yet' : snapshotTime ? `Live reading · ${snapshotTime}` : 'Waiting for the first reading'}</span><span>{isSample ? 'Press Refresh live data. The Operations crew container must be running; no model is used.' : recent ? 'Read in the last 3 minutes' : 'Refresh to collect current values'}</span></div>
+          {tab === 'Overview' && <>{sampleItems.length > 0 && <><div className="section-title"><div><small>SAMPLE RESULT</small><h2>Crewship at a glance</h2></div></div><section className="stats sample">{sampleItems.map(item => <article key={item.name}><div className="stat-top"><span>{item.name}</span></div><strong>{item.label}</strong><div className="stat-bottom">Sample value</div></article>)}</section><div className="section-title"><div><small>{isSample ? 'SAMPLE RESULT' : 'LIVE MEASUREMENT'}</small><h2>{isSample ? 'Example containers' : 'Your containers'}</h2></div></div></>}<section className="stats">{cards.map(card => <article key={card.label}><div className="stat-top"><span>{card.label}</span><i>{card.icon}</i></div><strong>{card.value}</strong><div className="stat-bottom">{card.detail}</div></article>)}</section><section className="lower"><article className="chart"><div className="section-title"><div><small>OPS CREW · CONTAINER</small><h2>{isSample ? 'Example memory readings' : 'Memory during the last collection'}</h2></div><span className="measure">{sample?.value?.toLocaleString('en-US') ?? '—'} <small>{sample?.unit ?? 'MB'}</small></span></div><svg viewBox="0 0 600 180" role="img" aria-label="Ops container memory readings"><defs><linearGradient id="fill" x1="0" y1="0" x2="0" y2="1"><stop stopColor="#4f8cff" stopOpacity=".30"/><stop offset="1" stopColor="#4f8cff" stopOpacity="0"/></linearGradient></defs>{[30, 75, 120, 165].map(y => <line key={y} x1="0" y1={y} x2="600" y2={y} stroke="#263856" strokeDasharray="4 6"/>)}{values.length > 1 && <><polygon points={`24,175 ${points} 576,175`} fill="url(#fill)"/><polyline points={points} fill="none" stroke="#78adff" strokeWidth="3" strokeLinejoin="round"/></>}</svg><div className="chart-foot"><span>{isSample ? 'Sample readings' : values.length ? `${values.length} real readings from one run` : 'No sample yet'}</span><span>{isSample ? 'Not measured here' : 'Source: Ops cgroup v2'}</span></div></article><article className="note"><span className="eyebrow">ONE PAGE, YOUR CREWSHIP DATA</span><h2>A working dashboard for your agent fleet.</h2><p>This Page is built from versioned React source. A routine collects container data, writes panel snapshots, and keeps its run history in Crewship.</p><div className="flow"><span>Ops container</span><b>→</b><span>Routine</span><b>→</b><span>Page</span></div><button onClick={() => setTab('Fleet')}>Explore the crews <span>→</span></button></article></section></>}
+          {tab === 'Fleet' && <article className="table-card"><div className="section-title"><div><small>WORKSPACE INVENTORY</small><h2>Crew containers</h2></div><input aria-label="Filter crews" placeholder="Filter crews or containers…" value={filter} onChange={e => setFilter(e.target.value)}/></div><p>{isSample ? 'Sample result. Press Refresh live data to list your own containers.' : 'Live container status, CPU and memory from the Crewship runtime. A dash means the runtime could not measure that value.'}</p>{fleetRows.length ? <><p className="mobile-hint">Swipe the table to see CPU and memory →</p><div className="table-scroll"><table><thead><tr><th>Crew</th><th>Container</th><th>Status</th><th>CPU</th><th>Memory</th></tr></thead><tbody>{fleetRows.filter(row => `${row.crew} ${row.container ?? ''}`.toLowerCase().includes(filter.toLowerCase())).map((row, index) => <tr key={`${row.crew}:${row.container ?? 'none'}:${index}`}><td>{row.crew}</td><td>{row.container ?? '—'}</td><td><span className={`fleet-state ${row.status === 'running' ? 'running' : ''}`}>{row.status}</span></td><td>{row.cpu ?? '—'}</td><td>{row.memory ?? '—'}</td></tr>)}</tbody></table></div></> : <div className="empty">{metric('Crews in workspace')?.label === 'Unavailable' ? 'Crew telemetry is temporarily unavailable.' : 'No crew containers were found in the last collection.'}</div>}</article>}
+          {tab === 'History' && <article className="table-card"><div className="section-title"><div><small>AUDIT TRAIL</small><h2>Snapshot history</h2></div></div><p>Snapshots are loaded through the authorized Pages SDK. Viewing history does not start a run.</p>{history ? <table><thead><tr><th>Revision</th><th>Created at</th><th>Content</th></tr></thead><tbody>{history.items.map(x => <tr key={x.sequence}><td>#{x.sequence}</td><td>{new Date(x.producedAt).toLocaleString('en-US')}</td><td><details><summary>View snapshot</summary><pre>{JSON.stringify(x.data, null, 2)}</pre></details></td></tr>)}</tbody></table> : <button className="secondary" disabled={busy} onClick={loadHistory}>Load history</button>}</article>}
+          <footer><span>CREWSHIP LAB <b>×</b> PAGES</span><span>Live samples · governed routine · versioned application</span></footer>
+        </main>
+      }
+      // The Crewship icon, from public/brand/crewship-blue-white.svg.
+      function Logo() {
+        return <svg className="logo" viewBox="0 0 1024 1024" aria-hidden="true">
+          <linearGradient id="crewship-logo" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#1B75FE"/><stop offset="1" stopColor="#2B90FF"/></linearGradient>
+          <rect width="1024" height="1024" rx="230" fill="url(#crewship-logo)"/>
+          <g transform="translate(194.6 234.9) scale(0.7936)" fill="#fff"><path d="M114.2 2.1c3.4 4.7 16.2 32 21.2 44.9l3.2 7.5c.7 1.6 2.3 5.9 3.5 9.5 1.1 3.6 2.7 7.8 3.4 9.5.7 1.6 2.1 5.9 3 9.5s2 7.2 2.5 8.1 1.8 5.6 3 10.5c1.3 4.9 2.6 9.3 3 9.9s1.7 6.6 2.9 13.5c1.3 6.9 2.6 13.4 3.1 14.5a160 160 0 0 1 4.1 22.5c.6 4.1 1.5 8.4 2 9.5a545 545 0 0 1 4.9 50.1c0 2.8.6 5.6 1.3 6.3 1.7 1.7 1.8 90.6 0 94.2-.6 1.3-1.6 9.8-2.2 18.9-1.4 19.9-3 33.8-4.1 36.5-.4 1.1-1.8 9.2-3 18-1.3 8.8-2.7 16.7-3.1 17.5s-1.7 6.8-2.9 13.3a92 92 0 0 1-3 13.5c-.5 1-1.9 6.2-3.1 11.6a71 71 0 0 1-3.6 12.5c-.7 1.4-1.3 3.3-1.3 4.1 0 2.5-2.9 13.2-4.5 16.6-.8 1.7-2 5.5-2.6 8.5s-2.1 7.6-3.3 10.4a63 63 0 0 0-3.6 10 33 33 0 0 1-2 6c-.4.5-1.8 4.1-3 8a60 60 0 0 1-3 8c-.4.5-1.7 3.9-3 7.5-1.2 3.6-2.6 7-3.1 7.6a32 32 0 0 0-2.8 6.5c-1 3-2.5 6.7-3.4 8.4-3.7 7.4-8.7 18.4-8.7 19.2a628 628 0 0 1-27.5 52.8l-10 17-8.5 14c-.9 1.6-3.7 5.9-6.1 9.5l-5.9 9.2a90 90 0 0 1-6.1 9 206 206 0 0 1-13.8 19.6c-4.5 5.7-8.1 10.6-8.1 10.9 0 .8-8.2 10.4-14.9 17.6-3 3.1-5.2 5.7-4.9 5.7 1.2 0 6.5-2.7 10.5-5.3l10-5.9 10.3-5.6 12.5-6.7 11-5.8c1.7-.9 6.2-3.1 10-4.8l11-5c2.2-1 6.5-2.6 9.5-3.6a42 42 0 0 0 7.5-2.9c1.1-.7 4.9-2 8.5-3s7-2 7.5-2.5a76 76 0 0 1 10-2.9c5-1.3 9.5-2.6 10-3s6.4-1.8 13-3 12.9-2.6 14-3.1c2.4-1.1 27.6-4.9 32.5-4.9 2 0 4-.4 4.5-.9 4-3.7 101.6-3.8 110-.1 1.1.4 4.7 1.1 8 1.4a211 211 0 0 1 37.5 7.2c4.1.9 8.9 2.2 10.5 2.9 1.7.7 6.4 2.2 10.5 3.5a70 70 0 0 1 15 6c10.1 4.2 20 9.3 20 10.3q0 .9.7.4c.9-1 1.3-5.7.4-5.7-.4 0-1.3-10.7-2-23.8-.7-13-1.7-24.2-2.1-24.7s-.8-4-.8-7.7c0-3.6-.3-7.1-.7-7.7s-.6-3.9-.5-7.4c.1-3.4 0-6.9-.3-7.7a209 209 0 0 1-1.8-17c-.6-8.5-1.6-16-2.1-16.7a8 8 0 0 1-.7-4.5c.1-1.8-.1-4-.4-4.8a235 235 0 0 1-2.2-18c-1-9.1-2.2-17.1-2.7-17.8s-.8-2.8-.5-4.7.2-3.5-.2-3.5a76 76 0 0 1-2.6-14.8 91 91 0 0 0-2.7-15.9 6 6 0 0 1-.7-3.5c.2-1.3.1-2.8-.3-3.3-.3-.6-1.3-6.1-2.2-12.3s-2.1-12.1-2.6-13-1.8-7.8-3-15.2c-1.3-7.4-2.6-14.2-3.1-15s-1.8-6.9-3-13.5-2.6-12.5-2.9-13c-.4-.6-1.8-6-3-12a93 93 0 0 0-3-12c-.4-.6-1.8-5.3-3-10.5s-2.5-10-2.9-10.5a70 70 0 0 1-3-10c-1.2-5-2.9-10.4-3.6-12-.7-1.7-2.1-5.9-3.1-9.5s-2.1-7-2.4-7.5a78 78 0 0 1-3-8.5c-1.2-4.1-2.5-8-3-8.5s-1.7-4.2-3-8a44 44 0 0 0-3.1-8.1c-.5-.6-1.8-4-2.9-7.5a90 90 0 0 0-3.4-9.4 52 52 0 0 1-4.6-12q-.1-1.4-.8-1.5c-.4 0-1.4-1.7-2.1-3.8s-2.6-6.6-4.3-10.2l-5.6-12.4a736 736 0 0 0-39.2-72.7c0-.5-2.3-4.2-5-8.3s-5-7.7-5-8c0-.8-6.5-10.1-9.7-13.9a12 12 0 0 1-2.3-3.9 54 54 0 0 0-6-9c-3.3-4.3-6-8.3-6-8.8q0-1-1-1-.9-.1-1-1.1c0-.5-3.6-5.5-8-11s-8-10.3-8-10.8-1.3-2.1-3-3.4c-1.6-1.4-3-2.9-3-3.4-.2-4.6-77.1-81.4-84.5-84.3-1.1-.4-3.1-2-4.5-3.5-3.7-4-7.1-5.7-4.8-2.4m166.6 1.3C282 5 283 6.9 283 7.7s1.1 3 2.3 5.1c1.3 2 3.4 5.7 4.5 8.2l3.1 6a508 508 0 0 1 15.6 34.5c.9 2.7 2 5.4 2.4 6 .5.5 1.9 3.9 3.1 7.5s2.6 7 3.1 7.6 1.8 4.2 3 8 2.5 7.3 2.9 7.9c.4.5 1.8 4.4 3 8.5s2.6 7.9 3 8.5a79 79 0 0 1 2.9 9c1.3 4.4 2.9 9.3 3.6 11s2.1 5.9 3 9.5 2 6.9 2.5 7.5 1.8 5 3 10a70 70 0 0 0 3 10c.4.5 1.7 5 2.9 10s2.6 9.7 3 10.5c.5.9 1.8 6 3 11.5s2.7 10.9 3.2 12c1.1 2.2 4.5 15.8 8.6 34.5a158 158 0 0 0 3.3 13.1c.4.9 1.8 6.5 3 12.5s2.5 11.8 3 12.9a82 82 0 0 1 2.5 10.5 127 127 0 0 0 2.6 12.4 93 93 0 0 1 3.4 15.1c.9 5.5 1.9 10.7 2.2 11.5s.5 2.1.4 2.8q-.1 1.4.7 2.5c.6.7 1.5 5.4 2.2 10.5a34 34 0 0 0 2.1 9.7q.6.6.2 2.5c-.3 1.1-.2 2.8.2 3.7s.9 2.7 1 3.8.4 2.7.7 3.5c.4.8 1.2 5.1 1.8 9.5a72 72 0 0 0 2.6 12.5 574 574 0 0 1 5.8 36.1 154 154 0 0 1 3.1 19.9c1 8.5 2.2 16 2.7 16.7s.9 2.5.7 4c-.1 1.5.1 3.5.4 4.3s1.3 9.4 2.2 19 2.1 18.4 2.6 19.5c.8 2 1.9 11.6 4 35.5.5 6.9 1.4 13.2 1.8 14s1.9 15.1 3.2 31.7c2.4 30.2 2.4 30.2 8.4 30.7L460 633a116 116 0 0 1 20.4 2.1c.6.5 2.4.9 4.2.9 4.2 0 26.3 3.7 28.9 4.9 1.1.5 6.5 1.8 12 3s10.9 2.6 12 3.1c1.8.8 12.4 4.6 15 5.4.6.1 2.7 1 4.9 1.9 2.1.9 4.1 1.7 4.5 1.7.9 0 25.9 12.7 34.4 17.4 6.8 3.8 6.8 3.8 6.2-2.5-.4-3.5-1-7.3-1.5-8.4s-1.8-10.1-3-20-2.5-18.9-3-20-1.8-9.6-3.1-19c-1.2-9.3-2.5-17.7-3-18.5s-1.8-8.5-3-17-2.5-16-2.9-16.5-1.5-5.7-2.4-11.5a128 128 0 0 0-2.3-12c-.3-.8-.5-2.3-.4-3.3s-.2-2.4-.7-3-1.5-4.6-2.2-8.7a82 82 0 0 0-2.1-11.4q.1-1-.5-2.5a180 180 0 0 0-5.1-20.1c-.3-.8-.5-1.9-.4-2.4q.1-1-.5-2.5c-.4-.9-.9-2.3-1-3.1-1.1-5.5-3.6-14.8-4.4-16.3q-1-1.7-.4-2.8c.3-.5 0-1.6-.6-2.4q-1-1.3-.5-1.5t-.2-1.3c-.5-.6-1.6-3.9-2.3-7.2s-1.8-6.6-2.3-7.3q-.8-1-.2-1.2t-.2-1.3c-.5-.6-1.8-4.8-2.9-9.2s-2.3-8.3-2.8-8.6q-.7-.7-.2-1.7t-.3-1.6c-.5-.3-1.7-3.8-2.6-7.8s-2.2-7.9-2.8-8.6q-.8-1-.2-1.2t-.3-1.3c-.5-.6-1.8-4.1-2.7-7.7s-2.1-7-2.6-7.5a42 42 0 0 1-2.4-7c-1-3.3-2.3-7.1-3.1-8.5-.7-1.4-2.3-5.7-3.5-9.5a50 50 0 0 0-3-8 50 50 0 0 1-2.8-7.5 77 77 0 0 0-4.1-10.1c-1.1-2-2-4.2-2-4.8 0-.7-1.1-3.6-2.4-6.4l-5-10.8-2.6-6.2a536 536 0 0 0-30.3-59.9c-.3-1-2.2-4.3-4.2-7.3a56 56 0 0 1-3.5-6.1c0-.2-1.6-2.8-3.5-5.7a25 25 0 0 1-3.5-6.4q-.1-1.2-1-1.3c-.6 0-1.5-1.2-2.1-2.7a41 41 0 0 0-4.4-7.4c-1.9-2.5-3.5-5-3.5-5.4s-2.7-4.5-6-9.1-6-8.6-6-9.1-1.3-2.4-2.8-4.3a322 322 0 0 1-14.6-19.5A241 241 0 0 0 411 139a333 333 0 0 0-22.7-28.4A236 236 0 0 1 374 93.1c0-.5-2.2-2.9-5-5.5s-5-5.1-5-5.7c0-1.5-56.6-57.9-58.1-57.9a35 35 0 0 1-7.9-6.3C287.7 8 278.2.1 280.8 3.4m163.1 24.8a168 168 0 0 1 10 18.8 639 639 0 0 1 24.3 52.5c1 1.6 1.8 3.6 1.8 4.4 0 .7 1 3.4 2.3 6a90 90 0 0 1 4.2 10.6 59 59 0 0 0 3 8c.7 1.1 2.1 4.5 3 7.5 1 3 2.1 5.9 2.5 6.5s1.7 4.1 3 8c1.2 3.8 2.5 7.4 3 8s1.8 4.4 3 8.5 2.6 7.9 3 8.5 1.7 4.1 2.9 8c1.2 3.8 2.9 8.3 3.6 10s2.1 5.9 3.1 9.5 2.1 7 2.5 7.5c.7 1 6.1 16.3 9.9 28 2.2 6.7 5.8 17.2 6.7 19.5l.8 2 .8 2c.3.8 1.4 4.2 2.3 7.5a29 29 0 0 0 3.7 9.1q-.2.4.2 1.6l2.1 7.3a42 42 0 0 0 3.3 8.7l.5 2 2.1 7.3a76 76 0 0 0 3 10c0 .5.6 2 1.3 3.2a9 9 0 0 1 1.2 3.7c0 .8.5 2.7 1.2 4.3a51 51 0 0 1 2.3 6.8l1.3 3.8c.7 1.6 1.2 3.4 1.2 4.2s.5 2.6 1.2 4.2c.6 1.5 1.2 3 1.2 3.3l.9 1.7q.8 1.2.2 2.2-.4.9.4 1.5c.5.3 1.5 3 2.1 5.8a27 27 0 0 0 2.1 6.4q.8 1 .3 1.7t.2 1.9l1 1.8a37 37 0 0 1 2.9 9.7c.4 2.4 1.1 4.3 1.7 4.3q1 .1.5 1.4t.3 2.2c.4.5 1.5 4.3 2.5 8.4a58 58 0 0 0 2.5 8.5c.4.5 1.7 5.3 3 10.5s2.6 9.9 3 10.5 1.7 5.3 2.9 10.5 2.6 10.4 3.1 11.5 1.9 6.3 3 11.5 2.5 10.2 2.9 11a92 92 0 0 1 3.1 12.5 76 76 0 0 0 3.1 12c.4.5 1.7 6.1 2.9 12.4 1.2 6.2 2.5 12.1 3 13s1.8 7 3 13.6 2.5 12.8 3 13.7 1.9 7.5 3 14.5 2.5 13.7 3.1 14.8c.8 1.7 1.7 7.2 4.5 27.5.9 6.2 1.8 7 8.3 7.1 10.1.1 55.7 7.5 60.5 9.7 1.2.6 6.3 2 11.5 3.2s10.2 2.6 11 3c.9.5 5 1.9 9.1 3.1s8 2.5 8.5 2.9 3.9 1.8 7.5 3c7.5 2.5 33.6 15.4 39.4 19.3 2.1 1.5 4.4 2.7 5.1 2.7s2.9 1.4 5 3c4.2 3.4 5.9 3.2 2.8-.3-1.1-1.2-3-6-4.2-10.7a94 94 0 0 0-3.2-10.2c-.4-.9-1.8-5.9-3-11a72 72 0 0 0-2.9-10.3c-.4-.6-1.7-5.3-2.9-10.5a94 94 0 0 0-3.1-11.2c-.5-.9-1.8-5.6-3-10.5a95 95 0 0 0-3-10.8c-.6-1.1-1.9-6.1-3.1-11a48 48 0 0 0-2.9-10c-.4-.6-1.5-4.6-2.5-9s-2.3-9.4-3-11c-.7-1.7-2.2-6.8-3.4-11.5-1.3-4.7-2.6-9.3-3.1-10.2a68 68 0 0 1-3-9.8 68 68 0 0 0-3-9.8c-.6-.9-2.1-5.5-3.5-10.2q-3.3-11.5-6.5-20.5a7 7 0 0 1-.6-2.6 5 5 0 0 0-1-2 24 24 0 0 1-2.4-6.2c-.7-2.6-1.6-5-2.1-5.3s-.6-1.1-.3-1.8a2 2 0 0 0-.5-2.1q-1-.6-.6-1.5t-.5-1.5c-.5-.3-1-1.2-1-1.9 0-.8-.8-3.1-1.7-5.2l-1.8-4.9c-.1-.6-.9-2.7-1.8-4.7a22 22 0 0 1-1.7-5c0-.8-.7-2.4-1.6-3.6-.8-1.2-1.2-2.2-.8-2.2q.5-.1-.3-1.3c-.5-.6-1.8-3.8-2.8-7-1.1-3.1-2.3-5.7-2.8-5.7q-.8-.2-.4-1.5t-.3-2c-.5-.3-1.4-2.2-2-4.3-1.1-3.4-2.4-6.3-8.5-19.7l-4.1-9.5a1384 1384 0 0 0-41.6-84.2L655 274l-2.4-4c-2.7-4.9-6.3-10.8-12.3-20.2a92 92 0 0 1-5.3-8.6c0-.2-1.8-3.1-4-6.3a32 32 0 0 1-4-6.9q-.1-.9-1-1-1-.2-1.9-2.3c-.5-1.2-3.6-5.9-7-10.5a80 80 0 0 1-6.1-9c0-.5-1.5-2.6-3.2-4.8a64 64 0 0 1-9.8-13.3q-.2-1-2-2.1-1.8-1-2-2.3c0-.7-4.1-6.2-9.1-12.2-5-6.1-9.9-12.2-10.8-13.7-.9-1.4-7.5-9.2-14.6-17.3a237 237 0 0 1-14.2-16.9c-.7-1.2-3.7-4.6-6.8-7.5s-5.5-5.7-5.5-6.2c0-1.6-59.8-60.9-61.4-60.9q-1.4 0-1.8-.8c-.4-.8-28.6-25.2-29.2-25.2-.3 0 1.2 2.8 3.3 6.2"/></g>
+        </svg>
+      }
+      createRoot(document.getElementById('root')!).render(<App />)
+  - path: src/style.css
+    encoding: utf8
+    content: |
+      :root{color-scheme:dark;--lab-bg:#080e1b;--lab-surface:#101a2c;--lab-surface-raised:#15213a;--lab-border:#253653;--lab-text:#eef4ff;--lab-muted:#9aabc9;--lab-blue:#528cff;--lab-blue-light:#8cb8ff;--lab-blue-soft:#1d3155}
+      *{box-sizing:border-box}
+      body{margin:0;background:var(--lab-bg);color:var(--lab-text);font-family:Inter,ui-sans-serif,system-ui,sans-serif;font-size:14px}
+      button,input{font:inherit}
+      button{cursor:pointer;transition:transform 160ms ease,filter 160ms ease,background-color 160ms ease}
+      button:hover:not(:disabled){filter:brightness(1.1);transform:translateY(-1px)}
+      button:active:not(:disabled){transform:translateY(0)}
+      button:disabled{cursor:wait;opacity:.55}
+      button:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid var(--lab-blue-light);outline-offset:4px}
+      .lab{max-width:1510px;min-height:100vh;margin:auto;padding:28px clamp(20px,4vw,58px) 38px;background:radial-gradient(ellipse 72% 480px at 91% 0%,#142853 0%,transparent 78%),var(--lab-bg)}
+      .topline,.brand,.pill,.hero-panel-top,.toolbar,.controls,.freshness,.stat-top,.section-title,.chart-foot,footer,.flow,.fleet-row{display:flex;align-items:center}
+      .topline{justify-content:space-between;color:var(--lab-muted);font-size:11px;letter-spacing:1.8px}
+      .brand{gap:14px}.brand strong{color:var(--lab-text);letter-spacing:2px}.brand b{color:#60779f;font-weight:400}
+      .logo{display:block;flex:none;width:30px;height:30px}
+      .pill{gap:9px;border:1px solid #31538a;border-radius:100px;padding:7px 12px;color:var(--lab-blue-light);background:#1424408a;font-size:10px;letter-spacing:1.3px}
+      .pulse,.dot{width:7px;height:7px;border-radius:50%;background:var(--lab-blue);box-shadow:0 0 12px #5995ff9c}
+      .hero{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,.72fr);gap:42px;align-items:end;padding:56px 0 42px}
+      .eyebrow,.section-title small{color:var(--lab-blue-light);font-size:10px;font-weight:700;letter-spacing:2.3px}
+      h1{margin:14px 0 16px;font-size:clamp(43px,6vw,83px);line-height:1.03;letter-spacing:-4px;font-weight:650}
+      h1 span{color:var(--lab-blue-light)}
+      p{color:var(--lab-muted);line-height:1.7}
+      .intro p{max-width:560px;font-size:15px}
+      .hero-tags{display:flex;flex-wrap:wrap;gap:8px;margin-top:30px}.hero-tags span{padding:7px 10px;border:1px solid #29436d;border-radius:5px;color:#8eaad5;background:#13244191;font-size:10px;letter-spacing:1.2px}
+      .hero-panel{min-height:262px;padding:23px 27px;border:1px solid #315088;border-radius:17px;background:linear-gradient(150deg,#1b3159,#101b2e 66%);box-shadow:0 22px 60px #0005,inset 0 1px #6d9cff26}
+      .hero-panel-top{justify-content:space-between;font-size:10px;color:#a9bde1;letter-spacing:1.7px}.signal{color:#b8d3ff;letter-spacing:1px}.signal i{display:inline-block;width:6px;height:6px;background:#66a2ff;border-radius:50%;margin-right:5px;box-shadow:0 0 12px #66a2ff}
+      .hero-panel-value{margin-top:19px;color:#fff;font-size:clamp(36px,4vw,54px);font-weight:600;letter-spacing:-2px}.hero-panel-caption{color:#a9bcdb;font-size:12px}.hero-panel-bars{height:54px;display:flex;gap:7px;align-items:end;margin:18px 0 16px}.hero-panel-bars span{flex:1;max-width:32px;background:linear-gradient(#87b7ff,#467de0);border-radius:3px 3px 0 0;opacity:.8}.hero-panel-foot{border-top:1px solid #3d5880;padding-top:12px;color:#8fa8ce;font-size:11px}
+      .toolbar{justify-content:space-between;gap:16px;border-top:1px solid var(--lab-border);border-bottom:1px solid var(--lab-border);padding:12px 0}
+      nav{display:flex;gap:5px}nav button{border:0;background:transparent;padding:10px 17px;border-radius:8px;color:var(--lab-muted)}nav button.active{background:var(--lab-blue-soft);color:#e8f1ff;box-shadow:inset 0 0 0 1px #41659e}
+      .controls{gap:9px}.primary,.secondary{border-radius:8px;padding:10px 14px;font-weight:600}.primary{border:1px solid #7daeff;background:var(--lab-blue);color:#fff;box-shadow:0 7px 22px #2968da3c}.primary span{margin-left:13px}.secondary{border:1px solid #3b5379;background:#111e32;color:#c5daff}
+      .freshness{justify-content:space-between;gap:12px;padding:22px 0;color:var(--lab-muted);font-size:11px}.freshness>span:first-child{display:flex;align-items:center;gap:9px}.dot{display:inline-block;flex:none}.dot.old{background:#d69a4b;box-shadow:0 0 10px #d69a4b88}
+      .error{color:#ff9eac}.run-status{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.run-status p{font-size:12px}
+      .stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+      article{border:1px solid var(--lab-border);border-radius:13px;background:linear-gradient(155deg,#121f34,#0f192a)}
+      .section-title+.stats{margin:14px 0 26px}
+      .stats article{min-height:174px;padding:21px}.stat-top{justify-content:space-between;color:#a9bbd8;font-size:12px}.stat-top i{display:grid;place-items:center;width:28px;height:28px;border:1px solid #35517d;border-radius:8px;background:#1a3156;color:#9ec1ff;font-size:18px;font-style:normal}.stats strong{display:block;margin:22px 0 12px;color:#f5f8ff;font-size:clamp(22px,2.4vw,34px);font-weight:600;letter-spacing:-1px;overflow-wrap:anywhere}.stat-bottom{color:#8296b8;font-size:11px}
+      .lower{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(290px,.8fr);gap:16px;margin-top:16px}.chart,.note,.table-card{padding:25px}.section-title{justify-content:space-between;gap:18px}h2{font-size:21px;font-weight:600;letter-spacing:-.5px;margin:7px 0 0}.measure{font-size:25px;white-space:nowrap}.measure small{font-size:12px;color:var(--lab-muted)}.chart svg{width:100%;display:block;margin:24px 0 12px;max-height:190px}.chart-foot{justify-content:space-between;gap:10px;color:#869cc0;font-size:11px}.note{background:linear-gradient(145deg,#1a3155,#111d32 72%)}.note h2{font-size:25px;line-height:1.18;margin:19px 0}.note p{font-size:12px}.flow{gap:9px;flex-wrap:wrap;margin:24px 0;color:#c5d7f6;font-size:11px}.flow span{border:1px solid #3c5e91;border-radius:7px;padding:8px 9px;background:#183057}.flow b{color:#7caaff}.note button{border:0;background:none;color:#9dc1ff;padding:0;font-weight:600}.note button span{margin-left:16px}
+      .table-card{min-height:270px}.table-card .section-title{align-items:end}.table-card input{border:1px solid #3a5277;border-radius:8px;background:#0b1729;color:var(--lab-text);padding:10px 12px}.table-card>p{font-size:12px}.table-scroll{overflow-x:auto}.fleet-state{display:inline-block;border:1px solid #5a4b38;border-radius:100px;padding:4px 8px;color:#edc58b;background:#392a1e;font-size:11px;white-space:nowrap}.fleet-state.running{border-color:#34558a;background:#193050;color:#a8c9ff}.empty{padding:25px 0;color:var(--lab-muted)}.mobile-hint{display:none}
+      table{width:100%;border-collapse:collapse;text-align:left;margin-top:20px}th,td{padding:13px 10px;border-bottom:1px solid var(--lab-border);font-size:12px}th{color:var(--lab-muted);font-weight:500}summary{cursor:pointer;color:#a8caff}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-width:600px}
+      footer{justify-content:space-between;gap:15px;border-top:1px solid var(--lab-border);margin-top:29px;padding-top:18px;color:#6f85aa;font-size:10px;letter-spacing:1px}footer b{padding:0 8px;color:#729be0}
+      @keyframes page-enter{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}.hero,.toolbar,.stats article,.lower article,.table-card{animation:page-enter 320ms ease-out both}.stats article:nth-child(2){animation-delay:35ms}.stats article:nth-child(3){animation-delay:70ms}.stats article:nth-child(4){animation-delay:105ms}
+      @media(max-width:950px){.hero{grid-template-columns:1fr;gap:25px;padding:40px 0 30px}.hero-panel{max-width:540px}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.lower{grid-template-columns:1fr}}
+      @media(max-width:630px){.lab{padding:18px 16px 28px}.pill{display:none}h1{letter-spacing:-2px}.toolbar{align-items:stretch;flex-direction:column}.toolbar nav,.controls{justify-content:space-between}.toolbar nav button{flex:1;padding:10px 6px}.controls button{flex:1}.stats{gap:9px}.stats article{padding:15px;min-height:155px}.chart,.note,.table-card{padding:17px}.freshness>span:last-child{display:none}.chart-foot,footer{flex-wrap:wrap}.table-card .section-title{align-items:stretch;flex-direction:column}.table-card input{width:100%}.table-scroll table{min-width:630px}.mobile-hint{display:block!important;color:#a8c9ff!important}}
+      @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}button:hover:not(:disabled),button:active:not(:disabled){transform:none}}

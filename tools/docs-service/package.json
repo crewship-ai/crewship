@@ -1,0 +1,20 @@
+{
+  "name": "crewship-docs-service",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.11.0",
+  "scripts": {
+    "test": "node --test *-node-test.mjs"
+  },
+  "dependencies": {
+    "@tiptap/core": "3.35.3",
+    "@tiptap/extension-table": "3.35.3",
+    "@tiptap/pm": "3.35.3",
+    "@tiptap/y-tiptap": "3.3.3",
+    "fflate": "0.8.4",
+    "yjs": "13.6.33"
+  },
+  "engines": {
+    "node": "24.x"
+  }
+}

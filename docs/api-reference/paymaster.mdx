@@ -1,0 +1,349 @@
+---
+title: "Paymaster"
+description: "Cost rollups across crew, agent, and mission scopes."
+icon: "credit-card"
+stability: stable
+tag: Stable
+---
+
+{/* docs-inventory: ignore-api-prefix /api/v1/internal/ reason=internal-IPC-is-not-in-public-OpenAPI */}
+Paymaster exposes read-only cost rollups across crew, agent, and mission scopes, plus a leaderboard of top spenders and a flat-rate subscription usage view. Every spend figure comes from the `cost_ledger`, which is written exclusively by the internal cost-record path — there are no public write endpoints. See the [Paymaster guide](/guides/paymaster) for the cost ledger and budget model, and the [Sidecar coverage section](/guides/paymaster#sidecar-coverage-of-agent-cli-calls) for the known limitation around agent CLI bypass.
+
+<Note>
+  **Cost figures are `OWNER` / `ADMIN` only, on every endpoint.** The four spend endpoints here (`spend/by-crew`, `spend/by-agent/{crewId}`, `spend/by-mission/{missionId}`, `top-spenders`) answer `403` to every other role (`MANAGER`, `MEMBER`, `VIEWER`, `GUEST`); `subscriptions` is `OWNER` / `ADMIN` as well. An empty window returns `"rows": []`, never `null`. Other endpoints that carry a cost next to data everyone may read leave the cost out — see [Who sees cost figures](#who-sees-cost-figures).
+</Note>
+
+<Note>
+  All read endpoints require authentication and are workspace-scoped. The write path is **exclusively internal** via the [LLM middleware](/guides/llm-middleware) — there are no POST endpoints on the public surface.
+</Note>
+
+## Endpoints
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | [`/api/v1/paymaster/spend/by-crew`](#spend-by-crew) | Cost rollup grouped by crew |
+| GET | [`/api/v1/paymaster/spend/by-agent/{crewId}`](#spend-by-agent-within-a-crew) | Cost rollup by agent within a crew |
+| GET | [`/api/v1/paymaster/spend/by-mission/{missionId}`](#spend-by-mission) | Total spend for one mission |
+| GET | [`/api/v1/paymaster/top-spenders`](#top-spenders) | Leaderboard of agents by spend |
+| GET | [`/api/v1/paymaster/subscriptions`](#subscriptions) | Flat-rate credential usage rollup |
+| GET | [`/api/v1/paymaster/credential-spend`](#credential-spend) | Metered spend per API key (OWNER/ADMIN) |
+| POST | [`/api/v1/internal/cost/record`](#internal-cost-record) | Internal: sidecar reports parsed LLM usage |
+
+## Time window parameters
+
+Most endpoints accept the same window parameters:
+
+| Param | Type | Description |
+|---|---|---|
+| `range` | string | One of `1h`, `24h`, `7d`, `30d`. Default `7d`. |
+| `since` | string | Explicit RFC3339 lower bound. Overrides `range` when set. |
+| `until` | string | Explicit RFC3339 upper bound. Defaults to now. |
+
+Two exceptions, both visible in the responses below: **top spenders** applies
+the lower bound only and ignores `until`, and **spend by mission** takes no
+window at all — it reports one mission's lifetime total.
+
+---
+
+## Spend by crew
+
+```
+GET /api/v1/paymaster/spend/by-crew?range=7d
+```
+
+**Request:** no body. `range`, `since`, and `until` are the query parameters
+described above; the workspace is taken from the authenticated session.
+
+**Response:** `200 OK`
+
+```json
+{
+  "rows": [
+    {
+      "crew_id": "crw_backend",
+      "cost_usd": 14.3210,
+      "call_count": 132,
+      "input_tokens": 1024583,
+      "output_tokens": 457758
+    }
+  ],
+  "since": "2026-04-10T10:00:00Z",
+  "until": "2026-04-17T10:00:00Z"
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `rows[].crew_id` | string | Crew identifier. |
+| `rows[].cost_usd` | number | Sum of `cost_ledger.cost_usd` for the crew in the window. |
+| `rows[].call_count` | integer | Number of LLM calls. |
+| `rows[].input_tokens` | integer | Sum of `input_tokens`. |
+| `rows[].output_tokens` | integer | Sum of `output_tokens`. |
+
+**Errors:** `401` no workspace; `403` caller is not `OWNER` / `ADMIN`; `500` DB error.
+
+---
+
+## Spend by agent (within a crew)
+
+```
+GET /api/v1/paymaster/spend/by-agent/{crewId}?range=24h
+```
+
+**Path parameters:**
+
+| Param | Description |
+|---|---|
+| `crewId` | Crew ID. Must belong to the caller's workspace. |
+
+**Response:** `200 OK`
+
+```json
+{
+  "crew_id": "crw_backend",
+  "rows": [
+    {
+      "agent_id": "agt_viktor",
+      "cost_usd": 4.2103,
+      "call_count": 42,
+      "input_tokens": 158421,
+      "output_tokens": 73119
+    }
+  ]
+}
+```
+
+**Errors:**
+
+| Status | Condition |
+|---|---|
+| 400 | Missing `crewId`. |
+| 401 | No workspace. |
+| 403 | Caller is not `OWNER` / `ADMIN`. |
+| 404 | `crewId` not in your workspace (same shape as "not found"). |
+| 500 | DB error. |
+
+---
+
+## Spend by mission
+
+```
+GET /api/v1/paymaster/spend/by-mission/{missionId}
+```
+
+**Path parameters:** `missionId` is required and must identify a mission in
+the caller's workspace. The request has no body. This endpoint does not accept
+a time-window query because it reports the mission's full ledger history.
+
+Mission-scoped spend. Window-less -- sums the full mission.
+
+**Response:** `200 OK`
+
+```json
+{
+  "mission_id": "MIS-42",
+  "row": {
+    "mission_id": "MIS-42",
+    "cost_usd": 7.8945,
+    "call_count": 28,
+    "input_tokens": 542108,
+    "output_tokens": 192743,
+    "first_ts": "2026-04-10T10:14:02Z",
+    "last_ts": "2026-04-17T09:58:31Z"
+  }
+}
+```
+
+`first_ts` / `last_ts` span the activity window for the mission. When no
+spend has been recorded they come back as the zero time
+(`"0001-01-01T00:00:00Z"`); the other numeric fields are `0`.
+
+**Errors:**
+
+| Status | Condition |
+|---|---|
+| 400 | Missing `missionId`. |
+| 401 | No workspace. |
+| 403 | Caller is not `OWNER` / `ADMIN`. |
+| 404 | `missionId` not in your workspace. |
+| 500 | DB error. |
+
+---
+
+## Top spenders
+
+```
+GET /api/v1/paymaster/top-spenders?limit=10&range=7d
+```
+
+**Query parameters:**
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `limit` | integer | 10 | 1-100. Values above 100 are clamped to 100; missing, malformed, zero, or negative values use the default. |
+| `range` / `since` | | 7d | Window **start**. |
+
+<Note>
+Unlike the `spend/*` endpoints, this one applies only the lower bound: it ranks
+everything from `since` (or the start implied by `range`) up to now. `?until=`
+is parsed and discarded, and the response echoes `since` without `until` for
+that reason. Send it and nothing changes.
+</Note>
+
+**Response:** `200 OK`
+
+```json
+{
+  "rows": [
+    {
+      "scope_kind": "agent",
+      "scope_id": "agt_viktor",
+      "cost_usd": 14.3210,
+      "call_count": 132
+    },
+    {
+      "scope_kind": "agent",
+      "scope_id": "agt_eva",
+      "cost_usd": 4.2103,
+      "call_count": 42
+    }
+  ],
+  "limit": 10,
+  "since": "2026-04-10T10:00:00Z"
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `rows[].scope_kind` | string | Always `agent` — the leaderboard ranks agents by spend (rows with a NULL `agent_id` are excluded). |
+| `rows[].scope_id` | string | The agent ID. |
+
+---
+
+## Subscriptions
+
+```
+GET /api/v1/paymaster/subscriptions?range=30d
+```
+
+Rollup of flat-rate credential usage grouped by `(subscription_plan, provider)`. Returned rows carry call counts and token totals only — **no \$ figure**. The subscription is a flat fee paid up front, so the marginal token cost is structurally \$0; rendering "\$0.00" would imply the calls are free, which they are not.
+
+**Query parameters:**
+
+| Param | Type | Default | Description |
+|---|---|---|---|
+| `range` / `since` / `until` | | `30d` | Time window. Same semantics as the `spend/*` endpoints. |
+
+**Response:** `200 OK`
+
+```json
+{
+  "rows": [
+    {
+      "subscription_plan": "Anthropic Max 20×",
+      "provider": "anthropic",
+      "call_count": 1284,
+      "input_tokens": 14_205_338,
+      "output_tokens": 5_127_912,
+      "last_ts": "2026-04-30T11:42:18.221Z"
+    },
+    {
+      "subscription_plan": "ChatGPT Plus",
+      "provider": "openai",
+      "call_count": 312,
+      "input_tokens": 1_802_443,
+      "output_tokens": 622_501,
+      "last_ts": "2026-04-30T09:11:02.083Z"
+    }
+  ],
+  "since": "2026-03-31T11:42:18Z",
+  "until": "2026-04-30T11:42:18Z"
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `rows[].subscription_plan` | string | Display label set by the orchestrator from the credential type (e.g. `"Anthropic Max 20×"`). |
+| `rows[].provider` | string | LLM provider (`anthropic`, `openai`, ...). |
+| `rows[].call_count` | integer | Number of `cost_ledger` rows with `billing_mode='flat_rate'` for this `(plan, provider)`. |
+| `rows[].input_tokens` | integer | Sum of `input_tokens`. |
+| `rows[].output_tokens` | integer | Sum of `output_tokens`. |
+| `rows[].last_ts` | string (RFC3339) | Most recent `ts` in the group. |
+
+**Errors:** `401` no workspace; `500` DB error.
+
+---
+
+## Credential spend
+
+```
+GET /api/v1/paymaster/credential-spend?range=month
+```
+
+**Auth:** authenticated workspace session or API token, with OWNER or ADMIN role.
+
+**Request:** no body. Optional query parameters: `range` (including `month`),
+`since` and `until`, as described under time windows above.
+
+
+What each API key cost, from the metered ledger: one row per `credential_id`, highest spend first. `range=month` is the calendar month so far in UTC, the window a provider bills by; `1h`, `24h`, `7d`, `30d`, `since` and `until` work as on the other endpoints. Flat-rate seats are excluded (their cost is \$0 by construction, see [Subscriptions](#subscriptions)), and so are ledger rows with no credential attribution. **OWNER or ADMIN only** (`403` otherwise), like the provider accounts it describes. The response carries ids and sums, never a value.
+
+**Response:** `200 OK`
+
+```json
+{
+  "rows": [
+    { "credential_id": "cm...", "cost_usd": 41.2, "call_count": 912, "input_tokens": 4120000, "output_tokens": 310000, "last_ts": "2026-10-18T09:41:00.000Z" }
+  ],
+  "since": "2026-10-01T00:00:00Z",
+  "until": "2026-10-18T22:00:00Z"
+}
+```
+
+**Errors:** `401` no workspace; `403` below ADMIN; `500` DB error.
+
+---
+
+## Internal: cost record
+
+```
+POST /api/v1/internal/cost/record
+```
+
+<Note>
+  **Internal only — `X-Internal-Token` required.** This is how the sidecar reports parsed LLM usage from inside a crew container. Agents cannot reach this endpoint directly; the sidecar runs as UID 1002 and holds the token. Authoritative scope (workspace / crew / agent IDs) is taken from the sidecar's `IPCConfig` set at exec time, so an agent that captures the token still cannot forge cross-tenant attribution.
+</Note>
+
+See [Internal IPC API](/api-reference/internal#cost-record) for the full request/response schema and the surrounding security model.
+
+## Who sees cost figures
+
+One rule for the whole API (#3590): workspace `OWNER` and `ADMIN` read money amounts; `MANAGER`, `MEMBER`, `VIEWER` and `GUEST` do not.
+
+- **Cost-only endpoints answer `403`** ("Spend requires OWNER or ADMIN"): the spend endpoints on this page, [`GET /api/v1/journal/spend`](/api-reference/journal#spend-rollup) and `GET /api/v1/metrics/timeseries?metric=cost_usd`. The other metrics (`issues_closed`, `runs_count`, `active_missions`) stay open to members.
+- **Mixed endpoints answer as usual with the cost fields omitted.** The field is absent from the JSON, not `0` and not `null`, so a client cannot read "hidden" as "free". Formatted amounts inside journal `summary` text are removed too (`"$0.0040 spent on p/m"` becomes `"Spend recorded on p/m"`).
+
+| Endpoint | Fields left out below `ADMIN` |
+|---|---|
+| `GET /workspaces/{ws}/pipeline-runs`, `…/pipeline-runs/{runId}`, `…/pipeline-runs/{runId}/tree`, `…/pipelines/{slug}/run-records` | `cost_usd` (and `estimated_cost_usd` in the embedded definition) |
+| `GET /workspaces/{ws}/pipelines/{slug}/runs` (journal rows) | `cost_usd`, `total_cost_usd` in `payload` |
+| `POST …/pipelines/{slug}/run` (sync result), `…/pipelines/{slug}/dry_run`, `…/pipelines/test_run`, `…/pipelines/{slug}/step_run`, `…/pipelines/runs/{runId}/replay` | `cost_usd`, `estimated_cost_usd` |
+| `GET /workspaces/{ws}/pipelines/{slug}/budget`, `…/pipelines/budget-summary` | `monthly_budget_usd`, `spent_usd`, `pct_used`, `total_budget_usd`, `total_spent_usd` — **`has_budget` and `over_budget` stay** |
+| `GET /workspaces/{ws}/pipeline-health` | `routines[].spend_usd` |
+| `GET /api/v1/journal`, `GET /api/v1/journal/{id}`, `GET /api/v1/journal/stream` (SSE) | cost keys in `payload` (`cost_usd`, `total_cost_usd`, `spent_usd`, `limit_usd`, `util_pct`, …) and amounts in `summary` |
+| `GET /api/v1/runs`, `GET /api/v1/runs/{id}`, `GET /api/v1/agents/{agentId}/runs` | `metadata.total_cost_usd`, `metadata.model_usage.*.costUSD` |
+| `GET /api/v1/chats/{chatId}/messages`, `GET /api/v1/chats/{chatId}/stream` (NDJSON) | `metadata.total_cost_usd`, `metadata.model_usage.*.costUSD` |
+| `GET /api/v1/chats/{chatId}/run-preflight` | `budgets[].limit_usd`, `spent_usd`, `remaining_usd`, `estimate_usd` — `budgets[].state` stays |
+| `GET /api/v1/agents/{agentId}/inbox` | `cost_usd_this_month` |
+| `GET /api/v1/missions`, `GET /api/v1/crews/{crewId}/missions[/{missionId}]`, task create/update responses | `total_estimated_cost`, `tasks[].estimated_cost` |
+| `GET /api/v1/mission-metrics` | `total_cost_24h` |
+| `GET /workspaces/{ws}/work-items`, `…/work-items/{id}` | `cost_usd`, `attempts[].cost_usd` |
+| `GET /api/v1/eval/runs`, `GET /api/v1/eval/runs/{id}` | `total_cost_usd` |
+| WebSocket frames (all channels) | the same keys, per recipient: `OWNER` / `ADMIN` of the channel's workspace get the frame unchanged |
+
+Not covered by the rule, on purpose: token counts (not money), a routine definition's authored per-run cap `max_cost_usd` (configuration), model list prices, and the instance admin console (`/api/v1/admin/*`, already `OWNER` / `ADMIN` / instance admin). The field list lives in `internal/costvis`; the role check is `canReadCosts` in `internal/api/cost_visibility.go`.
+
+## Related
+
+- [Paymaster guide](/guides/paymaster).
+- [`crewship paymaster`](/cli/paymaster).

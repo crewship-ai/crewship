@@ -1,0 +1,93 @@
+{
+  "base_version": 1,
+  "documents": [
+    {
+      "id": "w1",
+      "ifVersion": 0,
+      "value": {
+        "order": 1,
+        "week": "Week 1",
+        "sales": 38,
+        "finance": 30,
+        "ops": 31
+      }
+    },
+    {
+      "id": "w2",
+      "ifVersion": 0,
+      "value": {
+        "order": 2,
+        "week": "Week 2",
+        "sales": 41,
+        "finance": 33,
+        "ops": 30
+      }
+    },
+    {
+      "id": "w3",
+      "ifVersion": 0,
+      "value": {
+        "order": 3,
+        "week": "Week 3",
+        "sales": 44,
+        "finance": 31,
+        "ops": 34
+      }
+    },
+    {
+      "id": "w4",
+      "ifVersion": 0,
+      "value": {
+        "order": 4,
+        "week": "Week 4",
+        "sales": 47,
+        "finance": 38,
+        "ops": 33
+      }
+    },
+    {
+      "id": "w5",
+      "ifVersion": 0,
+      "value": {
+        "order": 5,
+        "week": "Week 5",
+        "sales": 52,
+        "finance": 40,
+        "ops": 36
+      }
+    },
+    {
+      "id": "w6",
+      "ifVersion": 0,
+      "value": {
+        "order": 6,
+        "week": "Week 6",
+        "sales": 50,
+        "finance": 43,
+        "ops": 35
+      }
+    },
+    {
+      "id": "w7",
+      "ifVersion": 0,
+      "value": {
+        "order": 7,
+        "week": "Week 7",
+        "sales": 56,
+        "finance": 43,
+        "ops": 37
+      }
+    },
+    {
+      "id": "w8",
+      "ifVersion": 0,
+      "value": {
+        "order": 8,
+        "week": "Week 8",
+        "sales": 61,
+        "finance": 48,
+        "ops": 39
+      }
+    }
+  ]
+}

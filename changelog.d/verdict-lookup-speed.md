@@ -1,0 +1,1 @@
+- **The journal and memory search are faster on installations with many runs.**

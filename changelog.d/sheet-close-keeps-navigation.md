@@ -1,0 +1,1 @@
+- **A page you open while a side or bottom sheet closes now opens every time.** On a slow connection, tapping a link in a sheet, such as the phone's More menu, closed the sheet but stayed on the same page. Tapping an issue just as the filters closed could do the same.

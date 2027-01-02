@@ -1,0 +1,1 @@
+- **Readable addresses for names with accents.** A new artifact called "Ukázka zahrada" gets the address `ukazka-zahrada` instead of `uka-zka-zahrada`; letters such as ł, ß and ø become plain ones too. Addresses that exist stay as they are.

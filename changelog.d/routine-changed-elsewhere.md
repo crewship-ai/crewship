@@ -1,0 +1,1 @@
+- **Renaming a routine no longer overwrites somebody else's change.** If the name, purpose or steps changed since the page was opened, nothing is saved: your text stays, the page shows what changed, also while you are still typing, and saving replaces it.

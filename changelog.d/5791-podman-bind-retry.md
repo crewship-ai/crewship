@@ -1,0 +1,1 @@
+- Retry a transient rootless Podman mount lookup once before creating a container, and explain mount refusals in chat.

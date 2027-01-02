@@ -1,0 +1,1 @@
+- **A drawing the agent made opens to read beside the chat, also when its first view takes longer to prepare.** The panel says that the drawing is being prepared and shows it by itself. The editor opens when you choose **Edit**, or when the drawing cannot be shown.

@@ -1,0 +1,1 @@
+- App navigation stays in place while the logo loads, including on narrow screens.
