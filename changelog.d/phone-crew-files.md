@@ -1,0 +1,1 @@
+- **Crew files work on a phone.** The list shows the names of the files again, and a link to a crew's files opens them instead of the crew page alone.

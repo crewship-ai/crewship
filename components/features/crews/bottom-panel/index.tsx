@@ -139,7 +139,15 @@ export function BottomPanel({
     setOpen(initialOpen)
   }, [firstTab, initialOpen])
 
-  useEffect(() => { onOpenChange?.(open) }, [open, onOpenChange])
+  // Only a change is told. A phone's first render is a desktop's (the width is
+  // known after it), with the dock closed; told as "closed", that took away the
+  // dock a ?tab=files link had just asked for.
+  const toldOpen = useRef(open)
+  useEffect(() => {
+    if (toldOpen.current === open) return
+    toldOpen.current = open
+    onOpenChange?.(open)
+  }, [open, onOpenChange])
 
   // "Terminal" in the top bar: open on that tab; a new `at` opens it again.
   useEffect(() => {
