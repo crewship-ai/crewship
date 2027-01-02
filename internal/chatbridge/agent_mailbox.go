@@ -253,11 +253,15 @@ func (b *Bridge) olderChatWaits(ctx context.Context, agentID, chatID, itemID str
 }
 
 // ownQueueWaits reports whether chatID already has a message that waits in
-// agentID's mailbox and can start. A failed check lets the send go on, like
+// agentID's mailbox and can start, or that was claimed and is about to. The
+// caller holds the chat's run slot, so no claim runs meanwhile. A failed check lets the send go on, like
 // olderChatWaits.
 func (b *Bridge) ownQueueWaits(ctx context.Context, agentID, chatID string) bool {
 	if b.queue == nil {
 		return false
+	}
+	if b.claimedItemWaits(chatID) {
+		return true
 	}
 	waits, err := b.queue.ChatWaitsForAgent(ctx, agentID, chatID)
 	if err != nil {

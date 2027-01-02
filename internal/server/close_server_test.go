@@ -32,6 +32,7 @@ func newServerForTest(t testing.TB, cfg *config.Config, logger *slog.Logger, dep
 		// must not keep the server and the router.
 		s.wsHub.SetRunStateProvider(nil)
 		s.wsHub.SetDetachedChatStopper(nil)
+		s.wsHub.SetDeferredChatStopper(nil)
 		s.wsHub.SetStreamAuthenticator(nil)
 		s.wsHub.SetChatHandler(nil)
 		s.wsHub.SetChannelAuthorizer(nil)
