@@ -1,6 +1,9 @@
 package mooring
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // The callback remains synthetic like deliveryFixture. This proves unavoidable
 // same-writer invalidation from a real canonical SQL mutation, not live RBAC.
