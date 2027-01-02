@@ -334,6 +334,11 @@ def stop_start(name, wait_first):
     if wait_first:
         at = wait(lambda: work_state(w) not in ('needs_reconciliation', None), 420, 1); result(name + ': the work is settled while the crew is stopped', at is not None, 'after %ss state=%s' % (at, work_state(w)))
     s = time.time(); rc, out = cli('crew', 'start', 'first', js=False, t=300); log(name + ': crew start rc', rc, '%.1fs' % (time.time() - s), out[-300:], 'state', work_state(w))
+    if not wait_first:
+        at = wait(lambda: work_state(w) not in ('needs_reconciliation', None), 90, 1); result(name + ': settled without waiting', None, 'after %ss state=%s' % (at, work_state(w)))
+        if at is None:
+            s = time.time(); rc, out = cli('crew', 'stop', 'first', js=False, t=240); at = wait(lambda: work_state(w) not in ('needs_reconciliation', None), 420, 1)
+            result(name + ': a second stop with the wait settles it', at is not None, 'stop rc=%s, settled %ss after it, state=%s' % (rc, at, work_state(w))); rc, out = cli('crew', 'start', 'first', js=False, t=300); log('second start', rc, out[-120:])
     at = wait(lambda: work_state(w) not in ('needs_reconciliation', None), 420, 1); result(name + ': the work is settled', at is not None, '%ss after the start, state=%s issue=%s' % (at, work_state(w), js('issue', 'get', n).get('status')))
     s = time.time(); rc, out = send('one', new_chat('one'), 'SAY<<AGAIN>>', t=240); result(name + ': the agent works again', 'AGAIN' in out, '%.1fs %r' % (time.time() - s, out[-200:]))
     hosts(name + ' after', 'after.example.com')
