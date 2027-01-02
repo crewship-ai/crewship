@@ -48,7 +48,7 @@ spec:
     provider: ANTHROPIC      # optional — ANTHROPIC | OPENAI | GOOGLE | NONE
     model: claude-haiku-4-5  # optional — adapter-specific model id (free-form)
   tool_profile: MINIMAL      # optional — FULL | CODING | MINIMAL
-  timeout_seconds: 1800      # optional — single-turn cap (default 1800)
+  timeout_seconds: 0         # optional — time limit of one run in seconds (default 0, no limit)
   memory_enabled: true       # optional — per-agent memory tier (default true)
   prompt: |                  # one of prompt / prompt_file (exactly one)
     You are Daniel, a senior code reviewer.

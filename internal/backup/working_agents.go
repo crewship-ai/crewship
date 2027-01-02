@@ -7,10 +7,11 @@ import (
 )
 
 // WorkingAgents returns two SQL conditions on the agents table under the
-// alias a. working: the agent's status says it is running and it has a run
-// that started and has no end. stale: the status says so but no such run
-// exists, or the run is an hour past the agent's own limit. A status left
-// behind by a crash must not put backups off for good.
+// alias a. working: the agent has a work item that is starting or running,
+// however long it takes; or its status says it is running and it has a run
+// without a work item that started and has no end. stale: the status says so
+// but neither exists, or that run is an hour past the agent's own limit. A
+// status left behind by a crash must not put backups off for good.
 //
 // Older schemas without a journal have only the status to go by.
 func WorkingAgents(ctx context.Context, db *sql.DB) (working, stale string, err error) {
@@ -32,12 +33,35 @@ func WorkingAgents(ctx context.Context, db *sql.DB) (working, stale string, err 
 	if hasLimit {
 		limit = `CASE WHEN a.timeout_seconds > 0 THEN a.timeout_seconds ELSE 1800 END`
 	}
+	// A run without a time limit has a recorded end that never passes.
+	recorded := ``
+	hasEnds, err := columnExists(ctx, db, "agent_run_ends", "ends_at")
+	if err != nil {
+		return "", "", err
+	}
+	if hasEnds {
+		recorded = ` OR EXISTS (SELECT 1 FROM agent_run_ends n WHERE n.run_id = started.trace_id AND n.workspace_id = started.workspace_id
+			AND n.ends_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))`
+	}
+	item, itemRun := `0`, ``
+	hasItems, err := columnExists(ctx, db, "work_items", "agent_id")
+	if err != nil {
+		return "", "", err
+	}
+	hasAttempts, err := columnExists(ctx, db, "work_attempts", "run_id")
+	if err != nil {
+		return "", "", err
+	}
+	if hasItems && hasAttempts {
+		item = `EXISTS (SELECT 1 FROM work_items w WHERE w.agent_id = a.id AND w.state IN ('starting','running'))`
+		itemRun = ` AND NOT EXISTS (SELECT 1 FROM work_attempts t WHERE t.run_id = started.trace_id)`
+	}
 	run := `EXISTS (SELECT 1 FROM journal_entries started
 		WHERE started.agent_id = a.id AND started.entry_type = 'run.started' AND started.trace_id IS NOT NULL
-		  AND started.ts > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || (3600 + ` + limit + `) || ' seconds')
+		  AND (started.ts > strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || (3600 + ` + limit + `) || ' seconds')` + recorded + `)` + itemRun + `
 		  AND NOT EXISTS (SELECT 1 FROM journal_entries ended
 			WHERE ended.trace_id = started.trace_id AND ended.workspace_id = started.workspace_id
 			  AND ended.entry_type IN ('run.completed','run.failed','run.cancelled','run.timeout','run.recovered_stop')
 			  AND (ended.entry_type <> 'run.recovered_stop' OR ended.agent_id = started.agent_id)))`
-	return marked + ` AND ` + run, marked + ` AND NOT ` + run, nil
+	return `(` + item + ` OR ` + marked + ` AND ` + run + `)`, marked + ` AND NOT ` + item + ` AND NOT ` + run, nil
 }

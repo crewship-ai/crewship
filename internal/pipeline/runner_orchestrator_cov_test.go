@@ -340,7 +340,7 @@ func TestOrchestratorRunner_RunStep_OrchestratorErrorPropagates(t *testing.T) {
 	_, err := r.RunStep(context.Background(), AgentStepRequest{
 		WorkspaceID: "ws_cov", AuthorCrewID: "crew_cov", AgentSlug: "cov-agent",
 		Prompt: "p",
-		// TimeoutSec=0 + agent TimeoutSecs=0 exercises the 600s default.
+		// TimeoutSec=0 + agent TimeoutSecs=0 takes the default limit of a step.
 	})
 	if err == nil || !strings.Contains(err.Error(), "orchestrator:") {
 		t.Errorf("expected orchestrator error, got %v", err)

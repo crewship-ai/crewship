@@ -60,12 +60,9 @@ const agentAPIVersion = "crewship/v1"
 // recorded on PlanItem.Kind for CLI plan output.
 const agentKind = "Agent"
 
-// defaultAgentTimeoutSeconds mirrors the server-side default applied
-// when the Create handler sees timeout_seconds == 0. We re-apply the
-// same default here so the manifest's diff logic sees a non-zero value
-// and doesn't repeatedly try to "fix" a server row that was created
-// with the implicit default.
-const defaultAgentTimeoutSeconds = 1800
+// defaultAgentTimeoutSeconds is the server's default for an agent whose
+// manifest gives none: no time limit.
+const defaultAgentTimeoutSeconds = 0
 
 // ── Enums ───────────────────────────────────────────────────────────────────
 //
@@ -184,8 +181,8 @@ type AgentSpec struct {
 	// CODING | MINIMAL.
 	ToolProfile string `yaml:"tool_profile,omitempty" json:"tool_profile,omitempty"`
 
-	// TimeoutSeconds caps single-turn execution time. Defaults to 1800
-	// when omitted — matches the server-side default.
+	// TimeoutSeconds limits how long one run may last. Left out or 0, a run
+	// has no time limit.
 	TimeoutSeconds int `yaml:"timeout_seconds,omitempty" json:"timeout_seconds,omitempty"`
 
 	// MemoryEnabled toggles the per-agent memory tier. Pointer because
@@ -576,11 +573,7 @@ func (d *AgentDocument) toCreateBody(crewID string) map[string]any {
 	if d.Spec.Prompt != "" {
 		body["system_prompt"] = d.Spec.Prompt
 	}
-	timeout := d.Spec.TimeoutSeconds
-	if timeout == 0 {
-		timeout = defaultAgentTimeoutSeconds
-	}
-	body["timeout_seconds"] = timeout
+	body["timeout_seconds"] = d.Spec.TimeoutSeconds // 0: no limit
 
 	// MemoryEnabled is a *bool to distinguish "user didn't say" from
 	// "user said false". When unset we let the server default (true)

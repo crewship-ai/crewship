@@ -399,6 +399,19 @@ const unattendedRunReserve = 15 * time.Minute
 // agent's own limit ends it first; this one only catches what hangs beside the
 // agent. The artifact capability of such a run lives exactly as long
 // (artifactrun.TTLFor), so it never ends while the run may still be working.
+// An agent without a limit has none here either: 0.
 func unattendedRunTimeout(agentTimeoutSecs int) time.Duration {
-	return orchestrator.RunLimit(agentTimeoutSecs) + unattendedRunReserve
+	limit := orchestrator.RunLimit(agentTimeoutSecs)
+	if limit == 0 {
+		return 0
+	}
+	return limit + unattendedRunReserve
+}
+
+// withUnattendedDeadline ends ctx at the run's hard deadline, if it has one.
+func withUnattendedDeadline(ctx context.Context, agentTimeoutSecs int) (context.Context, context.CancelFunc) {
+	if deadline := unattendedRunTimeout(agentTimeoutSecs); deadline > 0 {
+		return context.WithTimeout(ctx, deadline)
+	}
+	return context.WithCancel(ctx)
 }

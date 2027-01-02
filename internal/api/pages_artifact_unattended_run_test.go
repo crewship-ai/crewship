@@ -564,12 +564,21 @@ func TestUnattendedRun_PrivateWithALiveGrantIsRefusedLikeMissing(t *testing.T) {
 
 // The api producers' capability lives as long as their hard run deadline.
 func TestUnattendedRun_ProducerTTLCoversTheRunDeadline(t *testing.T) {
-	for _, secs := range []int{0, 600, 5400} {
+	for _, secs := range []int{0, 600, 5400, 90000} {
 		deadline := unattendedRunTimeout(secs)
+		if secs == 0 {
+			ctx, cancel := withUnattendedDeadline(t.Context(), secs)
+			_, limited := ctx.Deadline()
+			cancel()
+			if deadline != 0 || limited || artifactrun.TTLFor(deadline) != 0 {
+				t.Fatalf("an agent without a limit would be ended after %s", deadline)
+			}
+			continue
+		}
 		if limit := orchestrator.RunLimit(secs); deadline <= limit {
 			t.Fatalf("an agent with a limit of %s would be ended after %s", limit, deadline)
 		}
-		if ttl := artifactrun.TTLFor(deadline); ttl < deadline || ttl > artifactrun.MaxTTL {
+		if ttl := artifactrun.TTLFor(deadline); ttl < deadline {
 			t.Fatalf("ttl %s for a %s run", ttl, deadline)
 		}
 	}

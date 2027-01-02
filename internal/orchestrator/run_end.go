@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// RunEnd is the latest moment one run may last to. It is known only when the
+// RunEnd is the latest moment one run may last to, NoRunEnd without a limit. It is known only when the
 // agent's process is about to start: waiting in the queue does not use up the
 // run's time, and a routine step may set a limit of its own.
 type RunEnd struct {
@@ -22,9 +22,12 @@ func (o *Orchestrator) SetRunEndRecorder(record func(context.Context, RunEnd) er
 // without a record is still judged by its agent's own limit, so a failed write
 // does not stop it.
 func (o *Orchestrator) recordRunEnd(ctx context.Context, req AgentRunRequest) {
-	ends, ok := ctx.Deadline()
-	if o.runEndRecorder == nil || req.RunID == "" || !ok {
+	if o.runEndRecorder == nil || req.RunID == "" {
 		return
+	}
+	ends, ok := ctx.Deadline()
+	if !ok {
+		ends = NoRunEnd
 	}
 	if err := o.runEndRecorder(ctx, RunEnd{WorkspaceID: req.WorkspaceID, AgentID: req.AgentID, RunID: req.RunID, EndsAt: ends}); err != nil {
 		o.loggerForRun(req).Warn("the run's end was not recorded; its agent's own limit applies", "run_id", req.RunID, "error", err)

@@ -497,7 +497,8 @@ const pageQuestionRoutineSQL = `SELECT EXISTS(SELECT 1 FROM execution_origins o
 // json_valid is that index's own guard: a damaged entry is not in it. A run
 // whose end was never recorded holds the page until the end it was given when it
 // started (agent_run_ends), or, without that, only as long as the agent may
-// run: its own timeout (30 minutes when it has none) and the margin.
+// run: its own timeout (30 minutes when it has none) and the margin. A run without a
+// time limit has a record that never passes, so only its journaled end ends it.
 const pageQuestionLiveSQL = `SELECT EXISTS(SELECT 1 FROM craft_agent_message_documents d
  CROSS JOIN journal_entries s INDEXED BY idx_journal_run_started_chat
  WHERE d.page_id=?2 AND d.workspace_id=?1 AND d.source=?3

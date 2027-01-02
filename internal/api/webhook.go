@@ -1002,7 +1002,7 @@ func (h *WebhookHandler) runWebhookAgent(
 	// threaded in from the webhook handler.
 	// ctx already carries WithoutCancel from dispatchAccepted.
 	{
-		runCtx, cancel := context.WithTimeout(ctx, unattendedRunTimeout(info.TimeoutSecs))
+		runCtx, cancel := withUnattendedDeadline(ctx, info.TimeoutSecs)
 		defer cancel()
 		// Put the run on the context so every journal entry the orchestrator
 		// emits beneath it inherits trace_id = runID. Its JournalEntry has no

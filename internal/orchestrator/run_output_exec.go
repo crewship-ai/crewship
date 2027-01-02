@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"path"
 	"strings"
-	"time"
 
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/runoutput"
@@ -19,15 +18,12 @@ func buildDurableExecCommand(req AgentRunRequest, args, env []string, workDir st
 	if err != nil {
 		return provider.ExecConfig{}, err
 	}
-	if req.TimeoutSecs <= 0 {
-		return provider.ExecConfig{}, fmt.Errorf("durable execution requires an explicit positive timeout")
-	}
 	spec := runoutput.LaunchInput{
 		Command:  runoutput.Command{Args: args, Dir: workDir},
 		Deadline: req.durableDeadline,
 	}
 	if spec.Deadline.IsZero() {
-		spec.Deadline = time.Now().Add(time.Duration(req.TimeoutSecs) * time.Second)
+		spec.Deadline = runEndsAt(req.TimeoutSecs)
 	}
 	if getAdapter(req.CLIAdapter).PromptViaStdin(req) {
 		spec.Command.Stdin = promptStdin(req)

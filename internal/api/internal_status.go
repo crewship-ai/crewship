@@ -581,7 +581,7 @@ func (h *InternalHandler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		body.RoleTitle, body.AgentRole,
 		body.CLIAdapter, nilIfEmpty(body.LLMProvider), nilIfEmpty(body.LLMModel), body.ToolProfile, body.SystemPrompt,
 		initialStatus,
-		1800, true, webhookSecret, avatarstyle.Seed(nil, body.Slug), now, now)
+		0, true, webhookSecret, avatarstyle.Seed(nil, body.Slug), now, now)
 	if err != nil {
 		h.logger.Error("internal create agent", "error", err)
 		replyError(w, http.StatusInternalServerError, "failed to create agent")

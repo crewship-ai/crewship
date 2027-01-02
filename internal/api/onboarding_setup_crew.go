@@ -276,7 +276,7 @@ func ensureOnboardingSetupCrew(ctx context.Context, db *sql.DB, logger *slog.Log
 				(id, workspace_id, crew_id, name, slug, role_title, agent_role, cli_adapter,
 				 llm_provider, llm_model, tool_profile, system_prompt_legacy,
 				 timeout_seconds, memory_enabled, suggested_prompts, avatar_seed, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, 'LEAD', ?, ?, ?, ?, ?, 1800, 1, ?, ?, ?, ?)`,
+			VALUES (?, ?, ?, ?, ?, ?, 'LEAD', ?, ?, ?, ?, ?, 0, 1, ?, ?, ?, ?)`,
 				newAgentID, workspaceID, crewID, setupAgentName, setupAgentSlug, setupAgentRoleTitle,
 				runtime.CLIAdapter, runtime.Provider, runtime.Model, setupAgentToolProfile, prompt,
 				setupAgentSuggestedPrompts, avatarstyle.Seed(nil, setupAgentSlug), now, now,
@@ -349,7 +349,7 @@ func ensureOnboardingSetupCrew(ctx context.Context, db *sql.DB, logger *slog.Log
 		SET crew_id = ?, name = ?, role_title = ?, agent_role = 'LEAD',
 			cli_adapter = ?, llm_provider = ?, llm_model = ?,
 			tool_profile = ?, system_prompt_legacy = ?,
-			timeout_seconds = 1800, memory_enabled = 1, suggested_prompts = ?, updated_at = ?
+			timeout_seconds = 0, memory_enabled = 1, suggested_prompts = ?, updated_at = ?
 		WHERE id = ? AND `+setupAgentStaleSQL,
 			append(append(append([]any{}, staleArgs...), now, agentID), staleArgs...)...,
 		)
@@ -451,7 +451,7 @@ func setupAgentHasUsableCredential(ctx context.Context, db *sql.DB, workspaceID,
 const setupAgentStaleSQL = `(crew_id IS NOT ? OR name IS NOT ? OR role_title IS NOT ? OR agent_role IS NOT 'LEAD'
 	OR cli_adapter IS NOT ? OR llm_provider IS NOT ? OR llm_model IS NOT ?
 	OR tool_profile IS NOT ? OR system_prompt_legacy IS NOT ?
-	OR timeout_seconds IS NOT 1800 OR memory_enabled IS NOT 1 OR suggested_prompts IS NOT ?)`
+	OR timeout_seconds IS NOT 0 OR memory_enabled IS NOT 1 OR suggested_prompts IS NOT ?)`
 
 // setupRowState reports whether the reserved setup row of table (crews or
 // agents) exists under its unique (workspace_id, slug), and whether it is

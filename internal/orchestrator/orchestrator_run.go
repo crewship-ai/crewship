@@ -42,7 +42,7 @@ import (
 // sidecar health probe (checkSidecar) is bounded only by its caller's ctx.
 // These execs are expected to be near-instant; without a per-op deadline a
 // hung container exec on any one of them would pin the run goroutine (and its
-// runSem slot) for the full request timeout (default 30m).
+// runSem slot) for as long as the run lasts.
 // M2 in the 2026-06 audit — cheap, so applied here alongside the P1 cap.
 const preflightExecTimeout = 30 * time.Second
 
@@ -642,21 +642,14 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		if err != nil {
 			return err
 		}
-		if req.TimeoutSecs <= 0 {
-			return fmt.Errorf("durable execution requires an explicit positive timeout")
-		}
-		req.durableDeadline = time.Now().Add(time.Duration(req.TimeoutSecs) * time.Second)
+		req.durableDeadline = runEndsAt(req.TimeoutSecs)
 		runState.Output = &RunOutputState{Version: 1, Directory: path.Join(directory, "output"), Deadline: req.durableDeadline, Adapter: req.CLIAdapter}
 	}
 	if req.HostOutputDir != "" {
 		if req.DurableOutputDir != "" || !filepath.IsAbs(req.HostOutputDir) || filepath.Clean(req.HostOutputDir) != req.HostOutputDir {
 			return fmt.Errorf("host capture requires one absolute host-owned directory")
 		}
-		deadlineSecs := req.TimeoutSecs
-		if deadlineSecs <= 0 {
-			deadlineSecs = 1800
-		}
-		req.durableDeadline = time.Now().Add(time.Duration(deadlineSecs) * time.Second)
+		req.durableDeadline = runEndsAt(req.TimeoutSecs)
 		runState.Output = &RunOutputState{Version: 2, Directory: filepath.Join(req.HostOutputDir, req.RunID, "output"), Deadline: req.durableDeadline, Adapter: req.CLIAdapter, Secrets: ProveRunSecrets(req)}
 	}
 
@@ -860,7 +853,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	o.noteRunCommand(req.RunID, execCfg.Cmd)
 
 	timeout := RunLimit(req.TimeoutSecs)
-	execCtx, cancel := context.WithTimeoutCause(ctx, timeout, errAgentDeadline)
+	execCtx, cancel := withRunLimit(ctx, timeout)
 	defer cancel()
 	o.recordRunEnd(execCtx, req)
 
