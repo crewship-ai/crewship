@@ -509,12 +509,23 @@ func asQueueActionError(err error) error {
 	}
 }
 
-// RemoveQueued deletes a queued message on behalf of its author.
+// RemoveQueued deletes a queued message on behalf of its author. itemID may
+// also name a saved message that waits for a place or a model credential: it
+// stays in the chat and no longer starts by itself.
 func (b *Bridge) RemoveQueued(ctx context.Context, chatID, itemID, userID string) error {
 	if b.queue == nil {
 		return asQueueActionError(chatqueue.ErrNotFound)
 	}
-	if err := b.queue.Remove(ctx, chatID, itemID, userID); err != nil {
+	err := b.queue.Remove(ctx, chatID, itemID, userID)
+	if errors.Is(err, chatqueue.ErrNotFound) {
+		if err = b.queue.WithdrawWait(ctx, chatID, itemID, userID); err == nil {
+			b.noteWithdrawn(ctx, chatID, itemID)
+			b.broadcastQueue(chatID)
+			b.drainUnlessBusy(chatID) // what waited behind it
+			return nil
+		}
+	}
+	if err != nil {
 		return asQueueActionError(err)
 	}
 	b.broadcastQueue(chatID)

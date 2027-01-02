@@ -321,3 +321,55 @@ func TestPlaceWait_AMessageThatLostItsPlaceRunsLater(t *testing.T) {
 		t.Errorf("saved %d times, %d runs; want one of each", n, c.runs.Load())
 	}
 }
+
+// Once its turn is over no stop reaches a waiting message. Its author takes it
+// back like a queued one; what waited behind it runs.
+func TestPlaceWait_ItsAuthorTakesItBack(t *testing.T) {
+	c := successContainer()
+	b, q, conv := twoAgentFixture(t, queueChatInfo(), c)
+	door := &crewDoor{}
+	b.SetChatLedger(door)
+	if err := resumeSaved(t, b, conv, "chat-b", "b1", "B1", optIn, func(ws.ChatEvent) {}); !errors.Is(err, ws.ErrWaitsForPlace) {
+		t.Fatal(err)
+	}
+	var queued *ws.MessageQueued
+	if err := b.HandleChatMessage(t.Context(), "user-1", "chat-b", "B2", func(ws.ChatEvent) {}, optIn); !errors.As(err, &queued) {
+		t.Fatalf("err = %v, want it queued", err)
+	}
+	if err := b.RemoveQueued(t.Context(), "chat-b", "b1", "user-2"); !errors.Is(err, chatqueue.ErrNotAuthor) {
+		t.Errorf("another person: %v, want a refusal", err)
+	}
+	if err := b.RemoveQueued(t.Context(), "chat-a", "b1", "user-1"); !errors.Is(err, chatqueue.ErrNotFound) {
+		t.Errorf("another chat: %v, want not found", err)
+	}
+	// While it starts it is a run, and Stop is what ends it.
+	if ok, err := q.ClaimWait(t.Context(), "chat-b", "b1"); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if err := b.RemoveQueued(t.Context(), "chat-b", "b1", "user-1"); !errors.Is(err, chatqueue.ErrNotFound) {
+		t.Errorf("a starting message: %v, want not found", err)
+	}
+	if err := q.ReleaseWait(t.Context(), "chat-b", "b1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(placeWaits(t, b, "chat-b")) != 1 {
+		t.Fatal("a refused removal ended the wait")
+	}
+	if err := b.RemoveQueued(t.Context(), "chat-b", "b1", "user-1"); err != nil {
+		t.Fatal(err)
+	}
+	if !transcriptHas(conv, "chat-b", withdrawnWaitText) {
+		t.Error("the chat still promises that the message runs")
+	}
+	door.open.Store(true)
+	b.LedgerWaker().WakeAgentMailbox("")
+	waitForWithin(t, independentAgentWait, "the message behind it to run", func() bool {
+		items, err := q.List(t.Context(), "chat-b")
+		return err == nil && len(items) == 0 && c.runs.Load() == 1 && settled(b, "chat-b")
+	})
+	b.sweepPlaceWaits(t.Context())
+	placeDone(t, b, "chat-b")
+	if n := c.runs.Load(); n != 1 {
+		t.Errorf("%d runs, want only the message behind it", n)
+	}
+}

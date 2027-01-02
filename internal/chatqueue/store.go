@@ -993,6 +993,27 @@ func (s *Store) ReleaseWait(ctx context.Context, chatID, messageID string) error
 	return nil
 }
 
+// WithdrawWait removes a wait on behalf of the message's author. One that is
+// starting is no longer waiting: its run has to be stopped.
+func (s *Store) WithdrawWait(ctx context.Context, chatID, messageID, userID string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM chat_credential_waits WHERE chat_id = ? AND message_id = ? AND user_id = ? AND state = 'waiting'`, chatID, messageID, userID)
+	if err != nil {
+		return fmt.Errorf("withdraw waiting message: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 1 {
+		return nil
+	}
+	var author string
+	err = s.db.QueryRowContext(ctx, `SELECT user_id FROM chat_credential_waits WHERE chat_id = ? AND message_id = ?`, chatID, messageID).Scan(&author)
+	switch {
+	case err == nil && author != userID:
+		return ErrNotAuthor
+	case err != nil && !errors.Is(err, sql.ErrNoRows):
+		return fmt.Errorf("withdraw waiting message: %w", err)
+	}
+	return ErrNotFound
+}
+
 // DeleteWait removes a wait (the message ran, or can no longer run).
 func (s *Store) DeleteWait(ctx context.Context, chatID, messageID string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM chat_credential_waits WHERE chat_id = ? AND message_id = ?`, chatID, messageID)

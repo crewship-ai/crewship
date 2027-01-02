@@ -1,0 +1,1 @@
+- **A waiting message can be taken back.** `crewship chat queue remove` now also takes a saved message that waits for a free run place or a model credential. It stays in the chat and no longer runs on its own.

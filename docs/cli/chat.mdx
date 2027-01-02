@@ -573,7 +573,9 @@ only while the queue is held, `credential_waits`, and `place_waits` when there a
 
 ### `chat queue remove <chat-id> <item-id>`
 
-Alias: `chat queue cancel`.
+Alias: `chat queue cancel`. Also takes the ID of a message that waits for a free
+run place or a model credential (see `chat queue list`); it stays in the chat and
+no longer runs on its own.
 
 | Flag | Default | Effect |
 | --- | --- | --- |

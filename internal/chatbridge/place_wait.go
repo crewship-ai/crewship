@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/chatqueue"
+	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
 
@@ -169,4 +170,28 @@ func (b *Bridge) placeWaitHolds(ctx context.Context, chatID string) bool {
 		b.logger.Warn("cannot check the chat's waiting message", "chat_id", chatID, "error", err)
 	}
 	return held
+}
+
+const withdrawnWaitText = "This message was taken back and will not run on its own."
+
+// noteWithdrawn ends the promise of a waiting message in the chat. The wait is
+// gone already: a lost note must not let the message run.
+func (b *Bridge) noteWithdrawn(ctx context.Context, chatID, messageID string) {
+	if b.convStore == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ledgerWriteTimeout)
+	defer cancel()
+	if err := b.convStore.Append(ctx, chatID, conversation.Message{
+		ID:        "credwait-withdrawn-" + messageID,
+		Role:      conversation.RoleSystem,
+		Content:   withdrawnWaitText,
+		Parts:     []conversation.Part{{Type: "text", Content: withdrawnWaitText}},
+		Metadata:  map[string]any{"waiting_for_credential": false, waitsForPlaceKey: false, "withdrawn": true, "message_id": messageID},
+		Timestamp: time.Now().UTC(),
+	}); err != nil {
+		b.logger.Warn("cannot note a message that was taken back", "chat_id", chatID, "message_id", messageID, "error", err)
+	} else if err := b.resolver.IncrementMessageCount(ctx, chatID, 1); err != nil {
+		b.logger.Warn("increment message count (message taken back)", "chat_id", chatID, "error", err)
+	}
 }
