@@ -67,6 +67,7 @@ type runAgentHostExecutor struct {
 	stopDirectory string
 	stopFails     bool
 	unproven      bool   // the stop ends the agent, but confirms nothing
+	forgotten     bool   // the runtime knows nothing of the exec once it has ended
 	output        string // "floods" or "breaks" once the agent is at work
 }
 
@@ -134,6 +135,9 @@ func (e runAgentHostExecutor) Inspect(_ context.Context, id string) (bool, int, 
 		if _, err := os.Stat(e.stopPath); err != nil {
 			return true, 0, nil
 		}
+		if e.forgotten {
+			return false, 0, provider.ErrExecNotFound
+		}
 		return false, 143, nil
 	}
 	return false, 0, nil
@@ -171,6 +175,7 @@ type runAgentHostProvider struct {
 	stopPath            string
 	providerStopReceipt bool
 	stopUnproven        bool
+	execForgotten       bool
 	helperStopFails     bool
 	output              string
 	stopsToFail         atomic.Int64  // of the server's own stops
@@ -183,6 +188,14 @@ func (p *runAgentHostProvider) Exec(ctx context.Context, cfg provider.ExecConfig
 }
 
 func (*runAgentHostProvider) SupportsHostCapture() bool { return true }
+
+func (*runAgentHostProvider) HostCaptureStartEnded(context.Context, json.RawMessage, string) (bool, error) {
+	return false, nil
+}
+
+func (p *runAgentHostProvider) ContainerStatus(_ context.Context, id string) (*provider.ContainerStatus, error) {
+	return &provider.ContainerStatus{ID: id, State: "running"}, nil
+}
 
 func (*runAgentHostProvider) QualifyHostCapture(context.Context, string) (bool, error) {
 	return true, nil
@@ -216,7 +229,7 @@ func (p *runAgentHostProvider) RestoreHostCapture(input runoutput.HostInput, _ s
 		if err := json.Unmarshal(input.Authority, &own); err != nil {
 			return nil, nil, err
 		}
-		return runAgentHostExecutor{stopPath: own.StopPath, stopDirectory: stopDirectory, stopFails: p.stopsToFail.Add(-1) >= 0, unproven: p.stopUnproven}, io.NopCloser(strings.NewReader("")), nil
+		return runAgentHostExecutor{stopPath: own.StopPath, stopDirectory: stopDirectory, stopFails: p.stopsToFail.Add(-1) >= 0, unproven: p.stopUnproven, forgotten: p.execForgotten}, io.NopCloser(strings.NewReader("")), nil
 	}
 	return nil, nil, errors.New("completed fixture must not restore")
 }

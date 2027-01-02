@@ -12,4 +12,5 @@
 - **An agent is available again by itself after a stop nobody could confirm.** When
   a process that may belong to the run keeps a stop from being confirmed, the agent
   stays unavailable while that process works. It then stayed so until its crew was
-  stopped. It is now free about half a minute after the process has ended.
+  stopped. It is now free about half a minute after the process has ended, when no
+  other agent of the crew is working.

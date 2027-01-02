@@ -140,3 +140,31 @@ func TestProtectedHoldKeepsAnAgentAtWork(t *testing.T) {
 		t.Fatalf("held=%v looks=%d", r.held(), looks.Load())
 	}
 }
+
+// The looks become rare as well when the runtime has forgotten the ended exec.
+func TestProtectedHoldLooksRarelyForAForgottenExec(t *testing.T) {
+	r := newProtectedCancelRun(t, "host-stop-forgotten")
+	r.p.execForgotten = true
+	var answer atomic.Value
+	var looks atomic.Int64
+	answer.Store("UNKNOWN")
+	r.p.route = func(cfg provider.ExecConfig) (*provider.ExecResult, error) {
+		if !isLook(cfg) {
+			return nil, nil
+		}
+		looks.Add(1)
+		return covResult("look", answer.Load().(string)), nil
+	}
+	r.stopUnproven(t)
+	before := looks.Load()
+	time.Sleep(700 * time.Millisecond) // more than a hundred polls
+	if n := looks.Load() - before; n == 0 || n > 12 || !r.holds(r.req.RunID) {
+		t.Fatalf("%d looks, held=%v", n, r.holds(r.req.RunID))
+	}
+	answer.Store("NOTHING")
+	for deadline := time.Now().Add(10 * time.Second); r.holds(r.req.RunID); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the agent stays held although nothing of the run is left")
+		}
+	}
+}
