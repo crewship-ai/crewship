@@ -2,7 +2,7 @@ name: Package first run
 # One-off measurement on its own branch: install the package on a clean host and use it.
 on:
   push:
-    branches: [agent/dev3/package-first-run-probe]
+    branches: [agent/dev3/package-first-run-probe-3]
 permissions:
   contents: read
   actions: read
@@ -14,8 +14,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { kind: docker, trials: lines20 }
-          - { kind: docker, trials: lines80 }
+          - { kind: podman-rootful, host: ubuntu-24.04, trials: upgrade }
+          - { kind: podman-rootful, host: ubuntu-24.04, trials: live, expect: legacy }
+          - { kind: podman-rootful, host: ubuntu-24.04, trials: issue, expect: legacy }
+          - { kind: docker, trials: issue }
+          - { kind: docker, trials: issue2 }
+          - { kind: docker, trials: issue3 }
+          - { kind: docker, trials: issue4 }
+          - { kind: docker, trials: issue5 }
     env:
       RUNTIME_KIND: ${{ matrix.kind }}
       REAL_MODEL: ""
@@ -30,7 +36,13 @@ jobs:
         with:
           name: packages
           path: pkg
-          run-id: 53222220836 # packages built by the second measuring branch
+          run-id: 53232301833 # packages built by the second measuring branch
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: packages
+          path: old
+          run-id: 53227104328 # packages built by the second measuring branch
           github-token: ${{ github.token }}
       - name: Install the package
         run: |
@@ -40,7 +52,7 @@ jobs:
             sudo rm -f /var/run/docker.sock
             podman --version
           fi
-          sudo apt-get install -y --no-install-recommends ./pkg/crewship_*_linux_amd64.deb
+          sudo apt-get install -y --no-install-recommends ./${{ matrix.trials == 'upgrade' && 'old' || 'pkg' }}/crewship_*_linux_amd64.deb
           id crewship; getent passwd crewship; crewship version
       - name: Models on this host
         run: |
@@ -70,7 +82,7 @@ jobs:
     timeout-minutes: 50
     strategy:
       fail-fast: false
-      matrix: { trials: [lines20] }
+      matrix: { trials: [issue, issue2, issue3, issue4, issue5] }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,7 +91,7 @@ jobs:
         with:
           name: packages
           path: pkg
-          run-id: 53222220836 # packages built by the second measuring branch
+          run-id: 53232301833 # packages built by the second measuring branch
           github-token: ${{ github.token }}
       - name: Fedora with systemd
         run: |
