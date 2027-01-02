@@ -125,7 +125,8 @@ func CaptureTrustedQuery(ctx context.Context, db Queryer, chat, user string, exp
 }
 
 // SourceStands reports whether the sign-in or token that started the work is
-// still the person's and not revoked. Signing out one device moves no counter
+// still the person's and not revoked. A session replaced by a new sign-in in the
+// same browser counts while the new one stands. Signing out one device moves no counter
 // of the person, so this is what ends the work started from it. Running out is
 // the caller's to judge. Older work recorded no credential and passes.
 func SourceStands(ctx context.Context, db Queryer, source auth.OriginalCredential) (bool, error) {
@@ -134,7 +135,7 @@ func SourceStands(ctx context.Context, db Queryer, source auth.OriginalCredentia
 	case "":
 		return true, nil
 	case "session":
-		query = `SELECT EXISTS(SELECT 1 FROM user_sessions WHERE id=? AND user_id=? AND revoked_at IS NULL)`
+		query = `SELECT ` + SessionStands + `?` + SessionStandsFor + `?` + SessionStandsEnd
 	case "cli_token":
 		query = `SELECT EXISTS(SELECT 1 FROM cli_tokens WHERE id=? AND user_id=? AND revoked_at IS NULL)`
 	default:

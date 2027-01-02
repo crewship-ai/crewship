@@ -1,0 +1,1 @@
+- **Signing in again in the same browser no longer stops your agents.** A chat started before a session ran out can finish and save its work after the next sign-in. Signing out of the new session, a new password or another person signing in still ends it.
