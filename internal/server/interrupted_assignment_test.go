@@ -1,15 +1,21 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/crewship-ai/crewship/internal/orchestrator"
+	"github.com/crewship-ai/crewship/internal/provider"
+	"github.com/crewship-ai/crewship/internal/runoutput"
 	"github.com/crewship-ai/crewship/internal/work"
 )
 
@@ -169,4 +175,39 @@ func TestInterruptedAssignment_AFinishedReplyIsNoInterruption(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A host can refuse the signal of a stop, as Podman's AppArmor profile does. The
+// stop a service restart asked for is then never confirmed, and the agent works
+// on until it ends by itself: that end counts once nothing of the run is left.
+func TestInterruptedAssignment_EndsAfterARefusedStop(t *testing.T) {
+	forgotten := fmt.Errorf("inspect: %w", provider.ErrExecNotFound)
+	for name, restoreErr := range map[string]error{"known execution": nil, "forgotten execution": forgotten} {
+		t.Run(name, func(t *testing.T) {
+			c := newCutAssignment(t, "server shutdown: runtime stopped but its outcome was not returned")
+			var logged bytes.Buffer
+			c.s.logger = slog.New(slog.NewTextHandler(&logged, nil))
+			require.NoError(t, runoutput.RequestHostStop(filepath.Dir(c.run.Output.Directory)))
+			c.requireHeld(t) // the agent works on
+			c.box.exec, c.box.restoreErr = endedExec{}, restoreErr
+			for _, left := range []string{"LEFT", "UNKNOWN"} {
+				c.box.left = left
+				c.requireHeld(t)
+			}
+			c.box.left = ""
+			c.requireClosed(t)
+			// A lasting reason is told once, not on every pass.
+			require.Equal(t, 1, strings.Count(logged.String(), c.run.ID+": its agent still runs"), logged.String())
+			require.Equal(t, 1, strings.Count(logged.String(), "its stop is not confirmed"), logged.String())
+		})
+	}
+}
+
+// A reply the agent finished in spite of a refused stop is delivered.
+func TestInterruptedAssignment_ARefusedStopKeepsTheReply(t *testing.T) {
+	c := newCutAssignmentSaying(t, "protected host capture awaiting retained result", codexLateAnswer+codexTurnEnd, "exited")
+	require.NoError(t, runoutput.RequestHostStop(filepath.Dir(c.run.Output.Directory)))
+	c.box.exec = endedExec{}
+	require.NoError(t, c.pass(t))
+	require.Equal(t, work.StateSucceeded, c.state(t))
 }

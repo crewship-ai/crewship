@@ -521,7 +521,8 @@ func TestUnreadableReplyOfAnUnprovenEndStaysHeld(t *testing.T) {
 	}{
 		{"agent runs", func(_ *testing.T, _ retainedChat, b *captureContainer) { b.exec.running = true }},
 		{"runtime gives no answer", func(_ *testing.T, _ retainedChat, b *captureContainer) { b.exec.err = errors.New("unavailable") }},
-		{"only the leader was killed", func(t *testing.T, c retainedChat, _ *captureContainer) {
+		{"only the leader was killed", func(t *testing.T, c retainedChat, b *captureContainer) {
+			b.left = "LEFT"
 			require.NoError(t, runoutput.RequestHostStop(filepath.Dir(c.run.Output.Directory)))
 		}},
 		{"execution unknown", func(t *testing.T, c retainedChat, _ *captureContainer) {
@@ -618,9 +619,17 @@ func TestLateStopOfAForgottenExecution(t *testing.T) {
 			require.NoError(t, runoutput.RecordHostStopConfirmed(dir, "actual-exec"))
 			b.left = "UNKNOWN"
 		}, forgotten},
-		{"only the leader was killed", false, func(t *testing.T, c retainedChat, _ *captureContainer) {
+		{"only the leader was killed", false, func(t *testing.T, c retainedChat, b *captureContainer) {
+			b.left = "LEFT"
 			require.NoError(t, runoutput.RequestHostStop(filepath.Dir(c.run.Output.Directory)))
 		}, forgotten},
+		{"its stop was refused, then it ended", true, func(t *testing.T, c retainedChat, _ *captureContainer) {
+			require.NoError(t, runoutput.RequestHostStop(filepath.Dir(c.run.Output.Directory)))
+		}, forgotten},
+		{"its stop was refused, then it ended, known", true, func(t *testing.T, c retainedChat, b *captureContainer) {
+			require.NoError(t, runoutput.RequestHostStop(filepath.Dir(c.run.Output.Directory)))
+			b.restoreErr = nil
+		}, nil},
 		{"agent lives", false, func(_ *testing.T, _ retainedChat, b *captureContainer) { b.left = "LEFT" }, forgotten},
 		{"nobody can tell", false, func(_ *testing.T, _ retainedChat, b *captureContainer) { b.left = "UNKNOWN" }, forgotten},
 		{"container cannot be inspected", false, func(_ *testing.T, _ retainedChat, b *captureContainer) { b.inspectErr = errors.New("unavailable") }, forgotten},
