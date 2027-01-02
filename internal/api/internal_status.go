@@ -168,7 +168,7 @@ func (h *InternalHandler) WorkspaceOverview(w http.ResponseWriter, r *http.Reque
 
 	if err := h.db.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM missions
-		WHERE workspace_id = ? AND status NOT IN ('done', 'closed', 'cancelled', 'canceled')`, wsID).Scan(&out.OpenIssues); err != nil {
+		WHERE workspace_id = ? AND mission_type = 'issue' AND `+openIssueCondition, wsID).Scan(&out.OpenIssues); err != nil {
 		h.logger.Warn("workspace overview: open issues", "error", err)
 	}
 
