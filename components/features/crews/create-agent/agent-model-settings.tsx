@@ -8,6 +8,7 @@ import { Cpu, Lock, Timer } from "lucide-react"
 import { CLI_ADAPTERS } from "@/lib/cli-adapters"
 import { CreateSurfaceField, CreateSurfaceSection } from "@/components/layout/create-surface"
 import { ConfigModel } from "../canvas/config-model"
+import { Segmented } from "@/components/ui/segmented"
 import { cn } from "@/lib/utils"
 import type { AgentDraft } from "./types"
 import { modelAfterSwitch } from "./llm-models"
@@ -62,11 +63,26 @@ export function AgentModelSettings({ draft, setDraft, workspaceId, providerConfi
     </CreateSurfaceField>}
     </>}
     {!providerConfirmed && <p className="text-sm text-muted-foreground">Choose a provider to see its model and runner. The runner is installed automatically when the crew environment is prepared.</p>}
-    <CreateSurfaceField label="Maximum run duration" htmlFor="agent-timeout" hint="Minutes per run. A run that exceeds this limit stops and is marked as timed out.">
-      <div className="flex items-center gap-2"><Timer className="h-4 w-4 text-muted-foreground" aria-hidden="true" /><input id="agent-timeout" type="number" min="1" max="120" step="any" value={draft.timeoutSeconds / 60} onChange={event => { const value = Number(event.target.value); if (Number.isFinite(value)) setDraft({ ...draft, timeoutSeconds: Math.round(Math.min(120, Math.max(1, value)) * 60) }) }} className="w-28 rounded-md border border-border bg-background px-3 py-2 text-sm" /><span className="text-sm text-muted-foreground">minutes</span></div>
-    </CreateSurfaceField>
+    <RunLimit seconds={draft.timeoutSeconds} onChange={timeoutSeconds => setDraft({ ...draft, timeoutSeconds })} />
     {!bedrock && <p className="text-xs text-muted-foreground">Provider credentials and billing access are managed separately. Changing the model does not connect an account.</p>}
   </CreateSurfaceSection>
+}
+
+/** Offered when a limit is switched on, in seconds. */
+const FIRST_LIMIT = 1800
+const MAX_LIMIT_MINUTES = 1440
+
+/** How long one run may take. 0 is no limit, and the default. */
+function RunLimit({ seconds, onChange }: { seconds: number; onChange: (seconds: number) => void }) {
+  const limited = seconds > 0
+  return <CreateSurfaceField label="Run time limit" hint={limited ? "A run that takes longer is stopped and marked as timed out." : "A run goes on until the agent finishes or someone stops it. Routine steps still stop after 30 minutes unless the routine sets its own time."}>
+    <div className="flex flex-wrap items-center gap-3">
+      <Segmented<"none" | "limit"> ariaLabel="Run time limit" value={limited ? "limit" : "none"}
+        onChange={choice => { if ((choice === "limit") !== limited) onChange(choice === "limit" ? FIRST_LIMIT : 0) }}
+        options={[{ value: "none", label: "No limit" }, { value: "limit", label: "Set a limit" }]} />
+      {limited && <div className="flex items-center gap-2"><Timer className="h-4 w-4 text-muted-foreground" aria-hidden="true" /><input id="agent-timeout" aria-label="Limit in minutes" type="number" min="1" max={MAX_LIMIT_MINUTES} step="any" value={seconds / 60} onChange={event => { const value = Number(event.target.value); if (Number.isFinite(value)) onChange(Math.round(Math.min(MAX_LIMIT_MINUTES, Math.max(1, value)) * 60)) }} className="w-28 rounded-md border border-border bg-background px-3 py-2 text-sm" /><span className="text-sm text-muted-foreground">minutes</span></div>}
+    </div>
+  </CreateSurfaceField>
 }
 
 /** The one runner a provider has, shown as set rather than as a choice. */

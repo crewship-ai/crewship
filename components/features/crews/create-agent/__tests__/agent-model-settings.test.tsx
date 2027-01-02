@@ -41,8 +41,33 @@ describe("Agent model settings", () => {
     render(<Harness />)
     fireEvent.click(within(screen.getByRole("radiogroup", { name: "Agent runner" })).getByRole("radio", { name: /^OpenCode/ }))
     fireEvent.click(within(screen.getByRole("radiogroup", { name: "Model provider" })).getByRole("radio", { name: "OpenAI" }))
-    fireEvent.change(screen.getByLabelText("Maximum run duration"), { target: { value: "15" } })
+    fireEvent.click(screen.getByRole("radio", { name: "Set a limit" }))
+    fireEvent.change(screen.getByLabelText("Limit in minutes"), { target: { value: "15" } })
     expect(draft()).toMatchObject({ cliAdapter: "OPENCODE", llmProvider: "OPENAI", timeoutSeconds: 900 })
+  })
+
+  it("has no run time limit until one is set, and can go back to none", () => {
+    render(<Harness />)
+    const limit = within(screen.getByRole("radiogroup", { name: "Run time limit" }))
+    expect(draft().timeoutSeconds).toBe(0)
+    expect(limit.getByRole("radio", { name: "No limit" })).toHaveAttribute("aria-checked", "true")
+    expect(screen.getByText(/Routine steps still stop after 30 minutes unless the routine sets its own time\./)).toBeInTheDocument()
+    expect(screen.queryByLabelText("Limit in minutes")).toBeNull()
+    fireEvent.click(limit.getByRole("radio", { name: "Set a limit" }))
+    expect(screen.getByLabelText("Limit in minutes")).toHaveValue(30)
+    // An emptied field is not "no limit".
+    fireEvent.change(screen.getByLabelText("Limit in minutes"), { target: { value: "" } })
+    expect(draft().timeoutSeconds).toBe(60)
+    fireEvent.change(screen.getByLabelText("Limit in minutes"), { target: { value: "480" } })
+    expect(draft().timeoutSeconds).toBe(28800)
+    fireEvent.click(limit.getByRole("radio", { name: "No limit" }))
+    expect(draft().timeoutSeconds).toBe(0)
+  })
+
+  it("shows the limit an agent already has", () => {
+    render(<Harness initial={{ timeoutSeconds: 5400 }} />)
+    expect(screen.getByRole("radio", { name: "Set a limit" })).toHaveAttribute("aria-checked", "true")
+    expect(screen.getByLabelText("Limit in minutes")).toHaveValue(90)
   })
 
   it.each([
