@@ -54,6 +54,7 @@ const (
 	notRunRuntimeReason        = "Your message was saved but did not run: the agent's environment could not start. Send it again."
 	notRunRestartReason        = "Your message was saved but did not run: the server was restarting. Send it again."
 	notRunUnavailableReason    = "Your message was saved but did not run. Send it again if it is still needed."
+	notRunStartedBeforeReason  = "Your message was already started before the server restarted, so it was not started again. Check what the agent did, then send it again if it is still needed."
 	notRunProvisionReason      = "Your message was saved but did not run: the agent's environment could not be built. Send it again once that is fixed."
 	notRunEnvironmentMissing   = "Your message was saved but did not run: this crew's environment is missing from the server. A workspace owner, admin or manager can rebuild it. Then send your message again."
 )

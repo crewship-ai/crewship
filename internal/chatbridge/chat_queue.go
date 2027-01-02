@@ -1388,14 +1388,42 @@ func (b *Bridge) SweepCredentialWaits(ctx context.Context) int {
 			b.waitChecked(ctx, w)
 			continue
 		}
+		runs, err := b.queue.MessageRuns(ctx, w.ChatID, w.MessageID)
+		if err != nil {
+			b.logger.Warn("cannot tell whether a kept message ran before", "chat_id", w.ChatID, "error", err)
+			b.waitChecked(ctx, w)
+			continue
+		}
 		claimed, err := b.queue.ClaimWait(ctx, w.ChatID, w.MessageID)
 		if err != nil || !claimed {
+			continue
+		}
+		if len(runs) > 0 {
+			// The server stopped during its run. What the agent did is not
+			// known, so only a person starts it again.
+			b.endStartedWait(ctx, w)
 			continue
 		}
 		started++
 		go b.runCredentialWait(w)
 	}
 	return started
+}
+
+// endStartedWait ends a claimed wait whose message started a run before, and
+// says so unless the chat already tells how that run ended.
+func (b *Bridge) endStartedWait(ctx context.Context, w chatqueue.Wait) {
+	_, err := b.endKeptPromise(ctx, w.ChatID, w.MessageID, notRunStartedBeforeReason)
+	if err == nil {
+		err = b.queue.DeleteWait(ctx, w.ChatID, w.MessageID)
+	} else if rerr := b.queue.ReleaseWait(ctx, w.ChatID, w.MessageID); rerr != nil {
+		err = rerr
+	}
+	if err != nil {
+		b.logger.Warn("cannot end a kept message that ran before", "chat_id", w.ChatID, "message_id", w.MessageID, "error", err)
+	}
+	b.broadcastQueue(w.ChatID)
+	b.drainUnlessBusy(w.ChatID)
 }
 
 // waitChecked moves a wait the sweep left waiting behind the others.

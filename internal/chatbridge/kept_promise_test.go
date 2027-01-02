@@ -35,11 +35,17 @@ func (q *buildQueue) AttachPendingMessage(_ string, msg PendingChatMessage) bool
 	return true
 }
 
+// keptRuns writes what the run of a kept message leaves behind.
+type keptRuns struct {
+	started func(id string) string
+	reply   func(id string)
+}
+
 var keptTexts = []string{"first question", "second question", "third question"}
 
 // keptMessages saves three messages that wait for a model login, in a crew
 // whose environment is not built yet, and returns their ids.
-func keptMessages(t *testing.T, builds *buildQueue) (*Bridge, *queueResolver, *countingFailContainer, *conversation.Store, []string, func(id string)) {
+func keptMessages(t *testing.T, builds *buildQueue) (*Bridge, *queueResolver, *countingFailContainer, *conversation.Store, []string, keptRuns) {
 	t.Helper()
 	info := queueChatInfo()
 	info.Credentials = nil
@@ -58,8 +64,8 @@ func keptMessages(t *testing.T, builds *buildQueue) (*Bridge, *queueResolver, *c
 	if waits, _ := store.ChatWaits(t.Context(), queueChat); len(waits) != 3 {
 		t.Fatalf("waits: %+v", waits)
 	}
-	// reply saves the answer of a run that id started.
-	reply := func(id string) {
+	// started records the run of id, as the server does before the agent works.
+	started := func(id string) string {
 		t.Helper()
 		run := "run-" + id
 		if _, err := db.ExecContext(t.Context(), `INSERT INTO journal_entries
@@ -68,11 +74,17 @@ func keptMessages(t *testing.T, builds *buildQueue) (*Bridge, *queueResolver, *c
 			"run-start:"+run, run, queueChat, id); err != nil {
 			t.Fatal(err)
 		}
+		return run
+	}
+	// reply saves the answer of a run that id started.
+	reply := func(id string) {
+		t.Helper()
+		run := started(id)
 		if err := conv.Append(t.Context(), queueChat, conversation.Message{ID: "reply-" + id, Role: conversation.RoleAssistant, RunID: run, Content: "done"}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return b, resolver, ctr, conv, ids, reply
+	return b, resolver, ctr, conv, ids, keptRuns{started, reply}
 }
 
 func addLogin(resolver *queueResolver) {
@@ -168,7 +180,7 @@ func TestKeptMessages_FailedBuildIsSaid(t *testing.T) {
 // runs once after it, and gets no closing note.
 func TestKeptMessages_BuiltEnvironmentRunsEachOnce(t *testing.T) {
 	builds := &buildQueue{}
-	b, resolver, ctr, conv, ids, reply := keptMessages(t, builds)
+	b, resolver, ctr, conv, ids, runs := keptMessages(t, builds)
 	addLogin(resolver)
 	sweepUntilSettled(t, b)
 	var got []string
@@ -193,7 +205,7 @@ func TestKeptMessages_BuiltEnvironmentRunsEachOnce(t *testing.T) {
 			t.Fatalf("%d runs after message %d: %v", n, i+1, err)
 		}
 		// The next message runs although this one has its answer.
-		reply(msg.Opts.OriginalTriggerMessageID)
+		runs.reply(msg.Opts.OriginalTriggerMessageID)
 	}
 	for _, text := range keptTexts {
 		if n := userTurns(t, conv, text); n != 1 {
@@ -206,8 +218,8 @@ func TestKeptMessages_BuiltEnvironmentRunsEachOnce(t *testing.T) {
 // is answered; the other two must still be refused aloud or run.
 func TestKeptMessages_AnswerToAnotherMessageDoesNotEndThem(t *testing.T) {
 	t.Run("refused build", func(t *testing.T) {
-		b, resolver, ctr, conv, ids, reply := keptMessages(t, &buildQueue{err: errors.New("no container runtime")})
-		reply(ids[0])
+		b, resolver, ctr, conv, ids, runs := keptMessages(t, &buildQueue{err: errors.New("no container runtime")})
+		runs.reply(ids[0])
 		addLogin(resolver)
 		sweepUntilSettled(t, b)
 		notes := endedNotes(t, conv)
@@ -216,8 +228,8 @@ func TestKeptMessages_AnswerToAnotherMessageDoesNotEndThem(t *testing.T) {
 		}
 	})
 	t.Run("ready environment", func(t *testing.T) {
-		b, resolver, ctr, _, ids, reply := keptMessages(t, &buildQueue{})
-		reply(ids[0])
+		b, resolver, ctr, _, ids, runs := keptMessages(t, &buildQueue{})
+		runs.reply(ids[0])
 		resolver.setInfo(func(i *ChatInfo) { i.DevcontainerConfig = "" })
 		b.SetProvisioningEnqueuer(nil)
 		addLogin(resolver)
@@ -226,4 +238,39 @@ func TestKeptMessages_AnswerToAnotherMessageDoesNotEndThem(t *testing.T) {
 			t.Fatalf("%d runs, want the two unanswered messages", n)
 		}
 	})
+}
+
+// The server stopped while a kept message ran: nobody knows what the agent had
+// done, so the restart must not run it again. Messages that never started
+// still run, once each.
+func TestKeptMessages_StartedBeforeRestartRunsNoSecondTime(t *testing.T) {
+	for name, told := range map[string]bool{"nothing said": false, "end already told": true} {
+		t.Run(name, func(t *testing.T) {
+			b, resolver, ctr, conv, ids, runs := keptMessages(t, &buildQueue{})
+			if ok, err := b.queue.ClaimWait(t.Context(), queueChat, ids[0]); err != nil || !ok {
+				t.Fatalf("claim: %v %v", ok, err)
+			}
+			run := runs.started(ids[0])
+			if told {
+				if err := conv.Append(t.Context(), queueChat, conversation.Message{ID: "msg_recovery_" + run, Role: conversation.RoleSystem, Content: "The result is unknown."}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := b.queue.PauseAllAfterRestart(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			b.notRunRecorded.Clear()
+			resolver.setInfo(func(i *ChatInfo) { i.DevcontainerConfig = "" })
+			b.SetProvisioningEnqueuer(nil)
+			addLogin(resolver)
+			sweepUntilSettled(t, b)
+			if n := ctr.starts.Load(); n != 2 {
+				t.Fatalf("%d runs, want only the two messages that never started", n)
+			}
+			note := endedNotes(t, conv)[ids[0]]
+			if told != (note == "") || !told && !strings.Contains(note, "already started before the server restarted") {
+				t.Fatalf("note of the started message: %q", note)
+			}
+		})
+	}
 }

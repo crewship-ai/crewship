@@ -2,6 +2,7 @@ package chatbridge
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -48,8 +49,17 @@ func (b *Bridge) endKeptPromise(ctx context.Context, chatID, messageID, reason s
 	if !promised {
 		return noted, nil
 	}
-	if answered, _, err := b.answeredMessage(ctx, chatID, messageID, msgs[after:]); err != nil || answered {
-		return true, err
+	if b.queue != nil {
+		runs, err := b.queue.MessageRuns(ctx, chatID, messageID)
+		if err != nil {
+			return true, err
+		}
+		for _, m := range msgs[after:] {
+			// Its own run already left an answer or the notice of its end.
+			if slices.Contains(runs, m.RunID) || slices.Contains(runs, strings.TrimPrefix(m.ID, "msg_recovery_")) {
+				return true, nil
+			}
+		}
 	}
 	content := keptPromiseEndedText(text, reason)
 	if err := b.convStore.Append(ctx, chatID, conversation.Message{
@@ -83,21 +93,19 @@ func promisesAnswer(note conversation.Message) bool {
 // that names no run.
 func (b *Bridge) answeredMessage(ctx context.Context, chatID, messageID string, later []conversation.Message) (answered, unsure bool, err error) {
 	var runs []string
+	if b.queue != nil {
+		if runs, err = b.queue.MessageRuns(ctx, chatID, messageID); err != nil {
+			return false, false, err
+		}
+	}
 	for _, m := range later {
 		if m.Role != conversation.RoleAssistant {
 			continue
 		}
-		if m.RunID == "" {
-			unsure = true
-		} else {
-			runs = append(runs, m.RunID)
-		}
+		answered = answered || slices.Contains(runs, m.RunID)
+		unsure = unsure || m.RunID == "" || b.queue == nil
 	}
-	if b.queue == nil {
-		return false, unsure || len(runs) > 0, nil
-	}
-	answered, err = b.queue.StartedRun(ctx, chatID, messageID, runs)
-	return answered, unsure, err
+	return answered, unsure, nil
 }
 
 // keptPromiseEndedText names the message, because several kept in one chat end
