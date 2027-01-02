@@ -244,6 +244,18 @@ func IsFixed(err error) bool {
 	return err != nil && (err.Error() == NoBuildSlot || err.Error() == KeptChanging)
 }
 
+// StoredKind is the kind a stored failure names, also when only its text is left.
+func StoredKind(stored string) Kind {
+	if m := canonical.FindStringSubmatch(stored); m != nil {
+		for kind, text := range kindText {
+			if m[1] == text {
+				return kind
+			}
+		}
+	}
+	return kindOf(stored)
+}
+
 func kindOf(text string) Kind {
 	lower := strings.ToLower(text)
 	has := func(parts ...string) bool {

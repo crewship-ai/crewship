@@ -76,10 +76,10 @@ type chatTurn struct {
 // used only when the wait was recorded, so the automatic run really exists.
 const (
 	notRunCredentialCode        = "model_credential_missing"
-	credentialWaitAnsweredText  = "This agent can't run yet: no model credential it can use is set up for it. Your message is kept and will be answered after that."
-	credentialWaitResendText    = "This agent can't run yet: no model credential it can use is set up for it. Your message is kept. Send it again after the credential is added."
+	credentialWaitAnsweredText  = "This agent can't run yet: no model credential it can use is set up for it. Your message is kept and will be answered after one is added and assigned to this agent."
+	credentialWaitResendText    = "This agent can't run yet: no model credential it can use is set up for it. Your message is kept. Send it again after the credential is added and assigned to this agent."
 	credentialWaitSweepInterval = 30 * time.Second
-	credentialWaitExpiredText   = "This message was not answered: no model credential for this agent appeared within 7 days. Send it again after the credential is added."
+	credentialWaitExpiredText   = "This message was not answered: no model credential for this agent appeared within 7 days. Send it again after the credential is added and assigned to this agent."
 )
 
 // A server run waits this long in total for the author's own socket run of
@@ -1238,7 +1238,7 @@ func addExpiredLoginMeta(meta map[string]any, info *ChatInfo) {
 
 // credentialMissingNotStartedText answers a send that cannot be kept (Answer
 // again, a page or document request) while the model credential is missing.
-const credentialMissingNotStartedText = "This agent can't run yet: no model credential it can use is set up for it. Nothing was started. Try again after the credential is added."
+const credentialMissingNotStartedText = "This agent can't run yet: no model credential it can use is set up for it. Nothing was started. Try again after the credential is added and assigned to this agent."
 
 // refuseMissingCredential answers a send that cannot be kept for later: no
 // run starts, so no run approval is requested for it.

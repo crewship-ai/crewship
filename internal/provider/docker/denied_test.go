@@ -1,0 +1,67 @@
+package docker
+
+import (
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"syscall"
+	"testing"
+)
+
+func TestDeniedSocketInSeparatesAccessFromAStoppedRuntime(t *testing.T) {
+	sock := func(path string) socketCandidate { return socketCandidate{path, "unix://" + path, "docker"} }
+	dial := func(path string) error {
+		switch path {
+		case "/denied.sock":
+			return &net.OpError{Op: "dial", Err: os.NewSyscallError("connect", syscall.EACCES)}
+		case "/stopped.sock":
+			return fmt.Errorf("dial: %w", syscall.ECONNREFUSED)
+		}
+		return fmt.Errorf("dial: %w", syscall.ENOENT)
+	}
+	for _, tc := range []struct {
+		name, dockerHost string
+		candidates       []socketCandidate
+		want             string
+	}{
+		{"no socket", "", []socketCandidate{sock("/absent.sock")}, ""},
+		{"stopped runtime", "", []socketCandidate{sock("/stopped.sock")}, ""},
+		{"access denied", "", []socketCandidate{sock("/absent.sock"), sock("/denied.sock")}, "/denied.sock"},
+		{"configured endpoint denied", "unix:///denied.sock", nil, "/denied.sock"},
+		{"configured endpoint decides alone", "unix:///stopped.sock", []socketCandidate{sock("/denied.sock")}, ""},
+		{"remote endpoint", "tcp://docker.example:2375", []socketCandidate{sock("/denied.sock")}, ""},
+	} {
+		if got := deniedSocketIn(tc.dockerHost, tc.candidates, dial); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestDeniedSocketOnARealSocket(t *testing.T) {
+	if os.Getuid() <= 0 {
+		t.Skip("root may open every socket")
+	}
+	// A short path: a socket address holds about 100 bytes.
+	dir, err := os.MkdirTemp("", "ds")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	path := filepath.Join(dir, "d.sock")
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	t.Setenv("DOCKER_HOST", "unix://"+path)
+	if got := DeniedSocket(t.Context()); got != "" {
+		t.Fatalf("open socket reported as denied: %q", got)
+	}
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := DeniedSocket(t.Context()); got != path {
+		t.Fatalf("denied socket = %q, want %q", got, path)
+	}
+}
