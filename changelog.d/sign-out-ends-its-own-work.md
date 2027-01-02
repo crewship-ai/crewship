@@ -1,0 +1,1 @@
+- **Signing out one device no longer stops agents started from another.** The same goes for revoking one command line token. Work started from that device or token still ends at once, and losing access, a suspended account or a new password still end all of it.

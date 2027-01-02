@@ -104,7 +104,12 @@ func TestSignInChangedWhileTheAgentWorks(t *testing.T) {
 				r.m = newCraftNativeAgentManager(r.m.human, r.m.documents, r.m.config)
 			}
 			mustExec(t, r.db, `INSERT INTO user_sessions(id,user_id,expires_at) VALUES('elsewhere',?,?)`, r.a.HumanUserID, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+			// Another device signing out changes nothing here; this one does.
 			mustExec(t, r.db, `UPDATE user_sessions SET revoked_at='2027-01-01T00:00:00Z' WHERE id='elsewhere'`)
+			if w := r.tools("later-run", map[string]any{"op": "tools", "doc": page}); w.Code != 200 {
+				t.Errorf("after another device signed out: %d %s", w.Code, w.Body)
+			}
+			mustExec(t, r.db, `UPDATE user_sessions SET revoked_at='2027-01-01T00:00:00Z' WHERE id='original-session'`)
 			for _, op := range []string{"documents", "tools"} {
 				w := r.tools("later-run", map[string]any{"op": op, "doc": page})
 				if w.Code != 403 || !strings.Contains(w.Body.String(), `"reason":"sign_in"`) || !strings.Contains(w.Body.String(), "send the message again") {

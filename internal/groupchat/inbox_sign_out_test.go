@@ -1,0 +1,58 @@
+package groupchat
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/crewship-ai/crewship/internal/auth"
+)
+
+// A request in a channel ends with the sign-in or token it was sent with, and
+// with no other. Requests stored before that was recorded go on.
+func TestChannelRequestEndsWithItsOwnSignIn(t *testing.T) {
+	for name, tc := range map[string]struct {
+		kind, query string
+		ends        bool
+	}{
+		"its browser signs out":     {"session", `UPDATE user_sessions SET revoked_at='2027-01-01' WHERE id='mine'`, true},
+		"another browser signs out": {"session", `UPDATE user_sessions SET revoked_at='2027-01-01' WHERE id='other'`, false},
+		"its token is revoked":      {"cli_token", `UPDATE cli_tokens SET revoked_at='2027-01-01' WHERE id='mine'`, true},
+		"another token is revoked":  {"cli_token", `UPDATE cli_tokens SET revoked_at='2027-01-01' WHERE id='other'`, false},
+		"sent before the upgrade":   {"", `UPDATE user_sessions SET revoked_at='2027-01-01'`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, db, conversation, _ := seedInboxJob(t)
+			for _, query := range []string{
+				`INSERT INTO user_sessions(id,user_id) VALUES('mine','u0'),('other','u0')`,
+				`INSERT INTO cli_tokens(id,user_id) VALUES('mine','u0'),('other','u0')`,
+				`UPDATE users SET authority_revision=1 WHERE id='u0'`,
+			} {
+				if _, err := db.Exec(query); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx := t.Context()
+			if tc.kind != "" {
+				ctx = auth.WithOriginalCredential(ctx, auth.OriginalCredential{UserID: "u0", Kind: tc.kind, ID: "mine", ExpiresAt: "2099-01-01T00:00:00Z", Binding: "sha256:" + strings.Repeat("a", 64), UserAuthorityRevision: "1"})
+			}
+			message, _, err := s.Send(ctx, "w", "u0", conversation, SendInput{ClientID: "signed", Content: "go on", MentionedAgentIDs: []string{"target"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var job string
+			if err := db.QueryRow(`SELECT id FROM workspace_conversation_agent_jobs WHERE message_id=?`, message.ID).Scan(&job); err != nil {
+				t.Fatal(err)
+			}
+			if err := ValidateAgentJob(t.Context(), db, job); err != nil {
+				t.Fatalf("before: %v", err)
+			}
+			if _, err := db.Exec(tc.query); err != nil {
+				t.Fatal(err)
+			}
+			if err := ValidateAgentJob(t.Context(), db, job); errors.Is(err, ErrForbidden) != tc.ends || (err != nil) != tc.ends {
+				t.Errorf("after: %v", err)
+			}
+		})
+	}
+}

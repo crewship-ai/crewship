@@ -98,3 +98,27 @@ func TestReceiptEndsWithItsOwnCredential(t *testing.T) {
 		t.Errorf("revived: session %t, token %t", stands(session), stands(token))
 	}
 }
+
+// An agent in a shared document: its own sign-out is a definite loss of access,
+// another device's only makes everything open be checked again.
+func TestSignOutInASharedDocument(t *testing.T) {
+	for session, want := range map[string]collaborationAgentDecisionKind{"elsewhere": collaborationAgentAllowed, "original-session": collaborationAgentCanonicalPermissionChanged} {
+		t.Run(session, func(t *testing.T) {
+			x, captured := captureCollaborationAgentDecisionFixture(t)
+			db := x.f.rig.db
+			mustExec(t, db, `INSERT INTO user_sessions(id,user_id,expires_at) VALUES('elsewhere',?,'2099-01-01T00:00:00Z')`, x.f.a.HumanUserID)
+			revision := func() (n int) {
+				if err := db.QueryRow(`SELECT authority_revision FROM workspaces WHERE id=?`, x.f.a.WorkspaceID).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
+			before := revision()
+			mustExec(t, db, `UPDATE user_sessions SET revoked_at='2027-01-01T00:00:00Z' WHERE id=?`, session)
+			if revision() == before {
+				t.Error("what is open is not checked again")
+			}
+			checkCollaborationAgentDecision(t, x, captured, x.key, want)
+		})
+	}
+}
