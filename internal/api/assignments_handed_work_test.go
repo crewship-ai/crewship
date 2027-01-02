@@ -99,3 +99,48 @@ func TestStopOneAssignmentLeavesTheOthers(t *testing.T) {
 		t.Errorf("work of an issue: %d %s", rr.Code, rr.Body)
 	}
 }
+
+// The route itself: a token needs the scope of workspace administration, as for
+// an issue, and nobody stops the work of another workspace.
+func TestStopHandedWorkRoute(t *testing.T) {
+	db := setupTestDB(t)
+	r, err := NewRouter(db, "this-is-a-32-char-test-secret-pad", newTestLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stranger, owner := fenceSeedTenant(t, db, "a"), fenceSeedTenant(t, db, "b")
+	mustExec(t, db, `INSERT INTO assignments(id,workspace_id,chat_id,assigned_by_id,assigned_to_id,task,status,created_at) VALUES('handed',?,?,?,?,'task','RUNNING',datetime('now'))`,
+		owner.wsID, owner.ids["chatId"], owner.ids["agentId"], owner.ids["agentId"])
+	token := func(name, scopes string) string {
+		value := "crewship_cli_" + name + strings.Repeat("0", 32-len(name))
+		mustExec(t, db, `INSERT INTO cli_tokens(id,user_id,name,token_hash,scopes,created_at) VALUES(?,?,'t',?,?,datetime('now'))`, "clt-"+name, owner.userID, sha256Hex(value), scopes)
+		return value
+	}
+	narrow, admin := token("aa", `["agents:write","crews:write"]`), token("bb", `["workspace:admin"]`)
+	// Somebody who is a member of both workspaces still names the right one.
+	mustExec(t, db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('wm-both',?,?,'OWNER')`, stranger.wsID, owner.userID)
+	for _, c := range []struct {
+		name, token, ws string
+		code            int
+	}{
+		{"another workspace", stranger.token, stranger.wsID, http.StatusNotFound},
+		{"a stranger who names the workspace", stranger.token, owner.wsID, http.StatusForbidden},
+		{"a member of both in the wrong one", owner.token, stranger.wsID, http.StatusNotFound},
+		{"a token for agents and crews", narrow, owner.wsID, http.StatusForbidden},
+		{"a token for the workspace", admin, owner.wsID, http.StatusOK},
+		{"an unrestricted token", owner.token, owner.wsID, http.StatusOK},
+	} {
+		mustExec(t, db, `UPDATE assignments SET cancel_requested_at=NULL WHERE id='handed'`)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/assignments/handed/stop?workspace_id="+c.ws, nil)
+		req.Header.Set("Authorization", "Bearer "+c.token)
+		rr := httptest.NewRecorder()
+		r.ServeHTTP(rr, req)
+		var stopped bool
+		if err := db.QueryRow(`SELECT cancel_requested_at IS NOT NULL FROM assignments WHERE id='handed'`).Scan(&stopped); err != nil {
+			t.Fatal(err)
+		}
+		if rr.Code != c.code || stopped != (c.code == http.StatusOK) {
+			t.Errorf("%s: %d, stopped %v, want %d: %s", c.name, rr.Code, stopped, c.code, rr.Body)
+		}
+	}
+}
