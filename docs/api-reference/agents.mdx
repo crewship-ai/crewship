@@ -2575,7 +2575,7 @@ ended. Work of an issue answers `409`; stop the issue instead.
 | `PUT /api/v1/agents/{agentId}/files/save` | PUT | Save/upload a file |
 | `GET /api/v1/agents/{agentId}/container-files` | GET | List files inside the running container (see below) |
 | `GET /api/v1/agents/{agentId}/git-log` | GET | Recent git commits from the container workspace (see below) |
-| `GET /api/v1/agents/{agentId}/logs` | GET | Get agent logs. `OWNER`/`ADMIN` only: the lines come from every chat the agent runs |
+| `GET /api/v1/agents/{agentId}/logs` | GET | Get the agent's newest log lines, oldest first. `limit` sets how many (default 100, at most 500). With `offset`, the lines are counted from the beginning of the log instead: `offset=0` returns its first lines. A stored line over 1 MB is shortened and says so. `OWNER`/`ADMIN` only: the lines come from every chat the agent runs |
 | `POST /api/v1/agents/{agentId}/stop` | POST | Stop a running agent |
 
 ### Container Files
