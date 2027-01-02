@@ -7,7 +7,6 @@ package api
 
 import (
 	"context"
-	"github.com/crewship-ai/crewship/internal/work"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/chatbridge"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
+	"github.com/crewship-ai/crewship/internal/work"
 )
 
 // covAsgRig: workspace + crew + 2 agents (lead assigns to worker) + chat

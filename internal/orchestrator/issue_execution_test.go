@@ -3,9 +3,10 @@ package orchestrator
 import (
 	"context"
 	"database/sql"
-	workledger "github.com/crewship-ai/crewship/internal/work"
 	"strings"
 	"testing"
+
+	workledger "github.com/crewship-ai/crewship/internal/work"
 )
 
 func executionFixture(t *testing.T) (*MissionEngine, *missionState, *sql.DB) {
