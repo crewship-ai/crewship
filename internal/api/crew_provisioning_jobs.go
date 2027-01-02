@@ -920,7 +920,7 @@ func (h *ProvisioningHandler) environmentWait(userID, chatID string) (ws.Environ
 		}
 	}
 	for stop, msg := range h.resumeWaits {
-		if msg.UserID == userID && msg.ChatID == chatID && msg.Notice.Content != "" && stop.Request() == nil {
+		if msg.UserID == userID && msg.ChatID == chatID && msg.Notice.Content != "" && !stop.Requested() {
 			return msg.Notice, true
 		}
 	}

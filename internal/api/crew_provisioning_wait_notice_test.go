@@ -39,6 +39,9 @@ func TestEnvironmentWait_LastsAsLongAsStopFindsTheMessage(t *testing.T) {
 	if _, ok := h.environmentWait("author", "c1"); !ok {
 		t.Error("the wait ended before the message ran")
 	}
+	if waiting.ctx.Err() != nil || waiting.stop.Requested() {
+		t.Fatal("asking about the wait stopped the message")
+	}
 	if err := waiting.stop.Request(); err != nil {
 		t.Fatal(err)
 	}
