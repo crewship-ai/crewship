@@ -390,3 +390,34 @@ func TestHostChatAdmission_AgedWorkOfAnotherAgentOnlyWhenPlaceIsShared(t *testin
 		t.Fatalf("cap 1: %+v, %v; want closed for a server place (AgedWork, not AgentBusy)", got, err)
 	}
 }
+
+// A free agent of a full crew is told apart from a full server, and the busy
+// agent itself stays a busy agent.
+func TestHostChatAdmission_AFullCrewIsNotAFullServer(t *testing.T) {
+	s, db, _ := newTestStore(t)
+	for _, q := range []string{
+		`INSERT INTO workspaces(id,name,slug) VALUES('ws1','test','test')`,
+		`INSERT INTO crews(id,workspace_id,name,slug,container_memory_mb) VALUES('small','ws1','Small','small',2048)`,
+		`INSERT INTO agents(id,workspace_id,crew_id,name,slug) VALUES('a1','ws1','small','One','one'),('a2','ws1','small','Two','two')`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := backgroundReq("a1")
+	req.CrewID = "small"
+	accept(t, s, db, req)
+	claimBackground(t, s, "a1")
+	if got, err := s.HostChatAdmission(t.Context(), "a2", "chat2"); err != nil || got.Open || got.AgentBusy || !got.CrewFull {
+		t.Errorf("free agent of a full crew = %+v, %v; want CrewFull", got, err)
+	}
+	if got, err := s.HostChatAdmission(t.Context(), "a1", "chat1"); err != nil || got.Open || !got.AgentBusy || got.CrewFull {
+		t.Errorf("the busy agent = %+v, %v; want AgentBusy", got, err)
+	}
+	if _, err := db.Exec(`UPDATE crews SET container_memory_mb=4096 WHERE id='small'`); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.HostChatAdmission(t.Context(), "a2", "chat2"); err != nil || !got.Open {
+		t.Errorf("after more memory = %+v, %v; want open", got, err)
+	}
+}

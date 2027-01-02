@@ -1,10 +1,12 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -93,10 +95,46 @@ func isServerCapacity(meta any) bool {
 	return metaStr(eventMeta(meta), "code") == wsproto.ServerCapacityCode
 }
 
+// isCrewCapacity reports a capacity refusal where only the crew is full.
+func isCrewCapacity(meta any) bool {
+	return isServerCapacity(meta) && metaStr(eventMeta(meta), wsproto.CapacityScopeKey) == wsproto.CapacityScopeCrew
+}
+
+// sendRefused reads the error frame that answers a refused send. The connection
+// stays open, and when the chat is working, the next frames are another run's
+// answer. Other error frames are not about the send: a denied subscription, or a
+// connection that closes (cli.CloseReason). A server older than SendRefusedCode
+// is understood in the one case that used to lose a message.
+func sendRefused(msg *cli.WSMessage) (error, bool) {
+	if msg == nil || msg.Type != "error" || msg.Channel == "" {
+		return nil, false
+	}
+	var payload struct {
+		Code string `json:"code" yaml:"code"`
+	}
+	_ = json.Unmarshal(msg.Payload, &payload)
+	reason, _ := cli.CloseReason(msg)
+	reason = sanitizeTerminal(reason)
+	working := strings.Contains(reason, "already being processed")
+	if !working && payload.Code != wsproto.SendRefusedCode {
+		return nil, false
+	}
+	if working {
+		return agentBusyError("the agent is still answering in this chat, so your message was not sent. Send it again when it has finished, or add --queue-if-busy to run it next"), true
+	}
+	return fmt.Errorf("the server refused the message: %s", reason), true
+}
+
 // busyRefusal is the stderr label, the notice and the error for an
 // agent_busy frame. Both refusals exit with ExitBusy (retry later); the
-// wording says whether the agent or the server was full.
-func busyRefusal(notice string, serverFull bool) (label, text string, err error) {
+// wording says whether the agent, its crew or the server was full.
+func busyRefusal(notice string, serverFull, crewFull bool) (label, text string, err error) {
+	if crewFull {
+		if notice == "" {
+			notice = "the crew already runs as many agents as it can at once"
+		}
+		return "[crew full]", notice, cli.WithExitCode(fmt.Errorf("crew at capacity: %s", notice), cli.ExitBusy)
+	}
 	if serverFull {
 		if notice == "" {
 			notice = "the server has no free place to run agents right now"

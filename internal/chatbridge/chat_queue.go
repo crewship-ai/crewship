@@ -416,8 +416,9 @@ type QueueState struct {
 	CredentialWaits []chatqueue.Wait `json:"credential_waits"`
 	// HeldReason says why queued items do not start although nothing runs
 	// in the chat: "model_credential_missing" while a message of the chat
-	// waits for a model credential (the items run after it). Empty
-	// otherwise.
+	// waits for a model credential (the items run after it);
+	// "crew_capacity" or "server_capacity" while the agent is free but its
+	// crew or the server has no run place. Empty otherwise.
 	HeldReason string `json:"held_reason,omitempty"`
 }
 
@@ -447,6 +448,8 @@ func (b *Bridge) ChatQueue(ctx context.Context, chatID string) (QueueState, erro
 	}
 	if queued && len(waits) > 0 {
 		state.HeldReason = notRunCredentialCode
+	} else if queued {
+		state.HeldReason = b.capacityWait(chatID)
 	}
 	return state, nil
 }

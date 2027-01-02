@@ -48,6 +48,9 @@ var (
 	// runClientMessageID is `run --client-message-id`: the send's own id,
 	// so a retry of the same command never runs the message twice.
 	runClientMessageID string
+	// runExistingChat: the send goes to a chat that may already be working, so
+	// the wait below keeps that run's answer out of this command's output.
+	runExistingChat bool
 )
 
 // setRunQueueIfBusy sets the queue mode for one command; timeoutSecs > 0
@@ -210,6 +213,12 @@ func (w *queueWait) awaitTurn() (chatEventSource, error) {
 						cli.Yellow, cli.Reset, positionText(pos))
 					continue
 				}
+				if refusedFrame(r.msg) {
+					// Nothing of this send ran: what was held back is another
+					// run's answer.
+					w.pending = []queueRead{r}
+					return w.replay(), nil
+				}
 				w.pending = append(w.pending, r)
 				if w.decidedDirect(r.msg) {
 					return w.replay(), nil
@@ -338,6 +347,15 @@ func validCLIClientMessageID(id string) bool {
 	return true
 }
 
+// refusedFrame reports a frame that says this send did not run at all.
+func refusedFrame(msg *cli.WSMessage) bool {
+	if _, ok := sendRefused(msg); ok {
+		return true
+	}
+	event, err := cli.ParseChatEvent(msg)
+	return err == nil && event != nil && event.Type == wsproto.AgentBusyEventType
+}
+
 // decidedDirect reports a frame that shows the send was not queued: its own
 // saved echo, a refusal, or the start of a build it was parked behind. The
 // busy run's own frames (text, tool calls, done) do not decide anything.
@@ -426,6 +444,9 @@ func (w *queueWait) observeQueue(msg *cli.WSMessage) (present, ok bool) {
 func queueHeldText(reason string) string {
 	if reason == "model_credential_missing" {
 		return "a message in this chat waits for a model credential; the queue runs after it"
+	}
+	if why, ok := chatQueueHeldText[reason]; ok {
+		return why
 	}
 	return "the queue is held: " + sanitizeTerminal(reason)
 }
