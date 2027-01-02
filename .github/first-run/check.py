@@ -399,7 +399,7 @@ def stop_free(rescue, pause=True):
         rc, out = cli('crew', 'start', 'first', js=False, t=300); log('crew start rc', rc, repr(out[-160:])); q = time.time(); at = wait(answers, 60, 5)
         result('free: agent works after crew stop, %s' % ('wait, start' if pause else 'start at once'), at is not None, '%s s after the start' % (at if at is None else round(time.time() - q)))
     else:
-        at = wait(answers, 330, 15); result('free: agent works again by itself within 5 minutes', at is not None, '%.0fs after the stop' % (time.time() - z))
+        at = wait(answers, 330, 4); result('free: agent works again by itself within 5 minutes', at is not None, '%.0fs after the stop' % (time.time() - z))
     scene('end', c, 611); log('agent', repr(cli('agent', 'get', 'one', js=False)[1][-400:]))
     print('--- server log\n' + sh("sudo journalctl -u crewship --since '-9 min' --no-pager -o cat | grep -E 'retained|nonterminal|occup|held|forced|reconcil' | grep -v 'ensure timings' | cut -c1-420 | tail -40"), flush=True)
 def held_after(kind):
@@ -415,7 +415,7 @@ def held_after(kind):
     z = time.time()
     def answers():
         rc, out = send(who, new_chat(who), 'SAY<<NEXT>>', t=60); ok = 'NEXT' in out; log('%.0fs after the %s: agent %s, command alive %s, work %s' % (time.time() - z, kind, 'ANSWERS' if ok else 'refuses', alive(611), works()), '' if ok else repr(out[-200:])); return ok
-    at = wait(answers, 330, 15); result('held: agent works again after the %s within 5 minutes' % kind, at is not None, '%.0fs after' % (time.time() - z)); result('held: the command ended', not alive(611))
+    at = wait(answers, 330, 4); result('held: agent works again after the %s within 5 minutes' % kind, at is not None, '%.0fs after' % (time.time() - z)); result('held: the command ended', not alive(611))
     if at is None:
         cli('crew', 'stop', 'first', js=False, t=240); q = time.time(); wait(lambda: not works(), 120, 1); time.sleep(5); cli('crew', 'start', 'first', js=False, t=300); result('held: agent works after crew stop, wait, start', wait(answers, 60, 5) is not None, '%.0fs' % (time.time() - q))
     print('--- server log\n' + sh("sudo journalctl -u crewship --since '-9 min' --no-pager -o cat | grep -E 'retained|nonterminal|occup|held|forced|reconcil|deadline' | grep -v 'timings' | cut -c1-420 | tail -30"), flush=True)
