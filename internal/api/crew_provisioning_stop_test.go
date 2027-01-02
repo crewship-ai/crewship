@@ -132,6 +132,83 @@ func TestResumedMessageCanBeStopped(t *testing.T) {
 	wantStreamEnd(t, hub, obs)
 }
 
+// A stop that comes while the environment is still being built leaves nothing
+// that starts by itself later. Somebody else's message stays.
+func TestStopDuringBuildWithdrawsTheMessage(t *testing.T) {
+	h, hub, job, stop := resumeStopRig(t)
+	obs := hub.AddObserver("session:"+resumeStopChat, "user-1", 16)
+	defer hub.RemoveObserver("session:"+resumeStopChat, obs)
+	started := make(chan string, 4)
+	h.chatResumer = resumeFunc(func(ctx context.Context, content string, emit func(ws.ChatEvent)) error {
+		if ws.StopRequested(ctx) {
+			emit(ws.ChatEvent{Type: "message_saved"})
+			return stoppedRun
+		}
+		started <- content
+		return nil
+	})
+	h.AttachPendingMessage(job.CrewID, deferredMessage("user-1", "mine"))
+	second := deferredMessage("user-1", "mine too")
+	second.Opts.UserMessagePersisted, second.Opts.OriginalTriggerMessageID = true, "m-2"
+	h.AttachPendingMessage(job.CrewID, second)
+	h.AttachPendingMessage(job.CrewID, deferredMessage("user-2", "theirs"))
+	if cancelled, reason := stop(); !cancelled {
+		t.Fatalf("stop not confirmed: %q", reason)
+	}
+	wantStreamEnd(t, hub, obs)
+	wantStreamEnd(t, hub, obs)
+	if cancelled, _ := stop(); cancelled {
+		t.Fatal("a second stop found something to stop")
+	}
+	h.mu.Lock()
+	pending := job.Pending
+	job.Pending, job.Status = nil, "completed"
+	h.mu.Unlock()
+	h.resumePending(pending)
+	if got := <-started; got != "theirs" {
+		t.Fatalf("%q ran", got)
+	}
+	select {
+	case got := <-started:
+		t.Fatalf("%q ran after its stop", got)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// Several messages can wait for one build. A stop of the one that runs is a stop
+// of its author's work in the chat; somebody else's message still runs.
+func TestStopEndsTheAuthorsOtherDeferredMessages(t *testing.T) {
+	h, hub, _, stop := resumeStopRig(t)
+	obs := hub.AddObserver("session:"+resumeStopChat, "user-1", 32)
+	defer hub.RemoveObserver("session:"+resumeStopChat, obs)
+	started := make(chan string, 4)
+	h.chatResumer = resumeFunc(func(ctx context.Context, content string, emit func(ws.ChatEvent)) error {
+		if !ws.StopRequested(ctx) {
+			started <- content
+			if content == "first" {
+				<-ctx.Done()
+			}
+		}
+		if ws.StopRequested(ctx) {
+			emit(ws.ChatEvent{Type: "message_saved"})
+			return stoppedRun
+		}
+		return nil
+	})
+	h.resumePending([]chatbridge.PendingChatMessage{deferredMessage("user-1", "first"), deferredMessage("user-1", "second"), deferredMessage("user-2", "theirs")})
+	if got := <-started; got != "first" {
+		t.Fatalf("%q ran first", got)
+	}
+	if cancelled, reason := stop(); !cancelled {
+		t.Fatalf("stop not confirmed: %q", reason)
+	}
+	wantStreamEnd(t, hub, obs)
+	wantStreamEnd(t, hub, obs)
+	if got := <-started; got != "theirs" {
+		t.Fatalf("%q ran after the stop", got)
+	}
+}
+
 // A message that waits for another run of the chat can be stopped as well.
 func TestResumedMessageCanBeStoppedWhileItWaits(t *testing.T) {
 	h, hub, job, stop := resumeStopRig(t)
@@ -211,7 +288,7 @@ func TestResumedMessageEndsWithTheAgentsStop(t *testing.T) {
 func TestResumedMessagePanicFreesTheChat(t *testing.T) {
 	h, hub, job, _ := resumeStopRig(t)
 	h.chatResumer = resumeFunc(func(context.Context, string, func(ws.ChatEvent)) error { panic("synthetic") })
-	h.resumeOne(deferredMessage("user-1", "first"), nil)
+	h.resumeOne(h.wait(deferredMessage("user-1", "first"))[0], nil)
 	if hub.ChatRunActive("user-1", resumeStopChat) || len(h.resumeWaits) != 0 {
 		t.Fatalf("left behind: run %v, waits %d (%s)", hub.ChatRunActive("user-1", resumeStopChat), len(h.resumeWaits), job.CrewID)
 	}
